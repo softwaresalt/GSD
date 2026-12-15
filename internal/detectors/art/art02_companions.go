@@ -56,9 +56,6 @@ func art02ParseLanguageProfile(raw []byte) (*art02LanguageProfile, error) {
 		if normalized == "" {
 			return nil, errors.New("workspace profile language values must be non-empty strings")
 		}
-		if !art02IsSupportedLanguage(normalized) {
-			return nil, fmt.Errorf("workspace profile language %q is not supported by ART-02", strings.TrimSpace(language))
-		}
 		if !seen[normalized] {
 			seen[normalized] = true
 			languages = append(languages, normalized)
@@ -100,19 +97,6 @@ func art02NormalizeLanguage(language string) string {
 	default:
 		return strings.ToLower(strings.TrimSpace(language))
 	}
-}
-
-func art02HasLanguagePatternMapping(language string) bool {
-	switch language {
-	case "go", "typescript", "javascript", "python", "rust", "csharp", "java", "kotlin":
-		return true
-	default:
-		return false
-	}
-}
-
-func art02IsSupportedLanguage(language string) bool {
-	return art02HasLanguagePatternMapping(language) || language == "markdown" || language == "yaml" || language == "json"
 }
 
 func art02LoadCompanionConfig(root string) (*art02LanguageProfile, map[string]string, error) {
@@ -396,14 +380,14 @@ func art02ClassifyBudgetPaths(profile *art02LanguageProfile, manifestMap map[str
 	return classification, nil
 }
 
-func art02ExistingRegularContainedFile(workspaceRoot, relPath string) bool {
+func art02InspectRegularContainedFile(workspaceRoot, relPath string) (bool, error) {
 	relPath, err := art02NormalizeBudgetPath(relPath)
 	if err != nil {
-		return false
+		return false, err
 	}
 	rootDir, err := os.OpenRoot(workspaceRoot)
 	if err != nil {
-		return false
+		return false, err
 	}
 	defer func() { _ = rootDir.Close() }()
 	parts := strings.Split(relPath, "/")
@@ -415,12 +399,18 @@ func art02ExistingRegularContainedFile(workspaceRoot, relPath string) bool {
 	}()
 	for _, part := range parts[:len(parts)-1] {
 		info, statErr := cur.Lstat(part)
-		if statErr != nil || !info.IsDir() || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
-			return false
+		if errors.Is(statErr, os.ErrNotExist) {
+			return false, nil
+		}
+		if statErr != nil {
+			return false, statErr
+		}
+		if !info.IsDir() || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+			return false, fmt.Errorf("%s is not a regular directory", part)
 		}
 		next, openErr := cur.OpenRoot(part)
 		if openErr != nil {
-			return false
+			return false, openErr
 		}
 		if cur != rootDir {
 			_ = cur.Close()
@@ -429,8 +419,17 @@ func art02ExistingRegularContainedFile(workspaceRoot, relPath string) bool {
 	}
 	leaf := parts[len(parts)-1]
 	info, err := cur.Lstat(leaf)
-	if err != nil || !info.Mode().IsRegular() || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
-		return false
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
 	}
-	return !backlogroot.IsSymlinkOrReparsePoint(filepath.Join(workspaceRoot, filepath.FromSlash(relPath)))
+	if err != nil {
+		return false, err
+	}
+	if !info.Mode().IsRegular() || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+		return false, fmt.Errorf("%s is not a regular file", relPath)
+	}
+	if backlogroot.IsSymlinkOrReparsePoint(filepath.Join(workspaceRoot, filepath.FromSlash(relPath))) {
+		return false, fmt.Errorf("%s is a symlink or reparse point", relPath)
+	}
+	return true, nil
 }

@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"runtime"
 	"slices"
@@ -195,20 +196,19 @@ func newWorkflowHistoricalVerificationBatch(
 		if err := readWorkflowBoundedReceiptJSON(workspace, rel, &storedReviewReceipt); err != nil {
 			return nil, fmt.Errorf("load review-cycle receipt %s: %w", shipmentID, err)
 		}
-		reviewReceipt := ops.ReviewCycleReceipt{
-			SchemaVersion: storedReviewReceipt.SchemaVersion,
-			ShipmentID:    storedReviewReceipt.ShipmentID,
-			SubjectID:     storedReviewReceipt.SubjectID,
-			BaseOID:       storedReviewReceipt.BaseOID,
-			Cycle1HeadOID: storedReviewReceipt.Cycle1HeadOID,
-			FixCommits:    append([]string(nil), storedReviewReceipt.FixCommits...),
+		validatedReviewReceipt, err := ops.ReadReviewCycleReceipt(ctx, workspace, shipmentID)
+		if err != nil {
+			return nil, fmt.Errorf("load review-cycle receipt %s: %w", shipmentID, err)
 		}
-		batch.reviewReceipt = reviewReceipt
+		if !reflect.DeepEqual(storedReviewReceipt, validatedReviewReceipt) {
+			return nil, fmt.Errorf("load review-cycle receipt %s: bounded and semantic projections differ", shipmentID)
+		}
+		batch.reviewReceipt = validatedReviewReceipt
 		batch.reviewReceiptOK = true
 		if err := batch.retainHistoricalMetadata(
-			"review:"+shipmentID, reviewReceipt.SchemaVersion, reviewReceipt.ShipmentID,
-			reviewReceipt.SubjectID, reviewReceipt.BaseOID, reviewReceipt.Cycle1HeadOID,
-			strings.Join(reviewReceipt.FixCommits, "\x00"),
+			"review:"+shipmentID, validatedReviewReceipt.SchemaVersion, validatedReviewReceipt.ShipmentID,
+			validatedReviewReceipt.SubjectID, validatedReviewReceipt.BaseOID, validatedReviewReceipt.Cycle1HeadOID,
+			strings.Join(validatedReviewReceipt.FixCommits, "\x00"),
 		); err != nil {
 			return nil, err
 		}
@@ -239,12 +239,13 @@ func newWorkflowHistoricalVerificationBatch(
 		); err != nil {
 			return nil, err
 		}
-		if !skipRubber {
-			var storedDuckReceipt workflowRubberDuckReceipt
-			rel = filepath.Join(".gsd", "runtime", "receipts", "rubber-duck", taskID+".json")
-			if err := readWorkflowBoundedReceiptJSON(workspace, rel, &storedDuckReceipt); err != nil {
+		rel = filepath.Join(".gsd", "runtime", "receipts", "rubber-duck", taskID+".json")
+		var storedDuckReceipt workflowRubberDuckReceipt
+		if err := readWorkflowBoundedReceiptJSON(workspace, rel, &storedDuckReceipt); err != nil {
+			if !skipRubber || !os.IsNotExist(err) {
 				return nil, fmt.Errorf("load rubber-duck receipt %s: %w", taskID, err)
 			}
+		} else {
 			duck := workflowRubberDuckReceipt{
 				SchemaVersion:    storedDuckReceipt.SchemaVersion,
 				ShipmentID:       storedDuckReceipt.ShipmentID,
@@ -4180,7 +4181,7 @@ func verifyWorkflowSiblingLineageCommit(
 		if request.Batch != nil {
 			duck = request.Batch.duckReceipts[siblingID]
 			if duck.TaskID == "" {
-				return false, fmt.Errorf("load sibling %s rubber-duck receipt: missing", siblingID)
+				continue
 			}
 		} else {
 			duckPath := filepath.Join(".gsd", "runtime", "receipts", "rubber-duck", siblingID+".json")

@@ -426,6 +426,84 @@ func TestWorkflowHistoricalReceiptBatchRejectsInvalidReceiptJSON(t *testing.T) {
 	}
 }
 
+func TestWorkflowHistoricalReceiptBatchRejectsInvalidReviewSemantics(t *testing.T) {
+	f := newWorkflowReceiptLineageFixture(t)
+	receipt, err := ops.ReadReviewCycleReceipt(context.Background(), f.workspace, f.shipment)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		name   string
+		mutate func(*ops.ReviewCycleReceipt)
+		want   string
+	}{
+		{
+			name: "schema",
+			mutate: func(receipt *ops.ReviewCycleReceipt) {
+				receipt.SchemaVersion = "9.9.9"
+			},
+			want: "schema_version",
+		},
+		{
+			name: "shipment identity",
+			mutate: func(receipt *ops.ReviewCycleReceipt) {
+				receipt.ShipmentID = "999-S"
+			},
+			want: "shipment_id",
+		},
+		{
+			name: "model routes",
+			mutate: func(receipt *ops.ReviewCycleReceipt) {
+				receipt.DistinctModelRoutes = ops.MinAdversarialDistinctModels - 1
+			},
+			want: "distinct model routes",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			invalid := receipt
+			tc.mutate(&invalid)
+			raw, err := json.Marshal(invalid)
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeWorkflowHarnessFile(
+				t,
+				f.workspace,
+				filepath.Join(".gsd", "runtime", "receipts", "review", f.shipment+".json"),
+				string(raw),
+			)
+			_, err = newWorkflowHistoricalVerificationBatch(
+				context.Background(), f.workspace, f.shipment, f.firstHead, []string{"248.001-T"}, false,
+			)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("invalid review receipt accepted: err=%v want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestWorkflowHistoricalBatchSkipRubberStillCachesSiblingReceipts(t *testing.T) {
+	f := newWorkflowReceiptLineageFixture(t)
+	batch, err := newWorkflowHistoricalVerificationBatch(
+		context.Background(), f.workspace, f.shipment, f.siblingHead, f.taskIDs, true,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(batch.duckReceipts) != len(f.taskIDs) {
+		t.Fatalf("cached rubber-duck receipts = %d, want %d", len(batch.duckReceipts), len(f.taskIDs))
+	}
+	request := f.lineageRequest("248.001-T", f.firstHead, f.siblingHead)
+	request.Batch = batch
+	request.Receipt = batch.taskReceipts["248.001-T"]
+	request.ReceiptOwnedPaths = batch.owned[workflowHistoricalKey(f.firstHead, "248.001-T")]
+	request.ReceiptOwnedDigest = request.Receipt.OwnedPathsDigest
+	if err := verifyWorkflowSharedFileReceiptLineage(context.Background(), request); err != nil {
+		t.Fatalf("skip-rubber batch could not use sibling duck receipt: %v", err)
+	}
+}
+
 func TestWorkflowPrePRReusePrerequisitesBoundsDirtyExistingProse(t *testing.T) {
 	workspace := t.TempDir()
 	mustWorkflowGit(t, workspace, "init", "-q")

@@ -196,6 +196,11 @@ func TestART02SoundnessLinterDetectsViolationsAndPassesValidQueue(t *testing.T) 
 	}
 	requireArt02Finding(t, findings, "width", wide)
 	requireArt02Finding(t, findings, "backtick", plain)
+	for _, finding := range findingsTouching(findings, plain) {
+		if strings.Contains(strings.ToLower(finding.Summary), "backtick") && finding.Severity != "high" {
+			t.Fatalf("unparseable File Budget entry must fail closed, got %+v", finding)
+		}
+	}
 	requireArt02Finding(t, findings, "harness-surface", nolabel)
 	requireArt02Finding(t, findings, "acceptance criteria", nolabel)
 	requireArt02Finding(t, findings, "parent_id", badParent)
@@ -651,23 +656,6 @@ func TestART02BudgetProfileFailsClosed(t *testing.T) {
 		rel := writeArt02Task(t, root, art02Task{id: "200.071-T"})
 		requireArt02Finding(t, DetectART02(detectors.NewDetectorContext(root)), "workspace profile", rel)
 	})
-	t.Run("unsupported language", func(t *testing.T) {
-		for _, tc := range []struct {
-			name      string
-			primary   string
-			secondary []string
-		}{
-			{name: "primary", primary: "brainfuck"},
-			{name: "secondary", primary: "go", secondary: []string{"brainfuck"}},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				root := newArt02Workspace(t)
-				writeART02Profile(t, root, tc.primary, tc.secondary...)
-				rel := writeArt02Task(t, root, art02Task{id: "200.072-T"})
-				requireArt02Finding(t, DetectART02(detectors.NewDetectorContext(root)), "not supported", rel)
-			})
-		}
-	})
 }
 
 func TestART02RecognizesMetadataLanguagesAsNoOpFormats(t *testing.T) {
@@ -702,7 +690,7 @@ languages:
 	}
 }
 
-func TestART02LanguageProfilesPreserveSourceMappingsAndRejectUnknowns(t *testing.T) {
+func TestART02LanguageProfilesPreserveSourceMappingsAndFallbackForOtherLanguages(t *testing.T) {
 	tests := []struct {
 		language string
 		source   string
@@ -733,12 +721,20 @@ func TestART02LanguageProfilesPreserveSourceMappingsAndRejectUnknowns(t *testing
 	}
 
 	for _, tc := range []struct {
-		name      string
-		primary   string
-		secondary []string
+		name       string
+		primary    string
+		secondary  []string
+		paths      []string
+		passengers int
+		luggage    int
 	}{
-		{name: "unknown primary", primary: "unknownlang"},
-		{name: "unknown secondary", primary: "go", secondary: []string{"unknownlang"}},
+		{name: "ruby", primary: "Ruby", paths: []string{"lib/item.rb", "spec/item_spec.rb"}, passengers: 2},
+		{name: "cplusplus", primary: "C++", paths: []string{"src/item.cpp", "src/item_test.cpp"}, passengers: 2},
+		{name: "swift", primary: "Swift", paths: []string{"Sources/item.swift", "Tests/itemTests.swift"}, passengers: 2},
+		{
+			name: "go with bash secondary", primary: "Go", secondary: []string{"Bash"},
+			paths: []string{"internal/item.go", "internal/item_test.go", "scripts/build.sh"}, passengers: 2, luggage: 1,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			parts := []string{
@@ -752,9 +748,17 @@ func TestART02LanguageProfilesPreserveSourceMappingsAndRejectUnknowns(t *testing
 					parts = append(parts, "    - "+language)
 				}
 			}
-			_, err := art02ParseLanguageProfile([]byte(strings.Join(parts, "\n")))
-			if err == nil || !strings.Contains(err.Error(), "not supported") {
-				t.Fatalf("expected unsupported-language error, got %v", err)
+			profile, err := art02ParseLanguageProfile([]byte(strings.Join(parts, "\n")))
+			if err != nil {
+				t.Fatalf("schema-valid generic language rejected: %v", err)
+			}
+			got, err := art02ClassifyBudgetPaths(profile, nil, tc.paths)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(got.Passengers) != tc.passengers || len(got.Luggage) != tc.luggage {
+				t.Fatalf("classification = %d passengers/%d luggage, want %d/%d: %+v",
+					len(got.Passengers), len(got.Luggage), tc.passengers, tc.luggage, got)
 			}
 		})
 	}
@@ -792,12 +796,18 @@ func TestValidateART02BudgetCompletenessUnionAndCutoff(t *testing.T) {
 	if err := os.Remove(filepath.Join(root, filepath.FromSlash(archiveRel))); err != nil {
 		t.Fatal(err)
 	}
-	archivedDone := strings.Replace(string(raw), "status: queued", "status: done", 1)
+	archivedDone := strings.Replace(
+		string(raw),
+		"status: queued",
+		"status: archived\narchived_status: done",
+		1,
+	)
 	writeArt02File(t, root, ".backlogit/archive/200.081-T.md", archivedDone)
 	if hasArt02Finding(DetectART02(detectors.NewDetectorContext(root)), "missing colocated test", primary) {
-		t.Fatalf("archive-resident done sibling must satisfy the feature union")
+		t.Fatalf("archive-resident archived_status: done sibling must satisfy the feature union")
 	}
-	writeArt02File(t, root, ".backlogit/archive/200.081-T.md", strings.Replace(archivedDone, "status: done", "status: queued", 1))
+	archivedQueued := strings.Replace(archivedDone, "archived_status: done", "archived_status: queued", 1)
+	writeArt02File(t, root, ".backlogit/archive/200.081-T.md", archivedQueued)
 	requireArt02Finding(t, DetectART02(detectors.NewDetectorContext(root)), "missing colocated test", primary)
 	writeArt02File(t, root, ".backlogit/archive/200.081-T.md", archivedDone)
 
@@ -825,6 +835,14 @@ func TestValidateART02BudgetCompletenessUnionAndCutoff(t *testing.T) {
 	forcedRel := art02QueueDir + "/200.083-T.md"
 	writeArt02File(t, root, forcedRel, forcedBody)
 	requireArt02Finding(t, DetectART02(detectors.NewDetectorContext(root)), "missing colocated test", forcedRel)
+
+	writeArt02File(t, root, "internal/alpha/unsafe.go", "package alpha\n")
+	if err := os.Mkdir(filepath.Join(root, "internal", "alpha", "unsafe_test.go"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	unsafeRel := art02QueueDir + "/200.084-T.md"
+	writeArt02Task(t, root, art02Task{id: "200.084-T", budget: []string{"`internal/alpha/unsafe.go`"}})
+	requireArt02Finding(t, DetectART02(detectors.NewDetectorContext(root)), "could not be inspected safely", unsafeRel)
 }
 
 func TestART02BudgetUnionRequiresEligibleTaskResidency(t *testing.T) {

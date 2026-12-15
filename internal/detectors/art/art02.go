@@ -49,6 +49,7 @@ type art02Item struct {
 	ParentID             string
 	Title                string
 	Status               string
+	ArchivedStatus       string
 	Complexity           string
 	BatchHomogeneity     string
 	ImplementationBranch string
@@ -70,6 +71,7 @@ type art02Frontmatter struct {
 	ParentID         string         `yaml:"parent_id"`
 	Title            string         `yaml:"title"`
 	Status           string         `yaml:"status"`
+	ArchivedStatus   string         `yaml:"archived_status"`
 	Complexity       string         `yaml:"complexity"`
 	BatchHomogeneity string         `yaml:"batch_homogeneity"`
 	Labels           []string       `yaml:"labels"`
@@ -97,7 +99,7 @@ func (it art02Item) canSupplyBudgetCompanions() bool {
 	if it.InQueue {
 		return it.isOpen()
 	}
-	return it.Status == "done"
+	return it.Status == "done" || it.Status == "archived" && it.ArchivedStatus == "done"
 }
 
 // DetectART02 executes ART-02 against ctx. It validates queued/active task items under the
@@ -370,7 +372,8 @@ func parseART02Item(raw string) art02Item {
 	}
 	it := art02Item{
 		ID: fm.ID, ArtifactType: strings.TrimSpace(fm.ArtifactType), ParentID: strings.TrimSpace(fm.ParentID),
-		Title: fm.Title, Status: fm.Status, Complexity: comp, BatchHomogeneity: hom, CreatedAt: strings.TrimSpace(fm.CreatedAt),
+		Title: fm.Title, Status: fm.Status, ArchivedStatus: fm.ArchivedStatus, Complexity: comp,
+		BatchHomogeneity: hom, CreatedAt: strings.TrimSpace(fm.CreatedAt),
 		ImplementationBranch: implBranch, Labels: fm.Labels, Refs: fm.References, Body: body, Parsed: true,
 	}
 	if fm.CustomFields != nil {
@@ -475,13 +478,16 @@ func validateART02Task(root string, it art02Item, known map[string]bool, maxFile
 			continue
 		}
 		if !art02BacktickRe.MatchString(text) {
-			out = append(out, art02Finding("low",
+			out = append(out, art02Finding("high",
 				fmt.Sprintf("File Budget entry in %s is not a backticked path: %s", it.ID, text),
-				"Wrap each File Budget path in backticks, e.g. - `internal/pkg/file.go`.", 0.9, it.Rel))
+				"Reject the budget until every File Budget path is wrapped in backticks, e.g. - `internal/pkg/file.go`.", 1.0, it.Rel))
 			continue
 		}
 		path, ok := art02BacktickedPath(text)
 		if !ok {
+			out = append(out, art02Finding("high",
+				fmt.Sprintf("File Budget entry in %s does not contain a parseable backticked path: %s", it.ID, text),
+				"Reject the budget until the entry contains exactly one normalized workspace-relative path.", 1.0, it.Rel))
 			continue
 		}
 		normalized, err := art02NormalizeBudgetPath(path)
@@ -705,7 +711,17 @@ func validateART02BudgetCompleteness(root string, items []art02Item, profile *ar
 				continue
 			}
 			for _, candidate := range art02ColocatedTestCandidates(profile, primary) {
-				if !art02ExistingRegularContainedFile(root, candidate) || union[candidate] || reported[candidate] {
+				exists, inspectErr := art02InspectRegularContainedFile(root, candidate)
+				if inspectErr != nil {
+					if !reported[candidate] {
+						reported[candidate] = true
+						findings = append(findings, art02Finding("high",
+							fmt.Sprintf("Task %s exact-stem colocated test candidate %s for primary source %s could not be inspected safely: %v", it.ID, candidate, primary, inspectErr),
+							"Replace the symlink, reparse point, non-regular object, or unreadable path with a regular contained test file.", 1.0, it.Rel))
+					}
+					continue
+				}
+				if !exists || union[candidate] || reported[candidate] {
 					continue
 				}
 				reported[candidate] = true
