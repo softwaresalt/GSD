@@ -1195,13 +1195,17 @@ func TestRunMCPSubprocessLifecycleAndActiveHandlerIdleImmunity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	stdout2, err := cmd2.StdoutPipe()
+	stdout2, stdout2W, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
 	}
+	cmd2.Stdout = stdout2W
 	if err := cmd2.Start(); err != nil {
+		_ = stdout2W.Close()
+		_ = stdout2.Close()
 		t.Fatal(err)
 	}
+	_ = stdout2W.Close()
 	child2PID := cmd2.Process.Pid
 	wait2Done := make(chan struct{})
 	var wait2Err error

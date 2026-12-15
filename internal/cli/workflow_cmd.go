@@ -5137,7 +5137,8 @@ func workflowReadGitBlobsByOID(
 				)
 			}
 			blobEnd := offset + int(size)
-			blob := append([]byte(nil), result.Stdout[offset:blobEnd]...)
+			blob := make([]byte, blobEnd-offset)
+			copy(blob, result.Stdout[offset:blobEnd])
 			retainedBytes += size
 			offset = blobEnd
 			if offset >= len(result.Stdout) || result.Stdout[offset] != '\n' {
@@ -5668,22 +5669,22 @@ func validateWorkflowPrePRReusePrerequisites(
 				ok   bool
 			}{}
 			if entry, ok := state.HeadEntries[check.rel]; ok {
-				blob := state.HeadBlobs[check.rel]
+				blob, ok := state.HeadBlobs[check.rel]
 				versions = append(versions, struct {
 					name string
 					mode string
 					blob []byte
 					ok   bool
-				}{"HEAD", entry.Mode, blob, blob != nil})
+				}{"HEAD", entry.Mode, blob, ok})
 			}
 			if entry, ok := state.IndexEntries[check.rel]; ok {
-				blob := state.IndexBlobs[check.rel]
+				blob, ok := state.IndexBlobs[check.rel]
 				versions = append(versions, struct {
 					name string
 					mode string
 					blob []byte
 					ok   bool
-				}{"index", entry.Mode, blob, blob != nil})
+				}{"index", entry.Mode, blob, ok})
 			}
 			if state.Exists[check.rel] {
 				blob, _, err := ops.ReadContainedReviewFile(
@@ -6928,11 +6929,11 @@ func workflowToolVersionFingerprint(parent context.Context, filename string, arg
 		WorkspaceRoot:  ".",
 	})
 	limited := truncateWorkflowUTF8(string(append(result.Stdout, result.Stderr...)), 16<<10)
-	status := "ok"
+	status := fmt.Sprintf("exit=%d", result.ExitCode)
 	if ctx.Err() != nil {
-		status = ctx.Err().Error()
+		status += ":" + ctx.Err().Error()
 	} else if err != nil {
-		status = err.Error()
+		status += ":" + err.Error()
 	}
 	sum := sha256.Sum256([]byte(status + "\x00" + limited))
 	return fmt.Sprintf("%x", sum[:])

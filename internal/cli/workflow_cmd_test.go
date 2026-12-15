@@ -612,6 +612,25 @@ custom_fields:
 	}
 }
 
+func TestWorkflowPrePRReusePrerequisitesAcceptsTrackedEmptyProse(t *testing.T) {
+	workspace := t.TempDir()
+	mustWorkflowGit(t, workspace, "init", "-q")
+	mustWorkflowGit(t, workspace, "config", "user.email", "test@example.com")
+	mustWorkflowGit(t, workspace, "config", "user.name", "Test")
+	writeWorkflowHarnessFile(t, workspace, "docs/empty.md", "# Was non-empty\n")
+	mustWorkflowGit(t, workspace, "add", ".")
+	mustWorkflowGit(t, workspace, "commit", "-qm", "baseline")
+
+	writeWorkflowHarnessFile(t, workspace, "docs/empty.md", "")
+	mustWorkflowGit(t, workspace, "add", "docs/empty.md")
+
+	if err := validateWorkflowPrePRReusePrerequisites(
+		context.Background(), workspace, false, "",
+	); err != nil {
+		t.Fatalf("tracked zero-byte prose was rejected: %v", err)
+	}
+}
+
 func TestWorkflowHistoricalReceiptBatchBatchesDistinctOwnedPaths(t *testing.T) {
 	workspace := t.TempDir()
 	mustWorkflowGit(t, workspace, "init", "-q")
@@ -821,6 +840,22 @@ func TestWorkflowGitBlobBatchFailsClosedAndHonorsCancellation(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("EmptyBlob", func(t *testing.T) {
+		workflowExecFixedArgv = func(context.Context, ops.ExecSpec) (ops.ExecResult, error) {
+			return ops.ExecResult{Stdout: []byte(oid + " blob 0\n\n")}, nil
+		}
+		blobs, err := workflowReadGitBlobsByOID(
+			context.Background(), t.TempDir(), []string{oid},
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		blob, ok := blobs[oid]
+		if !ok || blob == nil || len(blob) != 0 {
+			t.Fatalf("zero-byte blob = %#v, present=%v; want non-nil empty slice", blob, ok)
+		}
+	})
 
 	t.Run("AggregateRetainedLimit", func(t *testing.T) {
 		workflowExecFixedArgv = func(_ context.Context, spec ops.ExecSpec) (ops.ExecResult, error) {
@@ -1261,6 +1296,35 @@ func TestWorkflowToolVersionFingerprintHonorsParentCancellation(t *testing.T) {
 	if fingerprint == "" {
 		t.Fatal("cancelled version probe produced an empty fingerprint")
 	}
+}
+
+func TestWorkflowToolVersionFingerprintIncludesExitStatus(t *testing.T) {
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"-test.run=^TestWorkflowToolVersionFingerprintExitStatusHelper$"}
+
+	t.Setenv("GSD_TEST_WORKFLOW_VERSION_PROBE", "success")
+	success := workflowToolVersionFingerprint(context.Background(), executable, args)
+	t.Setenv("GSD_TEST_WORKFLOW_VERSION_PROBE", "failure")
+	failure := workflowToolVersionFingerprint(context.Background(), executable, args)
+
+	if success == failure {
+		t.Fatal("nonzero version probe fingerprint matched successful probe")
+	}
+}
+
+func TestWorkflowToolVersionFingerprintExitStatusHelper(t *testing.T) {
+	mode := os.Getenv("GSD_TEST_WORKFLOW_VERSION_PROBE")
+	if mode == "" {
+		return
+	}
+	_, _ = os.Stdout.WriteString("version-probe\n")
+	if mode == "failure" {
+		os.Exit(7)
+	}
+	os.Exit(0)
 }
 
 func TestWorkflowLinuxConfigAndCLIPrecedence(t *testing.T) {
