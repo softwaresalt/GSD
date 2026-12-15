@@ -52,18 +52,6 @@ rubber-duck receipts were refreshed accordingly. The bounded flat-leaf review
 then tightened the same test to require an unwrapped `*exec.ExitError`, and a
 second receipt refresh binds that verification.
 
-The operator-authorized Option 1 amendment at
-`02f010f334244b784dc65e3196cdb475e3dfd0eb` keeps the Stage spike artifact
-verification always-on while gating the live workspace `.bin/kbdb.exe` probe
-on `GSD_REQUIRE_REAL_KBDB=1`. The default focused suite therefore skips only
-that external binary probe; the MCP stdio mock server and retry/process-tree
-tests remain always-on. The focused command passed, the live probe skipped
-with the prescribed message, and `golangci-lint run --new-from-rev main`
-reported zero issues. The refreshed `250.008-T` task and rubber-duck receipts
-bind owned-path digest
-`784b4fea1385030a5fe3525516b3d2f01ca147473da9c6df572c6bcfea6018de` with
-`P0=0 P1=0`.
-
 The Windows timing remediation at
 `ca57fe75c350baebf9e6e14d7509f11493e8a9cb` changed the `workflow pre-pr`
 default timeout from 20 minutes to 45 minutes and the Windows package
@@ -196,6 +184,25 @@ superseding
 `f4f0f783c82f196cfe214d7191c071fa9e4f88468906abdd611a5085b951ce07`, with
 `P0=0 P1=0`. OS-backed process-tree containment beyond this retry boundary
 remains the separately active P-021 C2 follow-up `85CB1FBE`.
+
+The operator-authorized Option 1 amendment at
+`02f010f334244b784dc65e3196cdb475e3dfd0eb` keeps the Stage spike artifact
+verification always-on while gating the live workspace `.bin/kbdb.exe` probe
+on `GSD_REQUIRE_REAL_KBDB=1`. The default focused suite therefore skips only
+that external binary probe; the MCP stdio mock server and retry/process-tree
+tests remain always-on. The focused command passed, the live probe skipped
+with the prescribed message, and `golangci-lint run --new-from-rev main`
+reported zero issues. The refreshed `250.008-T` session-runtime task and
+rubber-duck receipts supersede digest `2ec382e72bf...` and bind owned-path
+digest
+`784b4fea1385030a5fe3525516b3d2f01ca147473da9c6df572c6bcfea6018de` with
+`P0=0 P1=0`.
+
+Flat-leaf delta review at candidate
+`f573ff4b50abe2dced946aaa4ff2161753179b03` found no P0 or P1 findings. The
+minor duplicated initialize-EOF classification observation is captured as
+active P-021 C2 follow-up `1CF798FB`; it is not expanded into this Option 1
+change.
 
 ## Task Evidence
 
