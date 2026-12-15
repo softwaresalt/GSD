@@ -3,8 +3,8 @@ title: "257-S Shipment Documentation Consistency Audit"
 schema_version: "1.0.0"
 shipment_id: "257-S"
 outcome: "AUDIT_FOLLOWUPS"
-observed_revision: "f147f3260e9e12283ffe3f34b0f5358c6875d595"
-last_code_affecting_head: "f147f3260e9e12283ffe3f34b0f5358c6875d595"
+observed_revision: "02f010f334244b784dc65e3196cdb475e3dfd0eb"
+last_code_affecting_head: "02f010f334244b784dc65e3196cdb475e3dfd0eb"
 ---
 
 # 257-S Shipment Documentation Consistency Audit
@@ -12,7 +12,7 @@ last_code_affecting_head: "f147f3260e9e12283ffe3f34b0f5358c6875d595"
 The audit covered the shipment-created or touched documentation, backlog,
 instruction, agent, skill, template, manifest, plan, review, and memory
 surfaces visible at observed revision
-`f147f3260e9e12283ffe3f34b0f5358c6875d595`. Its immutable code subject is
+`02f010f334244b784dc65e3196cdb475e3dfd0eb`. Its immutable code subject is
 the same revision.
 
 ## Outcome
@@ -51,6 +51,18 @@ constructs that fixture with `exec.CommandContext`; the `250.003-T` task and
 rubber-duck receipts were refreshed accordingly. The bounded flat-leaf review
 then tightened the same test to require an unwrapped `*exec.ExitError`, and a
 second receipt refresh binds that verification.
+
+The operator-authorized Option 1 amendment at
+`02f010f334244b784dc65e3196cdb475e3dfd0eb` keeps the Stage spike artifact
+verification always-on while gating the live workspace `.bin/kbdb.exe` probe
+on `GSD_REQUIRE_REAL_KBDB=1`. The default focused suite therefore skips only
+that external binary probe; the MCP stdio mock server and retry/process-tree
+tests remain always-on. The focused command passed, the live probe skipped
+with the prescribed message, and `golangci-lint run --new-from-rev main`
+reported zero issues. The refreshed `250.008-T` task and rubber-duck receipts
+bind owned-path digest
+`784b4fea1385030a5fe3525516b3d2f01ca147473da9c6df572c6bcfea6018de` with
+`P0=0 P1=0`.
 
 The Windows timing remediation at
 `ca57fe75c350baebf9e6e14d7509f11493e8a9cb` changed the `workflow pre-pr`
@@ -219,7 +231,7 @@ historical.
 | `250.005-T` | `5178b6a` | `ca57fe75c350baebf9e6e14d7509f11493e8a9cb` | `fb7fbe529c5b9770218ef73c0468670fcd4bc77aeb1e66b87fbe714014bacec8` |
 | `250.006-T` | `929184f` | `70285d93e34d35816dbe2df5697240ca337c9d6a` | `fb7fbe529c5b9770218ef73c0468670fcd4bc77aeb1e66b87fbe714014bacec8` |
 | `250.007-T` | `64cf328` | `ea4c57a74977468b1c6080f86a9a0ad5a917960b` | `1ec65823fde175b668f390ea30ed2b51ecb20ef5b17788636116e1658d416c7c` |
-| `250.008-T` | `108e091` | `f147f3260e9e12283ffe3f34b0f5358c6875d595` | `2ec382e72bf6c82587b295cbcf96f4e0ddcfd674e68147d4c05ceb4b46e064bb` |
+| `250.008-T` | `108e091` | `02f010f334244b784dc65e3196cdb475e3dfd0eb` | `784b4fea1385030a5fe3525516b3d2f01ca147473da9c6df572c6bcfea6018de` |
 | `250.009-T` | `ab9a9e1` | `bb955ad7f3ef4edacedfb801bc22c646bb92543c` | `0e4fb3a2a5c5ffd73c272eabdc91b346cb04a39c4ac1d0b55569cb138d5f16cf` |
 | `250.010-T` | `3f6d9d7` | `5b3c71a8dcb0c3e2fe54d2afe335d28fc464b413` | `f2b2b9af70c61fce2b37ca06be525d32b161fe9e184196a64bbb1d0dd3e2a4e3` |
 | `250.011-T` | `18ac830` | `09f9cbd7e15d3f461fff1b5e1df06cb8c266d383` | `129145ca0ffbcab369135d1efe956a33a45a8306f80a77fb545a832c40d0d533` |
