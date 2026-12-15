@@ -186,7 +186,9 @@ superseding
 remains the separately active P-021 C2 follow-up `85CB1FBE`.
 
 The operator-authorized Option 1 amendment at
-`02f010f334244b784dc65e3196cdb475e3dfd0eb` keeps the Stage spike artifact
+`02f010f334244b784dc65e3196cdb475e3dfd0eb` was authorized in the active Ship
+session on 2026-12-14 and is a session-local disposition not represented in
+the Stage-owned task or plan artifacts. It keeps the Stage spike artifact
 verification always-on while gating the live workspace `.bin/kbdb.exe` probe
 on `GSD_REQUIRE_REAL_KBDB=1`. The default focused suite therefore skips only
 that external binary probe; the MCP stdio mock server and retry/process-tree
