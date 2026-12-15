@@ -42,6 +42,84 @@ func TestPrePRCISubstrateDiscoverTargetsAndReportsUnregistered(t *testing.T) {
 	}
 }
 
+func TestDiscoverAdapterTargetsSkipsDotPrefixedDirectoriesByDefault(t *testing.T) {
+	ws := t.TempDir()
+	for _, rel := range []string{
+		".worktrees/agent/go.mod",
+		".proof-scratch/proof/go.mod",
+		".hidden/cache/go.mod",
+		"nested/.hidden/go.mod",
+		"legitimate/nested/go.mod",
+	} {
+		writePrePRFixture(t, ws, rel, "fixture")
+	}
+
+	targets, err := DiscoverAdapterTargets(ws, []Adapter{fakeAdapter{id: "golang"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots := adapterTargetRoots(targets)
+	if !slices.Equal(roots, []string{"legitimate/nested"}) {
+		t.Fatalf("discovered roots = %v, want only legitimate nested module", roots)
+	}
+}
+
+func TestDiscoverAdapterTargetsSkipsDefaultNonDotRoots(t *testing.T) {
+	ws := t.TempDir()
+	for _, rel := range []string{
+		"references/example/go.mod",
+		"vendor/example/go.mod",
+		"node_modules/example/go.mod",
+		"legitimate/go.mod",
+	} {
+		writePrePRFixture(t, ws, rel, "fixture")
+	}
+
+	targets, err := DiscoverAdapterTargets(ws, []Adapter{fakeAdapter{id: "golang"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots := adapterTargetRoots(targets)
+	if !slices.Equal(roots, []string{"legitimate"}) {
+		t.Fatalf("discovered roots = %v, want only legitimate module", roots)
+	}
+}
+
+func TestDiscoverAdapterTargetsHonorsConfiguredExcludedRoots(t *testing.T) {
+	ws := t.TempDir()
+	writePrePRFixture(t, ws, ".gsd/config.yaml", "workflow:\n  pre_pr:\n    excluded_roots:\n      - scratch_out\n")
+	writePrePRFixture(t, ws, "scratch_out/generated/go.mod", "fixture")
+	writePrePRFixture(t, ws, "legitimate/go.mod", "fixture")
+
+	targets, err := DiscoverAdapterTargets(ws, []Adapter{fakeAdapter{id: "golang"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots := adapterTargetRoots(targets)
+	if !slices.Equal(roots, []string{"legitimate"}) {
+		t.Fatalf("discovered roots = %v, want configured root excluded", roots)
+	}
+}
+
+func writePrePRFixture(t *testing.T, ws, rel, content string) {
+	t.Helper()
+	target := filepath.Join(ws, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(target, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func adapterTargetRoots(targets []AdapterTarget) []string {
+	roots := make([]string, 0, len(targets))
+	for _, target := range targets {
+		roots = append(roots, target.ModuleRootRel)
+	}
+	return roots
+}
+
 func TestPrePRCISubstrateSnapshotLifecycle(t *testing.T) {
 	ws := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(ws, ".gsd", "runtime", "tmp"), 0o700); err != nil {
