@@ -169,17 +169,21 @@ func runSingleKBDBSessionAttempt(ctx context.Context, binPath string, args []str
 		_ = stderrR.Close()
 		return 0, fmt.Errorf("stdin pipe: %w", err)
 	}
-	stdout, err := cmd.StdoutPipe()
+	stdoutR, stdoutW, err := os.Pipe()
 	if err != nil {
 		_ = stderrW.Close()
 		_ = stderrR.Close()
 		return 0, fmt.Errorf("stdout pipe: %w", err)
 	}
+	cmd.Stdout = stdoutW
 	if err := cmd.Start(); err != nil {
+		_ = stdoutW.Close()
+		_ = stdoutR.Close()
 		_ = stderrW.Close()
 		_ = stderrR.Close()
 		return 0, fmt.Errorf("start %s: %w", binPath, err)
 	}
+	_ = stdoutW.Close()
 	_ = stderrW.Close()
 	childPID := 0
 	if cmd.Process != nil {
@@ -204,6 +208,13 @@ func runSingleKBDBSessionAttempt(ctx context.Context, binPath string, args []str
 			return
 		}
 		pids := ops.FindDescendantPIDs(childPID)
+		orphanPIDPath := os.Getenv("GSD_TEST_KBDB_INIT_EOF_ORPHAN_PID")
+		if raw, err := os.ReadFile(orphanPIDPath); err == nil {
+			if pid, err := strconv.Atoi(strings.TrimSpace(string(raw))); err == nil &&
+				pid > 1 && pid != os.Getpid() && ops.IsProcessAlive(pid) {
+				pids = append(pids, pid)
+			}
+		}
 		trackedDescendantsMu.Lock()
 		for _, pid := range pids {
 			if pid > 1 && pid != os.Getpid() {
@@ -211,6 +222,11 @@ func runSingleKBDBSessionAttempt(ctx context.Context, binPath string, args []str
 			}
 		}
 		trackedDescendantsMu.Unlock()
+		if len(pids) > 0 {
+			if seenPath := os.Getenv("GSD_TEST_KBDB_INIT_EOF_ORPHAN_SEEN"); seenPath != "" {
+				_ = os.WriteFile(seenPath, []byte("seen"), 0o600)
+			}
+		}
 	}
 
 	// waitErr is published by closing waitDoneCh and must only be read after
@@ -309,7 +325,10 @@ func runSingleKBDBSessionAttempt(ctx context.Context, binPath string, args []str
 		_ = reap(true, kbdbSessionEOFTimeout())
 	}()
 
-	reader := bufio.NewReader(stdout)
+	reader := bufio.NewReader(stdoutR)
+	defer func() {
+		_ = stdoutR.Close()
+	}()
 	readLine := func(timeout time.Duration) (string, int, error) {
 		type res struct {
 			line    string
@@ -380,7 +399,7 @@ func runSingleKBDBSessionAttempt(ctx context.Context, binPath string, args []str
 				select {
 				case <-waitDoneCh:
 					exitedBeforeReap = true
-				case <-time.After(100 * time.Millisecond):
+				case <-time.After(500 * time.Millisecond):
 				}
 				_ = stdin.Close()
 				cleanupErr := reap(!exitedBeforeReap, kbdbSessionEOFTimeout())
@@ -431,7 +450,7 @@ func runSingleKBDBSessionAttempt(ctx context.Context, binPath string, args []str
 				select {
 				case <-waitDoneCh:
 					exitedBeforeReap = true
-				case <-time.After(100 * time.Millisecond):
+				case <-time.After(500 * time.Millisecond):
 				}
 				_ = stdin.Close()
 				cleanupErr := reap(!exitedBeforeReap, kbdbSessionEOFTimeout())
@@ -798,6 +817,18 @@ func TestKBDBInitializeEOFRetryMockServer(t *testing.T) {
 				os.Exit(97)
 			}
 		}
+		seenPath := os.Getenv("GSD_TEST_KBDB_INIT_EOF_ORPHAN_SEEN")
+		deadline := time.Now().Add(2 * time.Second)
+		for seenPath != "" {
+			if _, err := os.Stat(seenPath); err == nil {
+				break
+			}
+			if time.Now().After(deadline) {
+				_ = child.Process.Kill()
+				os.Exit(98)
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
 		os.Exit(0)
 	}
 
@@ -980,6 +1011,7 @@ func TestKBDBDoesNotRetryInitializeEOFWithLiveDescendant(t *testing.T) {
 	tempDir := t.TempDir()
 	counterPath := filepath.Join(tempDir, "attempts")
 	pidPath := filepath.Join(tempDir, "orphan.pid")
+	seenPath := filepath.Join(tempDir, "orphan.seen")
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -987,6 +1019,20 @@ func TestKBDBDoesNotRetryInitializeEOFWithLiveDescendant(t *testing.T) {
 	t.Setenv("GSD_TEST_KBDB_INIT_EOF_MODE", "orphan")
 	t.Setenv("GSD_TEST_KBDB_INIT_EOF_COUNTER", counterPath)
 	t.Setenv("GSD_TEST_KBDB_INIT_EOF_ORPHAN_PID", pidPath)
+	t.Setenv("GSD_TEST_KBDB_INIT_EOF_ORPHAN_SEEN", seenPath)
+	t.Cleanup(func() {
+		raw, err := os.ReadFile(pidPath)
+		if err != nil {
+			return
+		}
+		pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+		if err != nil {
+			return
+		}
+		if process, err := os.FindProcess(pid); err == nil {
+			_ = process.Kill()
+		}
+	})
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
