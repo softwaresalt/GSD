@@ -934,6 +934,7 @@ type PrePRConfig struct {
 	RequireLinuxRuntime bool     `json:"require_linux_runtime,omitempty" yaml:"require_linux_runtime,omitempty"`
 	Full                bool     `json:"full,omitempty" yaml:"full,omitempty"`
 	Adapters            []string `json:"adapters,omitempty" yaml:"adapters,omitempty"`
+	ExcludedRoots       []string `json:"excluded_roots,omitempty" yaml:"excluded_roots,omitempty"`
 }
 
 func LoadPrePRConfig(workspace string) (PrePRConfig, error) {
@@ -970,6 +971,14 @@ func LoadPrePRConfig(workspace string) (PrePRConfig, error) {
 			return PrePRConfig{}, fmt.Errorf("invalid workflow.pre_pr.adapters entry %q", adapter)
 		}
 		seen[adapter] = true
+	}
+	seen = map[string]bool{}
+	for _, root := range cfg.ExcludedRoots {
+		root = strings.TrimSpace(root)
+		if root == "" || seen[root] {
+			return PrePRConfig{}, fmt.Errorf("invalid workflow.pre_pr.excluded_roots entry %q", root)
+		}
+		seen[root] = true
 	}
 	return cfg, nil
 }
@@ -1029,10 +1038,23 @@ var (
 	manifestToAdapter  = map[string]string{
 		"go.mod": "golang", "Cargo.toml": "rust", "package.json": "nodejs", "pyproject.toml": "python",
 	}
-	excludedRoots = map[string]bool{
-		"references": true, "vendor": true, "node_modules": true, ".git": true, ".gsd": true, ".backlogit": true, ".bin": true, ".copilot": true,
-	}
 )
+
+// DefaultExcludedRoots returns the non-workspace roots ignored during adapter discovery.
+func DefaultExcludedRoots() []string {
+	return []string{
+		"references",
+		"vendor",
+		"node_modules",
+		".git",
+		".gsd",
+		".backlogit",
+		".bin",
+		".copilot",
+		".proof-scratch",
+		".worktrees",
+	}
+}
 
 func ValidateWSLDistro(v string) error {
 	if gates.IsOptionLike(v) || !wslDistroPattern.MatchString(v) {
@@ -1049,9 +1071,32 @@ func ValidateDockerImage(v string) error {
 }
 
 func DiscoverAdapterTargets(workspace string, adapters []Adapter) ([]AdapterTarget, error) {
+	cfg, err := LoadPrePRConfig(workspace)
+	if err != nil {
+		return nil, err
+	}
+	return DiscoverAdapterTargetsWithConfig(workspace, adapters, cfg)
+}
+
+// DiscoverAdapterTargetsWithConfig discovers adapter manifests while honoring configured excluded roots.
+func DiscoverAdapterTargetsWithConfig(workspace string, adapters []Adapter, cfg PrePRConfig) ([]AdapterTarget, error) {
 	registered := make(map[string]Adapter)
 	for _, adapter := range adapters {
 		registered[adapter.ID()] = adapter
+	}
+	excludedRoots := make([]adapterExcludedRoot, 0, len(DefaultExcludedRoots())+len(cfg.ExcludedRoots))
+	for _, root := range append(DefaultExcludedRoots(), cfg.ExcludedRoots...) {
+		relSlash := filepath.ToSlash(filepath.Clean(strings.TrimSpace(root)))
+		if relSlash == "." || !filepath.IsLocal(relSlash) {
+			continue
+		}
+		excluded := adapterExcludedRoot{relSlash: relSlash}
+		if runtime.GOOS == "windows" {
+			if info, err := os.Stat(filepath.Join(workspace, filepath.FromSlash(relSlash))); err == nil && info.IsDir() {
+				excluded.info = info
+			}
+		}
+		excludedRoots = append(excludedRoots, excluded)
 	}
 	targets := make([]AdapterTarget, 0)
 	err := filepath.WalkDir(workspace, func(p string, d fs.DirEntry, err error) error {
@@ -1064,11 +1109,17 @@ func DiscoverAdapterTargets(workspace string, adapters []Adapter) ([]AdapterTarg
 		}
 		relSlash := filepath.ToSlash(rel)
 		parts := strings.Split(relSlash, "/")
-		if len(parts) > 0 && excludedRoots[parts[0]] {
-			if d.IsDir() {
-				return filepath.SkipDir
+		if d.IsDir() && rel != "." {
+			for _, part := range parts {
+				if strings.HasPrefix(part, ".") {
+					return filepath.SkipDir
+				}
 			}
-			return nil
+			for _, root := range excludedRoots {
+				if adapterRootExcluded(relSlash, d, root) {
+					return filepath.SkipDir
+				}
+			}
 		}
 		adapterID, ok := manifestToAdapter[d.Name()]
 		if d.IsDir() || !ok {
@@ -1092,6 +1143,25 @@ func DiscoverAdapterTargets(workspace string, adapters []Adapter) ([]AdapterTarg
 		return targets[i].ModuleRootRel < targets[j].ModuleRootRel
 	})
 	return targets, err
+}
+
+type adapterExcludedRoot struct {
+	relSlash string
+	info     fs.FileInfo
+}
+
+func adapterRootExcluded(relSlash string, dir fs.DirEntry, root adapterExcludedRoot) bool {
+	if relSlash == root.relSlash || strings.HasPrefix(relSlash, root.relSlash+"/") {
+		return true
+	}
+	if root.info == nil {
+		return false
+	}
+	info, err := dir.Info()
+	if err != nil {
+		return false
+	}
+	return os.SameFile(info, root.info)
 }
 
 func ValidateTarNoLinks(tarPath string) error {

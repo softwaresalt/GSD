@@ -18,6 +18,7 @@ import (
 	"reflect"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1113,6 +1114,35 @@ func TestRunMCPSubprocessLifecycleAndActiveHandlerIdleImmunity(t *testing.T) {
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
+	childPID := cmd.Process.Pid
+	var reaped atomic.Bool
+	t.Cleanup(func() {
+		_ = stdin.Close()
+		_ = stdout.Close()
+		if reaped.Load() {
+			return
+		}
+		for _, dpid := range ops.FindDescendantPIDs(childPID) {
+			if dpid > 1 && dpid != os.Getpid() {
+				if descendant, err := os.FindProcess(dpid); err == nil {
+					_ = descendant.Kill()
+				}
+			}
+		}
+		if cmd.Process != nil {
+			_ = cmd.Process.Kill()
+		}
+		waitDone := make(chan struct{})
+		go func() {
+			_ = cmd.Wait()
+			reaped.Store(true)
+			close(waitDone)
+		}()
+		select {
+		case <-waitDone:
+		case <-time.After(2 * time.Second):
+		}
+	})
 	reader := bufio.NewReader(stdout)
 	_, _ = io.WriteString(stdin, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`+"\n")
 	line1, err := reader.ReadString('\n')
@@ -1127,8 +1157,10 @@ func TestRunMCPSubprocessLifecycleAndActiveHandlerIdleImmunity(t *testing.T) {
 		t.Fatalf("226.002-T:TestRunMCPSubprocessLifecycleAndActiveHandlerIdleImmunity: tools/list failed: %v (%q)", err, line2)
 	}
 	_ = stdin.Close()
-	if err := cmd.Wait(); err != nil {
-		t.Fatalf("226.002-T:TestRunMCPSubprocessLifecycleAndActiveHandlerIdleImmunity: subprocess wait failed: %v (stderr=%s)", err, stderrBuf.String())
+	waitErr := cmd.Wait()
+	reaped.Store(true)
+	if waitErr != nil {
+		t.Fatalf("226.002-T:TestRunMCPSubprocessLifecycleAndActiveHandlerIdleImmunity: subprocess wait failed: %v (stderr=%s)", waitErr, stderrBuf.String())
 	}
 
 	logBytes, err := os.ReadFile(filepath.Join(ws, ".gsd", "runtime", "process-lifecycle.jsonl"))
@@ -1163,14 +1195,47 @@ func TestRunMCPSubprocessLifecycleAndActiveHandlerIdleImmunity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	stdout2, err := cmd2.StdoutPipe()
+	stdout2, stdout2W, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
 	}
+	cmd2.Stdout = stdout2W
 	if err := cmd2.Start(); err != nil {
+		_ = stdout2W.Close()
+		_ = stdout2.Close()
 		t.Fatal(err)
 	}
-	defer func() { _ = stdin2.Close() }()
+	_ = stdout2W.Close()
+	child2PID := cmd2.Process.Pid
+	wait2Done := make(chan struct{})
+	var wait2Err error
+	go func() {
+		wait2Err = cmd2.Wait()
+		close(wait2Done)
+	}()
+	t.Cleanup(func() {
+		_ = stdin2.Close()
+		_ = stdout2.Close()
+		select {
+		case <-wait2Done:
+			return
+		default:
+		}
+		for _, dpid := range ops.FindDescendantPIDs(child2PID) {
+			if dpid > 1 && dpid != os.Getpid() {
+				if descendant, err := os.FindProcess(dpid); err == nil {
+					_ = descendant.Kill()
+				}
+			}
+		}
+		if cmd2.Process != nil {
+			_ = cmd2.Process.Kill()
+		}
+		select {
+		case <-wait2Done:
+		case <-time.After(2 * time.Second):
+		}
+	})
 	reader2 := bufio.NewReader(stdout2)
 	_, _ = io.WriteString(stdin2, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"spike_slow_echo","arguments":{}}}`+"\n")
 	respSlow, err := reader2.ReadString('\n')
@@ -1179,10 +1244,11 @@ func TestRunMCPSubprocessLifecycleAndActiveHandlerIdleImmunity(t *testing.T) {
 		t.Fatalf("active 250ms handler was killed by 120ms idle timer: err=%v resp=%q", err, respSlow)
 	}
 	// Now leave stdin2 open and silent; the 120ms post-response idle timer should terminate cmd2 cleanly.
-	doneCh := make(chan error, 1)
-	go func() { doneCh <- cmd2.Wait() }()
 	select {
-	case <-doneCh:
+	case <-wait2Done:
+		if wait2Err != nil {
+			t.Fatalf("subprocess idle-timeout exit failed: %v", wait2Err)
+		}
 	case <-time.After(2 * time.Second):
 		_ = cmd2.Process.Kill()
 		t.Fatal("subprocess did not exit on post-response idle timeout")

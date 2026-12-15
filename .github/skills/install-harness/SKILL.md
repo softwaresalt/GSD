@@ -1270,7 +1270,7 @@ The M1–M5 outcome matrix (each row is a required behavior, not merely a sugges
 | M4 | Technology reviewer NOT selected | any | The F1 rule does not fire (Condition B); Step 2.2 item 1's unconditional `{language}.instructions.md` install is untouched by this scoping |
 | M5 | Already-composed workspace carrying a technology reviewer with no matching instruction | n/a (no composition runs) | F2 graceful reference: the reviewer degrades to generic coding-discipline guidance with no unconditional reference to an absent instruction file |
 
-5. **Orchestrating review skills**: `plan-review/SKILL.md`, `review/SKILL.md` — dispatch persona subagents during plan and code review at subagent depth 1. Install when the `review` layer is active. Ensure `review/SKILL.md` produces a local review readiness outcome (`READY`, `READY_WITH_FOLLOWUPS`, `BLOCKED`) and routes residual P2/P3 findings into explicit follow-up handling. `adversarial-review.agent.md` is a standalone agent at depth 2 (dispatches multiple parallel reviewer instances).
+5. **Orchestrating review skills**: `plan-review/SKILL.md`, `review/SKILL.md` — dispatch persona subagents during plan and code review at subagent depth 1. Install when the `review` layer is active. Ensure `review/SKILL.md` produces a local review readiness outcome (`READY`, `READY_WITH_FOLLOWUPS`, `BLOCKED`) and routes residual P2/P3 findings into explicit follow-up handling. `adversarial-review.agent.md` is a standalone agent at depth 1 (dispatches multiple parallel leaf persona subagents only; never self-nests).
    * Minimal technology adaptation needed
    * Install as skills (not agents)
 

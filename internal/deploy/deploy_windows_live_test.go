@@ -12,9 +12,12 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/softwaresalt/GSD/internal/bundle"
+	"github.com/softwaresalt/GSD/internal/ops"
 	"github.com/softwaresalt/GSD/internal/version"
 )
 
@@ -95,11 +98,34 @@ func TestRunUpdateLiveRunningExecutableAndContention(t *testing.T) {
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("failed to start live child executable %s: %v", targetExe, err)
 	}
+	childPID := cmd.Process.Pid
+	var reaped atomic.Bool
 	t.Cleanup(func() {
 		_ = stdinPipe.Close()
+		_ = stdoutPipe.Close()
+		if reaped.Load() {
+			return
+		}
+		for _, dpid := range ops.FindDescendantPIDs(childPID) {
+			if dpid <= 1 || dpid == os.Getpid() {
+				continue
+			}
+			if descendant, err := os.FindProcess(dpid); err == nil {
+				_ = descendant.Kill()
+			}
+		}
 		if cmd.Process != nil {
 			_ = cmd.Process.Kill()
+		}
+		waitDone := make(chan struct{})
+		go func() {
 			_ = cmd.Wait()
+			reaped.Store(true)
+			close(waitDone)
+		}()
+		select {
+		case <-waitDone:
+		case <-time.After(2 * time.Second):
 		}
 	})
 
@@ -157,8 +183,10 @@ func TestRunUpdateLiveRunningExecutableAndContention(t *testing.T) {
 
 	// Close stdin on the v1.6.0 child subprocess and confirm it exits 0 cleanly without being killed.
 	_ = stdinPipe.Close()
-	if err := cmd.Wait(); err != nil {
-		t.Fatalf("expected running v1.6.0 child to exit 0 cleanly after stdin close, got %v", err)
+	waitErr := cmd.Wait()
+	reaped.Store(true)
+	if waitErr != nil {
+		t.Fatalf("expected running v1.6.0 child to exit 0 cleanly after stdin close, got %v", waitErr)
 	}
 
 	// Subsequent RunUpdate with --force sweeps the now-unlocked .prev.bak file!

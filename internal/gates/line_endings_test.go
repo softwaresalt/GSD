@@ -19,6 +19,19 @@ import (
 	"github.com/softwaresalt/GSD/internal/ops"
 )
 
+func lineEndingTestCommand(t *testing.T, timeout time.Duration, name string, args ...string) (*exec.Cmd, context.CancelFunc) {
+	t.Helper()
+	if deadline, ok := t.Deadline(); ok {
+		if remaining := time.Until(deadline); remaining < timeout {
+			timeout = remaining
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.WaitDelay = 5 * time.Second
+	return cmd, cancel
+}
+
 func TestManifestArtifactsPinnedToLFInGitattributes(t *testing.T) {
 	root, err := filepath.Abs(filepath.Join("..", ".."))
 	if err != nil {
@@ -58,7 +71,8 @@ func TestManifestArtifactsPinnedToLFInGitattributes(t *testing.T) {
 			uniquePaths = append(uniquePaths, path)
 		}
 	}
-	cmd := exec.Command("git", append([]string{"check-attr", "-z", "eol", "--"}, uniquePaths...)...)
+	cmd, cancel := lineEndingTestCommand(t, 30*time.Second, "git", append([]string{"check-attr", "-z", "eol", "--"}, uniquePaths...)...)
+	defer cancel()
 	cmd.Dir = root
 	out, err := cmd.Output()
 	if err != nil {
@@ -161,7 +175,8 @@ func TestEvaluateLineEndingPreflightWorkerContextCancellationAndOpsDelegation(t 
 				t.Fatal(err)
 			}
 		}
-		cmd := exec.Command("git", "init", "-q")
+		cmd, cancel := lineEndingTestCommand(t, 30*time.Second, "git", "init", "-q")
+		defer cancel()
 		cmd.Dir = root
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("git init: %v: %s", err, out)
@@ -219,7 +234,8 @@ func TestEvaluateLineEndingPreflight_NonMutatingRecallAndSpeed(t *testing.T) {
 		}
 	}
 	for _, args := range [][]string{{"init", "-q"}, {"add", "--", "crlf.txt"}} {
-		cmd := exec.Command("git", args...)
+		cmd, cancel := lineEndingTestCommand(t, 30*time.Second, "git", args...)
+		defer cancel()
 		cmd.Dir = root
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("git %v: %v: %s", args, err, out)
@@ -314,7 +330,8 @@ func TestLineEndingPreflightBaselineAndPathSelection(t *testing.T) {
 	write("foreign.txt", "foreign\r\n")
 	write("owned/file.txt", "owned\r\n")
 	write("new.txt", "new\r\n")
-	cmd := exec.Command("git", "init", "-q")
+	cmd, cancel := lineEndingTestCommand(t, 30*time.Second, "git", "init", "-q")
+	defer cancel()
 	cmd.Dir = root
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("git init: %v: %s", err, out)
@@ -341,7 +358,8 @@ func TestLineEndingPreflightBaselineAndPathSelection(t *testing.T) {
 
 func TestLineEndingPreflightExceptionsAndByteOffsets(t *testing.T) {
 	root := t.TempDir()
-	cmd := exec.Command("git", "init", "-q")
+	cmd, cancel := lineEndingTestCommand(t, 30*time.Second, "git", "init", "-q")
+	defer cancel()
 	cmd.Dir = root
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("git init: %v: %s", err, out)
@@ -487,7 +505,8 @@ func TestEvaluateLineEndingPreflight_R14ElapsedMSMissingEOFNewlineAndBatCmdExcep
 			t.Fatal(err)
 		}
 	}
-	cmd := exec.Command("git", "init", "-q")
+	cmd, cancel := lineEndingTestCommand(t, 30*time.Second, "git", "init", "-q")
+	defer cancel()
 	cmd.Dir = root
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("git init: %v: %s", err, out)
@@ -531,7 +550,8 @@ func TestEvaluateLineEndingPreflight_R14ElapsedMSMissingEOFNewlineAndBatCmdExcep
 	if err != nil {
 		t.Fatal(err)
 	}
-	buildCmd := exec.Command("go", "build", "-o", binPath, "./cmd/gsd")
+	buildCmd, cancelBuild := lineEndingTestCommand(t, 2*time.Minute, "go", "build", "-o", binPath, "./cmd/gsd")
+	defer cancelBuild()
 	buildCmd.Dir = repoRoot
 	if out, berr := buildCmd.CombinedOutput(); berr != nil {
 		t.Fatalf("build gsd cli: %v: %s", berr, out)
@@ -551,7 +571,8 @@ func TestEvaluateLineEndingPreflight_R14ElapsedMSMissingEOFNewlineAndBatCmdExcep
 			if err := os.WriteFile(filepath.Join(ws, tc.filename), tc.content, 0o600); err != nil {
 				t.Fatal(err)
 			}
-			initCmd := exec.Command("git", "init", "-q")
+			initCmd, cancelInit := lineEndingTestCommand(t, 30*time.Second, "git", "init", "-q")
+			defer cancelInit()
 			initCmd.Dir = ws
 			if out, ierr := initCmd.CombinedOutput(); ierr != nil {
 				t.Fatalf("git init: %v: %s", ierr, out)
@@ -561,7 +582,8 @@ func TestEvaluateLineEndingPreflight_R14ElapsedMSMissingEOFNewlineAndBatCmdExcep
 				if mode == "json" {
 					args = append(args, "--json")
 				}
-				cliCmd := exec.Command(binPath, args...)
+				cliCmd, cancelCLI := lineEndingTestCommand(t, 30*time.Second, binPath, args...)
+				defer cancelCLI()
 				out, cerr := cliCmd.CombinedOutput()
 				var exitErr *exec.ExitError
 				if !errors.As(cerr, &exitErr) || exitErr.ExitCode() != 1 {
@@ -578,7 +600,8 @@ func TestEvaluateLineEndingPreflight_R14ElapsedMSMissingEOFNewlineAndBatCmdExcep
 	t.Run("committed_clean_tracked_missing_eof_newline", func(t *testing.T) {
 		ws := t.TempDir()
 		runGit := func(args ...string) {
-			cmd := exec.Command("git", args...)
+			cmd, cancel := lineEndingTestCommand(t, 30*time.Second, "git", args...)
+			defer cancel()
 			cmd.Dir = ws
 			if out, gerr := cmd.CombinedOutput(); gerr != nil {
 				t.Fatalf("git %v: %v: %s", args, gerr, out)
@@ -604,7 +627,8 @@ func TestEvaluateLineEndingPreflight_R14ElapsedMSMissingEOFNewlineAndBatCmdExcep
 
 	t.Run("exact_8192_byte_invalid_utf8_excluded", func(t *testing.T) {
 		ws := t.TempDir()
-		initCmd := exec.Command("git", "init", "-q")
+		initCmd, cancelInit := lineEndingTestCommand(t, 30*time.Second, "git", "init", "-q")
+		defer cancelInit()
 		initCmd.Dir = ws
 		if out, ierr := initCmd.CombinedOutput(); ierr != nil {
 			t.Fatalf("git init: %v: %s", ierr, out)
@@ -625,7 +649,8 @@ func TestEvaluateLineEndingPreflight_R14ElapsedMSMissingEOFNewlineAndBatCmdExcep
 	t.Run("clean_tracked_file_with_lone_cr_flagged", func(t *testing.T) {
 		ws := t.TempDir()
 		runGit := func(args ...string) {
-			cmd := exec.Command("git", args...)
+			cmd, cancel := lineEndingTestCommand(t, 30*time.Second, "git", args...)
+			defer cancel()
 			cmd.Dir = ws
 			if out, gerr := cmd.CombinedOutput(); gerr != nil {
 				t.Fatalf("git %v: %v: %s", args, gerr, out)
@@ -661,7 +686,8 @@ func TestEvaluateLineEndingPreflight_SanitizedGitEnvAndHandleBoundSameFile(t *te
 		ws := t.TempDir()
 		runGit := func(args ...string) {
 			t.Helper()
-			cmd := exec.Command("git", args...)
+			cmd, cancel := lineEndingTestCommand(t, 30*time.Second, "git", args...)
+			defer cancel()
 			cmd.Dir = ws
 			if out, err := cmd.CombinedOutput(); err != nil {
 				t.Fatalf("git %v: %v\n%s", args, err, out)
@@ -694,7 +720,8 @@ func TestEvaluateLineEndingPreflight_SanitizedGitEnvAndHandleBoundSameFile(t *te
 		ws := t.TempDir()
 		runGit := func(args ...string) {
 			t.Helper()
-			cmd := exec.Command("git", args...)
+			cmd, cancel := lineEndingTestCommand(t, 30*time.Second, "git", args...)
+			defer cancel()
 			cmd.Dir = ws
 			if out, err := cmd.CombinedOutput(); err != nil {
 				t.Fatalf("git %v: %v\n%s", args, err, out)
@@ -730,7 +757,8 @@ func TestEvaluateLineEndingPreflight_SanitizedGitEnvAndHandleBoundSameFile(t *te
 		ws := t.TempDir()
 		runGit := func(args ...string) {
 			t.Helper()
-			cmd := exec.Command("git", args...)
+			cmd, cancel := lineEndingTestCommand(t, 30*time.Second, "git", args...)
+			defer cancel()
 			cmd.Dir = ws
 			if out, err := cmd.CombinedOutput(); err != nil {
 				t.Fatalf("git %v: %v\n%s", args, err, out)
@@ -764,7 +792,8 @@ func TestEvaluateLineEndingPreflight_SanitizedGitEnvAndHandleBoundSameFile(t *te
 		subSrc := t.TempDir()
 		runGit := func(dir string, args ...string) {
 			t.Helper()
-			cmd := exec.Command("git", args...)
+			cmd, cancel := lineEndingTestCommand(t, 30*time.Second, "git", args...)
+			defer cancel()
 			cmd.Dir = dir
 			if out, err := cmd.CombinedOutput(); err != nil {
 				t.Fatalf("git %v in %s: %v\n%s", args, dir, err, out)
@@ -882,7 +911,11 @@ func TestEvaluateLineEndingPreflight_SanitizedGitEnvAndHandleBoundSameFile(t *te
 						return
 					}
 					_ = os.Remove(target)
-					_ = exec.Command(mkfifoBin, target).Run()
+					func() {
+						cmd, cancel := lineEndingTestCommand(t, 30*time.Second, mkfifoBin, target)
+						defer cancel()
+						_ = cmd.Run()
+					}()
 					fifoSwapped = true
 				}
 				if _, _, err := readPreflightCandidateFile(ws, "docs/guide.md"); err == nil || !strings.Contains(err.Error(), "unsafe workspace file") {

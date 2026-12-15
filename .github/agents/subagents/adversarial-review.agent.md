@@ -13,7 +13,7 @@ alt_review_family: "none"
 anchor_review_provider: "openai"
 anchor_review_family: "gpt-6.2-sol"
 anchor_review_reasoning_effort: "high"
-subagent_depth: 2
+subagent_depth: 1
 ---
 
 # Adversarial Review
@@ -30,11 +30,9 @@ Use for high-risk architecture, security, data-integrity, or compliance changes;
 * `packet`: required `gsd review prepare-packet` result, including
   `required_roster.json`, candidate identity, impact neighborhood, and deleted
   paths. The packet-derived roster replaces a static persona list.
-* `reviewers`: the exact total of packet-selected persona slots, including a
-  dispatchable Anchor Reviewer.
-  Cycle-1 code/Tier-A reviews require at least 3 distinct model routes; a
-  caller-proven Tier-B docs-only review or a proof-backed Cycle `2+` delta
-  review may use 2. There is no fixed five-reviewer cap.
+* `reviewers`: exact packet-selected persona-slot count, including Anchor.
+  Cycle-1 code/Tier-A requires 3 distinct routes; caller-proven Tier-B docs-only
+  or proof-backed Cycle `2+` delta may use 2. There is no fixed five-reviewer cap.
 * `models`: optional explicit route list. It must match `reviewers` and may name `anchor_review`.
 * `alt_provider` / `alt_family`: invocation overrides for `none` / `none`.
 * `anchor_provider` / `anchor_family` / `anchor_reasoning_effort`: Anchor overrides; empty effort means model default.
@@ -94,11 +92,11 @@ paths. Route reuse is allowed; packet-persona loss is not.
 
 ### Phase 2: Mandatory Parallel Dispatch
 
-Launch **every selected reviewer simultaneously in one fan-out wave**. Give
-every reviewer its packet-bound read scope, rules, candidate identity, and leaf
-behavior. There is no fixed five-reviewer cap. Dispatch every persona in the
-packet-derived selected roster. Do not serialize, sample, or drop a persona; missing dispatch is
-blocking rather than an inline silent fallback. Each returns strict JSON only:
+Fan out **every packet-selected persona simultaneously** with packet-bound scope,
+rules, and candidate identity. Dispatch only leaf persona subagents with
+`subagent_depth: 0`. Recursive spawning of `Adversarial Review` and spawning any
+non-leaf coordinator/orchestrator are prohibited. Never serialize, sample, or
+drop a persona; incomplete dispatch blocks aggregation. Each returns strict JSON:
 
 ```json
 [{"severity":"CRITICAL|MAJOR|MINOR","rule":"rule","file":"path","line":42,"issue":"precise issue","fix":"required correction","c1_in_scope":true}]
@@ -132,34 +130,32 @@ Use `priority = confidence_weight × severity_weight`, where confidence is HIGH=
 
 ### Phase 5: Caller Handoff
 
-Return the full report and P0/P1 proposals. The caller runs
-`gsd review record-cycle` for the validated receipt and runs
-`gsd review plan-fixes` for C1-in-scope P0/P1 findings. If interactive, the
-caller presents findings for approval. The caller executes
-`gsd review escape-prompt` before review injection, passes its checks in,
-persists the report under `docs/closure/{YYYY-MM-DD}-{slug}-adversarial-review.md`,
-creates approved work items, and applies approved fixes. This agent never
-performs those writes.
+The caller binds persona arrays into `ReviewerPayload` before
+`gsd review validate-verdict`; it then supplies a complete
+`ReviewCycleReceipt` to `gsd review record-cycle`, not raw verdicts. Only a
+`CONTINUE` receipt authorizes `gsd review plan-fixes` with
+`shipment_id`, `subject_id`, `head_oid`, `review_pass`, C1-in-scope P0/P1
+findings, and optional `impact_edges`; never pass reports, raw verdicts, or a
+receipt as the planning envelope.
+
+The caller runs `gsd review escape-prompt` before injection, presents interactive
+approvals, persists the report under
+`docs/closure/{YYYY-MM-DD}-{slug}-adversarial-review.md`, creates approved
+work items, and applies approved fixes. Handoffs preserve depth-0 leaf-only and
+no-self-nesting rules.
 
 ### Phase 6: Post-Remediation Preparation
 
-When `post_remediation_review` is true and the caller reports fixes applied,
-require a new packet for the fixed candidate. The caller's `plan-fixes`
-execution contract permits at most three disjoint file-edit-only workers in one
-worktree. Workers may edit only node `owned_paths`; they cannot run Git/backlog
-tools, mutate `.gsd/**` or `.backlogit/**`, stage, commit, or push. After each wave the caller
-enforces that edit-only means read and edit owned paths only: no shell, process
-execution, test, build, lint, Git, backlog, staging, commit, or push. It
-captures an attributable pre-wave tracked-and-untracked snapshot, binding
-worker identities to nodes and complete `owned_paths`. Capture tracked status
-with `git status --porcelain=v1 --untracked-files=all` and content hashes,
-enumerate untracked paths with `git ls-files --others --exclude-standard`, and
-hash each enumerated untracked file.
-After dispatch, the caller must cancel, drain, and join every worker and record
-its terminal state. Only after all workers are terminal may the caller compare
-`git diff --name-only` and the untracked set against the snapshot, perform
-containment and consolidated verification, and make the single commit. Then
-identify only changed files for the bounded delta re-review.
+After fixes require a new packet. `plan-fixes` permits at most three disjoint
+workers in one worktree, each editing only node `owned_paths`; edit-only means read and edit owned paths only, with no process/test/build/lint/Git/backlog/
+`.gsd/**`/`.backlogit/**` mutation, staging, commit, or push.
+
+The caller captures an attributable pre-wave tracked-and-untracked snapshot,
+binds worker identities and complete paths, records status/content hashes,
+uses `git ls-files --others --exclude-standard`, and hashes each untracked file.
+After dispatch it must cancel, drain, and join every worker. Only after all workers are terminal may it compare `git diff --name-only` and untracked sets,
+verify containment, make one caller commit, and select changed files for delta
+re-review.
 
 ### Phase 7: Post-Remediation Re-Review
 
@@ -175,7 +171,9 @@ post_remediation:
 
 ## Subagent Depth
 
-Maximum 2 hops: reviewer skill instances at hop 1, leaf persona subagents at hop 2. No further delegation.
+Maximum 1 hop: dispatch only `subagent_depth: 0` leaf persona subagents; they
+MUST NOT delegate. Recursive `Adversarial Review` or non-leaf
+coordinator/orchestrator spawning is prohibited.
 
 ## Quality Criteria
 

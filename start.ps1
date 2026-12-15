@@ -229,11 +229,120 @@ if ($directorySeparator -eq '\') {
     )
     $createFileMethod.SetImplementationFlags([Reflection.MethodImplAttributes]::PreserveSig)
     $nativePathMethods = $nativeTypeBuilder.CreateType()
+    if (-not ("GsdStartupDirectoryPin.NativeMethods" -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+
+namespace GsdStartupDirectoryPin
+{
+    [StructLayout(LayoutKind.Sequential)]
+    public struct ByHandleFileInformation
+    {
+        public uint FileAttributes;
+        public System.Runtime.InteropServices.ComTypes.FILETIME CreationTime;
+        public System.Runtime.InteropServices.ComTypes.FILETIME LastAccessTime;
+        public System.Runtime.InteropServices.ComTypes.FILETIME LastWriteTime;
+        public uint VolumeSerialNumber;
+        public uint FileSizeHigh;
+        public uint FileSizeLow;
+        public uint NumberOfLinks;
+        public uint FileIndexHigh;
+        public uint FileIndexLow;
+    }
+
+    public static class NativeMethods
+    {
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        public static extern bool CreateDirectoryW(string path, IntPtr securityAttributes);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool GetFileInformationByHandle(
+            IntPtr file,
+            out ByHandleFileInformation fileInformation
+        );
+
+        public static uint GetDirectoryAttributes(IntPtr file)
+        {
+            ByHandleFileInformation fileInformation;
+            if (!GetFileInformationByHandle(file, out fileInformation))
+            {
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            }
+            return fileInformation.FileAttributes;
+        }
+    }
+}
+'@
+    }
     $pinnedHandles = [System.Collections.Generic.List[Microsoft.Win32.SafeHandles.SafeFileHandle]]::new()
+    function Close-GsdPinnedHandles {
+        for ($i = $pinnedHandles.Count - 1; $i -ge 0; $i--) {
+            $pinnedHandles[$i].Dispose()
+        }
+        $pinnedHandles.Clear()
+    }
+    function Test-GsdPinnedDirectoryAttributes {
+        param(
+            [IntPtr] $Handle,
+            [string] $DisplayPath
+        )
+        $attributes = [GsdStartupDirectoryPin.NativeMethods]::GetDirectoryAttributes($Handle)
+        if (($attributes -band 0x10) -eq 0 -or ($attributes -band 0x400) -ne 0) {
+            throw "Refusing symlink or reparse point in workspace root or runtime path: $DisplayPath"
+        }
+        return $attributes
+    }
+    function Protect-GsdPinnedDirectoryFromMutation {
+        param(
+            [string] $Path
+        )
+        $guardRawHandle = $nativePathMethods::CreateFileW(
+            $Path,
+            [UInt32]0x81,
+            [UInt32]0x1,
+            [IntPtr]::Zero,
+            [UInt32]3,
+            [UInt32]0x02200000,
+            [IntPtr]::Zero
+        )
+        if ($guardRawHandle.ToInt64() -eq -1) {
+            throw [System.ComponentModel.Win32Exception]::new([Runtime.InteropServices.Marshal]::GetLastWin32Error())
+        }
+        $guardHandle = [Microsoft.Win32.SafeHandles.SafeFileHandle]::new($guardRawHandle, $true)
+        $null = $pinnedHandles.Add($guardHandle)
+        return Test-GsdPinnedDirectoryAttributes $guardRawHandle $Path
+    }
     try {
+        $ancestorPaths = [System.Collections.Generic.List[string]]::new()
+        $nextAncestor = [IO.DirectoryInfo]::new($RepoRoot).Parent
+        while ($null -ne $nextAncestor) {
+            $ancestorPaths.Insert(0, $nextAncestor.FullName)
+            $nextAncestor = $nextAncestor.Parent
+        }
+        foreach ($ancestorPath in $ancestorPaths) {
+            $ancestorRawHandle = $nativePathMethods::CreateFileW(
+                $ancestorPath,
+                [UInt32]0x81,
+                [UInt32]0x3,
+                [IntPtr]::Zero,
+                [UInt32]3,
+                [UInt32]0x02200000,
+                [IntPtr]::Zero
+            )
+            if ($ancestorRawHandle.ToInt64() -eq -1) {
+                throw [System.ComponentModel.Win32Exception]::new([Runtime.InteropServices.Marshal]::GetLastWin32Error())
+            }
+            $ancestorHandle = [Microsoft.Win32.SafeHandles.SafeFileHandle]::new($ancestorRawHandle, $true)
+            $pinnedHandles.Add($ancestorHandle)
+            $ancestorAttributes = Test-GsdPinnedDirectoryAttributes $ancestorRawHandle $ancestorPath
+            $ancestorGuardAttributes = Protect-GsdPinnedDirectoryFromMutation $ancestorPath
+        }
+
         $rootRawHandle = $nativePathMethods::CreateFileW(
             $RepoRoot,
-            [UInt32]0x80,
+            [UInt32]0x81,
             [UInt32]0x3,
             [IntPtr]::Zero,
             [UInt32]3,
@@ -245,11 +354,8 @@ if ($directorySeparator -eq '\') {
         }
         $rootHandle = [Microsoft.Win32.SafeHandles.SafeFileHandle]::new($rootRawHandle, $true)
         $pinnedHandles.Add($rootHandle)
-        $rootItem = Get-Item -LiteralPath $RepoRoot -Force -ErrorAction Stop
-        if (-not $rootItem.PSIsContainer -or (($rootItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0)) {
-            Write-Error "Refusing symlink or reparse point in workspace root: $RepoRoot"
-            exit 1
-        }
+        $rootAttributes = Test-GsdPinnedDirectoryAttributes $rootRawHandle $RepoRoot
+        $rootGuardAttributes = Protect-GsdPinnedDirectoryFromMutation $RepoRoot
 
         foreach ($relativeSegments in @(
             [string[]]@($relTempSegments),
@@ -259,10 +365,15 @@ if ($directorySeparator -eq '\') {
             $createdPath = $RepoRoot
             foreach ($seg in $relativeSegments) {
                 $createdPath = [IO.Path]::Combine($createdPath, $seg)
-                $null = [IO.Directory]::CreateDirectory($createdPath)
+                if (-not [GsdStartupDirectoryPin.NativeMethods]::CreateDirectoryW($createdPath, [IntPtr]::Zero)) {
+                    $createDirectoryError = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
+                    if ($createDirectoryError -ne 183) {
+                        throw [System.ComponentModel.Win32Exception]::new($createDirectoryError)
+                    }
+                }
                 $childRawHandle = $nativePathMethods::CreateFileW(
                     $createdPath,
-                    [UInt32]0x80,
+                    [UInt32]0x81,
                     [UInt32]0x3,
                     [IntPtr]::Zero,
                     [UInt32]3,
@@ -274,20 +385,14 @@ if ($directorySeparator -eq '\') {
                 }
                 $childHandle = [Microsoft.Win32.SafeHandles.SafeFileHandle]::new($childRawHandle, $true)
                 $pinnedHandles.Add($childHandle)
-                $childItem = Get-Item -LiteralPath $createdPath -Force -ErrorAction Stop
-                if (-not $childItem.PSIsContainer -or (($childItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0)) {
-                    Write-Error "Refusing symlink or reparse point in workspace runtime path: $createdPath"
-                    exit 1
-                }
+                $childAttributes = Test-GsdPinnedDirectoryAttributes $childRawHandle $createdPath
+                $childGuardAttributes = Protect-GsdPinnedDirectoryFromMutation $createdPath
             }
         }
     } catch {
+        Close-GsdPinnedHandles
         Write-Error "Unable to create workspace runtime directories safely: $_"
         exit 1
-    } finally {
-        for ($i = $pinnedHandles.Count - 1; $i -ge 0; $i--) {
-            $pinnedHandles[$i].Dispose()
-        }
     }
 } else {
     $posixTempCreation = @'
@@ -332,6 +437,7 @@ foreach ($seg in $relTempSegments) {
     $createdTempPath = [IO.Path]::Combine($createdTempPath, $seg)
     $createdItem = Get-Item -LiteralPath $createdTempPath -Force -ErrorAction Stop
     if (-not $createdItem.PSIsContainer -or (($createdItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0)) {
+        if ($directorySeparator -eq '\') { Close-GsdPinnedHandles }
         Write-Error "Refusing symlink or reparse point in AGENT_TEMP_DIR: $createdTempPath"
         exit 1
     }
@@ -432,6 +538,7 @@ $copilotExe = if ($env:COPILOT_EXE_PATH) {
 }
 
 if (-not $copilotExe) {
+    if ($directorySeparator -eq '\') { Close-GsdPinnedHandles }
     Write-Error "Unable to locate Copilot CLI. Set COPILOT_EXE_PATH (or COPILOT_EXE for backward compatibility) or add 'copilot' to PATH."
     exit 1
 }
@@ -448,6 +555,7 @@ $sidecarExecutables = @{
 foreach ($tool in @("backlogit", "engram", "kbdb", "bun", "bunx", "github-mcp-server", "gsd")) {
     $toolExe = Join-Path $workspaceBinDirectory "$tool.exe"
     if (-not (Test-Path -LiteralPath $toolExe -PathType Leaf)) {
+        if ($directorySeparator -eq '\') { Close-GsdPinnedHandles }
         Write-Error "Workspace-local $tool executable is missing: $toolExe. Restore the local runtime before starting; global PATH fallback is disabled."
         exit 1
     }
@@ -455,6 +563,7 @@ foreach ($tool in @("backlogit", "engram", "kbdb", "bun", "bunx", "github-mcp-se
 foreach ($entrypoint in @(".bin\mcp\node_modules\@upstash\context7-mcp\dist\index.js", ".bin\mcp\node_modules\tavily-mcp\build\index.js")) {
     $runtimePath = Join-Path $PSScriptRoot $entrypoint
     if (-not (Test-Path -LiteralPath $runtimePath -PathType Leaf)) {
+        if ($directorySeparator -eq '\') { Close-GsdPinnedHandles }
         Write-Error "Workspace-local MCP runtime is missing: $runtimePath. Restore the operator-provided runtime bundle before starting."
         exit 1
     }
@@ -510,7 +619,11 @@ $copilotArguments = @()
 $copilotArguments += $args
 
 & $copilotExe @copilotArguments
-exit $LASTEXITCODE
+$copilotExitCode = $LASTEXITCODE
+if ($directorySeparator -eq '\') {
+    Close-GsdPinnedHandles
+}
+exit $copilotExitCode
 
 # ── Claude Code ─────────────────────────────────────────────────────────────
 # Uncomment to run Claude Code with workspace-local state directories.

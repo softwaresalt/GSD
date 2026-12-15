@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -16,7 +17,9 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/softwaresalt/GSD/internal/backlogroot"
 	"github.com/softwaresalt/GSD/internal/gates"
 	"github.com/softwaresalt/GSD/internal/ops"
 	"github.com/softwaresalt/GSD/internal/preprci"
@@ -196,6 +199,700 @@ func TestWorkflowSharedFileReceiptLineage(t *testing.T) {
 	})
 }
 
+func TestWorkflowPrePRReusePrerequisitesUsesLazyBatchedGitLookup(t *testing.T) {
+	workspace := t.TempDir()
+	mustWorkflowGit(t, workspace, "init", "-q")
+	mustWorkflowGit(t, workspace, "config", "user.email", "test@example.com")
+	mustWorkflowGit(t, workspace, "config", "user.name", "Test")
+	writeWorkflowHarnessFile(t, workspace, "docs/one.md", "# One\n\nClean.\n")
+	mustWorkflowGit(t, workspace, "add", ".")
+	mustWorkflowGit(t, workspace, "commit", "-qm", "baseline")
+
+	original := workflowExecFixedArgv
+	calls := make([]string, 0)
+	workflowExecFixedArgv = func(ctx context.Context, spec ops.ExecSpec) (ops.ExecResult, error) {
+		calls = append(calls, strings.Join(spec.Argv, " "))
+		return original(ctx, spec)
+	}
+	t.Cleanup(func() { workflowExecFixedArgv = original })
+
+	if err := validateWorkflowPrePRReusePrerequisites(
+		context.Background(), workspace, false, "",
+	); err != nil {
+		t.Fatal(err)
+	}
+	for _, call := range calls {
+		if strings.Contains(call, " ls-tree ") {
+			t.Fatalf("clean tree performed lazy HEAD lookup: %s", call)
+		}
+	}
+
+	for i := range 12 {
+		writeWorkflowHarnessFile(
+			t, workspace, fmt.Sprintf("docs/dirty-%02d.md", i), "# Dirty\n\nPure prose.\n",
+		)
+		writeWorkflowHarnessFile(
+			t, workspace, fmt.Sprintf("docs/tracked-%02d.md", i), "# Tracked\n\nPure prose.\n",
+		)
+	}
+	mustWorkflowGit(t, workspace, "add", "docs/tracked-*.md")
+	mustWorkflowGit(t, workspace, "commit", "-qm", "tracked prose")
+	for i := range 12 {
+		rel := fmt.Sprintf("docs/tracked-%02d.md", i)
+		writeWorkflowHarnessFile(t, workspace, rel, "# Tracked\n\nChanged pure prose.\n")
+		if i%2 == 0 {
+			if err := os.Remove(filepath.Join(workspace, filepath.FromSlash(rel))); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	mustWorkflowGit(t, workspace, "add", "-A", "docs/tracked-*.md")
+	calls = nil
+	if err := validateWorkflowPrePRReusePrerequisites(
+		context.Background(), workspace, false, "",
+	); err != nil {
+		t.Fatal(err)
+	}
+	countCommand := func(needle string) int {
+		count := 0
+		for _, call := range calls {
+			if strings.Contains(call, needle) {
+				count++
+			}
+		}
+		return count
+	}
+	for _, tc := range []struct {
+		needle string
+		want   int
+	}{
+		{needle: " ls-files -s -z ", want: 1},
+		{needle: " ls-tree -z HEAD ", want: 1},
+		{needle: " cat-file --batch", want: 1},
+	} {
+		if got := countCommand(tc.needle); got != tc.want {
+			t.Fatalf("%q calls = %d, want %d; calls=%q", tc.needle, got, tc.want, calls)
+		}
+	}
+}
+
+func TestWorkflowHistoricalReceiptBatchRejectsMixedOwnedAndOutsideCommit(t *testing.T) {
+	workspace := t.TempDir()
+	mustWorkflowGit(t, workspace, "init", "-q")
+	mustWorkflowGit(t, workspace, "config", "user.email", "test@example.com")
+	mustWorkflowGit(t, workspace, "config", "user.name", "Test")
+	const (
+		taskID    = "248.001-T"
+		ownedPath = "internal/shared/owned.go"
+		outside   = "unrelated.txt"
+	)
+	files := map[string]string{
+		"go.mod":                             "module example.invalid/batch-mixed\n\ngo 1.24.0\n",
+		ownedPath:                            "package shared\n",
+		".backlogit/queue/" + taskID + ".md": workflowReceiptLineageTaskWithPaths(taskID, []string{ownedPath}),
+		".backlogit/queue/248-S.md": `---
+id: 248-S
+artifact_type: shipment
+status: active
+custom_fields:
+  items:
+    - 248.001-T
+---
+`,
+	}
+	for rel, content := range files {
+		writeWorkflowHarnessFile(t, workspace, rel, content)
+	}
+	mustWorkflowGit(t, workspace, "add", ".")
+	mustWorkflowGit(t, workspace, "commit", "-qm", "receipt fixture")
+	receiptHead := mustWorkflowGit(t, workspace, "rev-parse", "HEAD")
+	writeWorkflowLineageReceiptsForPaths(
+		t, workspace, taskID, receiptHead, []string{ownedPath},
+	)
+
+	writeWorkflowHarnessFile(t, workspace, ownedPath, "package shared\n\nconst Owned = true\n")
+	writeWorkflowHarnessFile(t, workspace, outside, "outside shipment union\n")
+	mustWorkflowGit(t, workspace, "add", ownedPath, outside)
+	mustWorkflowGit(t, workspace, "commit", "-qm", "fix: mixed owned and outside")
+	fixHead := mustWorkflowGit(t, workspace, "rev-parse", "HEAD")
+	review := ops.ReviewCycleReceipt{
+		SchemaVersion: ops.ReviewCycleReceiptSchemaVersion,
+		ShipmentID:    "248-S", SubjectID: "248-F", BaseOID: receiptHead,
+		Cycle1HeadOID: receiptHead, DistinctModelRoutes: ops.MinAdversarialDistinctModels,
+		FixCommits: []string{fixHead},
+	}
+	if _, err := ops.WriteReviewCycleReceipt(
+		context.Background(), workspace, review.ShipmentID, review,
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	batch, err := newWorkflowHistoricalVerificationBatch(
+		context.Background(), workspace, "248-S", fixHead, []string{taskID}, false,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed := batch.changed[fixHead]
+	if !slices.Equal(changed, []string{ownedPath, outside}) {
+		t.Fatalf("complete changed paths = %v, want %v", changed, []string{ownedPath, outside})
+	}
+	request := workflowSharedFileReceiptLineageRequest{
+		Workspace: workspace, ShipmentID: "248-S", TaskID: taskID,
+		CandidateHeadSHA: fixHead, Receipt: batch.taskReceipts[taskID],
+		ActiveShipmentTasks: []string{taskID}, Batch: batch,
+	}
+	err = verifyWorkflowReceiptPathLineage(
+		context.Background(), request, []string{ownedPath},
+	)
+	if err == nil || !strings.Contains(err.Error(), "outside the shipment File Budget") {
+		t.Fatalf("mixed attested commit was accepted: %v", err)
+	}
+}
+
+func TestWorkflowHistoricalReceiptBatchRejectsInvalidReceiptJSON(t *testing.T) {
+	f := newWorkflowReceiptLineageFixture(t)
+	const taskID = "248.001-T"
+	invalidCases := []struct {
+		name    string
+		content string
+		want    string
+	}{
+		{
+			name:    "DuplicateKey",
+			content: `{"schema_version":"1.0.0","schema_version":"1.0.1"}`,
+			want:    "duplicate object key",
+		},
+		{
+			name:    "OverDepth",
+			content: `{"padding":` + strings.Repeat("[", 33) + `0` + strings.Repeat("]", 33) + `}`,
+			want:    "too_deep",
+		},
+		{
+			name:    "Oversize",
+			content: `{"padding":"` + strings.Repeat("x", workflowReceiptMaxBytes) + `"}`,
+			want:    "exceeds maximum allowed size",
+		},
+		{
+			name:    "TrailingData",
+			content: `{"schema_version":"1.0.0"} {}`,
+			want:    "trailing data",
+		},
+		{
+			name:    "Malformed",
+			content: `{"schema_version":}`,
+			want:    "receipt JSON quarantined (malformed)",
+		},
+	}
+	for _, receiptKind := range []string{"Task", "RubberDuck", "Review"} {
+		for _, tc := range invalidCases {
+			t.Run(receiptKind+"/"+tc.name, func(t *testing.T) {
+				writeWorkflowLineageReceipts(
+					t, f.workspace, taskID, f.firstHead,
+				)
+				receiptRel := filepath.Join(
+					".gsd", "runtime", "receipts", "tasks", taskID+".json",
+				)
+				switch receiptKind {
+				case "Task":
+					// The default task receipt path is already initialized above.
+				case "RubberDuck":
+					receiptRel = filepath.Join(
+						".gsd", "runtime", "receipts", "rubber-duck", taskID+".json",
+					)
+				case "Review":
+					receiptRel = filepath.Join(
+						".gsd", "runtime", "receipts", "review", f.shipment+".json",
+					)
+				}
+				writeWorkflowHarnessFile(t, f.workspace, receiptRel, tc.content)
+
+				_, err := newWorkflowHistoricalVerificationBatch(
+					context.Background(),
+					f.workspace,
+					f.shipment,
+					f.firstHead,
+					[]string{taskID},
+					false,
+				)
+				if err == nil {
+					t.Fatal("invalid historical receipt JSON was accepted")
+				}
+				if !strings.Contains(err.Error(), tc.want) {
+					t.Fatalf("batch error = %v, want %q", err, tc.want)
+				}
+			})
+		}
+	}
+}
+
+func TestWorkflowHistoricalReceiptBatchRejectsInvalidReviewSemantics(t *testing.T) {
+	f := newWorkflowReceiptLineageFixture(t)
+	receipt, err := ops.ReadReviewCycleReceipt(context.Background(), f.workspace, f.shipment)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		name   string
+		mutate func(*ops.ReviewCycleReceipt)
+		want   string
+	}{
+		{
+			name: "schema",
+			mutate: func(receipt *ops.ReviewCycleReceipt) {
+				receipt.SchemaVersion = "9.9.9"
+			},
+			want: "schema_version",
+		},
+		{
+			name: "shipment identity",
+			mutate: func(receipt *ops.ReviewCycleReceipt) {
+				receipt.ShipmentID = "999-S"
+			},
+			want: "shipment_id",
+		},
+		{
+			name: "model routes",
+			mutate: func(receipt *ops.ReviewCycleReceipt) {
+				receipt.DistinctModelRoutes = ops.MinAdversarialDistinctModels - 1
+			},
+			want: "distinct model routes",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			invalid := receipt
+			tc.mutate(&invalid)
+			raw, err := json.Marshal(invalid)
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeWorkflowHarnessFile(
+				t,
+				f.workspace,
+				filepath.Join(".gsd", "runtime", "receipts", "review", f.shipment+".json"),
+				string(raw),
+			)
+			_, err = newWorkflowHistoricalVerificationBatch(
+				context.Background(), f.workspace, f.shipment, f.firstHead, []string{"248.001-T"}, false,
+			)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("invalid review receipt accepted: err=%v want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestWorkflowHistoricalBatchSkipRubberStillCachesSiblingReceipts(t *testing.T) {
+	f := newWorkflowReceiptLineageFixture(t)
+	batch, err := newWorkflowHistoricalVerificationBatch(
+		context.Background(), f.workspace, f.shipment, f.siblingHead, f.taskIDs, true,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(batch.duckReceipts) != len(f.taskIDs) {
+		t.Fatalf("cached rubber-duck receipts = %d, want %d", len(batch.duckReceipts), len(f.taskIDs))
+	}
+	request := f.lineageRequest("248.001-T", f.firstHead, f.siblingHead)
+	request.Batch = batch
+	request.Receipt = batch.taskReceipts["248.001-T"]
+	request.ReceiptOwnedPaths = batch.owned[workflowHistoricalKey(f.firstHead, "248.001-T")]
+	request.ReceiptOwnedDigest = request.Receipt.OwnedPathsDigest
+	if err := verifyWorkflowSharedFileReceiptLineage(context.Background(), request); err != nil {
+		t.Fatalf("skip-rubber batch could not use sibling duck receipt: %v", err)
+	}
+}
+
+func TestWorkflowPrePRReusePrerequisitesBoundsDirtyExistingProse(t *testing.T) {
+	workspace := t.TempDir()
+	mustWorkflowGit(t, workspace, "init", "-q")
+	mustWorkflowGit(t, workspace, "config", "user.email", "test@example.com")
+	mustWorkflowGit(t, workspace, "config", "user.name", "Test")
+	writeWorkflowHarnessFile(t, workspace, "docs/large.md", "# Large\n")
+	mustWorkflowGit(t, workspace, "add", ".")
+	mustWorkflowGit(t, workspace, "commit", "-qm", "baseline")
+	writeWorkflowHarnessFile(
+		t, workspace, "docs/large.md",
+		"# Large\n\n"+strings.Repeat("x", workflowReadLimit),
+	)
+
+	err := validateWorkflowPrePRReusePrerequisites(
+		context.Background(), workspace, false, "",
+	)
+	if err == nil || !strings.Contains(err.Error(), "exceeds") {
+		t.Fatalf("oversize dirty prose read was not bounded: %v", err)
+	}
+}
+
+func TestWorkflowHistoricalReceiptBatchDeduplicatesSameCommit(t *testing.T) {
+	workspace := t.TempDir()
+	mustWorkflowGit(t, workspace, "init", "-q")
+	mustWorkflowGit(t, workspace, "config", "user.email", "test@example.com")
+	mustWorkflowGit(t, workspace, "config", "user.name", "Test")
+	taskIDs := make([]string, 0, 8)
+	files := map[string]string{
+		"go.mod":                   "module example.invalid/batch\n\ngo 1.24.0\n",
+		"internal/shared/owned.go": "package batch\n",
+	}
+	for i := range 8 {
+		taskID := fmt.Sprintf("248.%03d-T", i+1)
+		taskIDs = append(taskIDs, taskID)
+		files[".backlogit/queue/"+taskID+".md"] = workflowReceiptLineageTask(taskID)
+	}
+	var manifestItems strings.Builder
+	for _, taskID := range taskIDs {
+		fmt.Fprintf(&manifestItems, "    - %s\n", taskID)
+	}
+	files[".backlogit/queue/248-S.md"] = `---
+id: 248-S
+artifact_type: shipment
+status: active
+custom_fields:
+  items:
+` + manifestItems.String() + "---\n"
+	for rel, content := range files {
+		writeWorkflowHarnessFile(t, workspace, rel, content)
+	}
+	mustWorkflowGit(t, workspace, "add", ".")
+	mustWorkflowGit(t, workspace, "commit", "-qm", "same commit fixture")
+	head := mustWorkflowGit(t, workspace, "rev-parse", "HEAD")
+	digest, err := computeOwnedPathsDigest(workspace, head, []string{"internal/shared/owned.go"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, taskID := range taskIDs {
+		writeWorkflowLineageReceipts(t, workspace, taskID, head)
+	}
+
+	original := workflowExecFixedArgv
+	gitCalls := 0
+	workflowExecFixedArgv = func(ctx context.Context, spec ops.ExecSpec) (ops.ExecResult, error) {
+		if len(spec.Argv) > 0 && spec.Argv[0] == "git" {
+			gitCalls++
+		}
+		return original(ctx, spec)
+	}
+	t.Cleanup(func() { workflowExecFixedArgv = original })
+
+	batch, err := newWorkflowHistoricalVerificationBatch(
+		context.Background(), workspace, "248-S", head, taskIDs, false,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, taskID := range taskIDs {
+		key := workflowHistoricalKey(head, taskID)
+		if batch.digests[key] != digest {
+			t.Fatalf("%s digest = %q, want byte-identical %q", taskID, batch.digests[key], digest)
+		}
+	}
+	preparedCalls := gitCalls
+	for _, taskID := range taskIDs {
+		receipt := batch.taskReceipts[taskID]
+		owned := batch.owned[workflowHistoricalKey(head, taskID)]
+		err := verifyWorkflowSharedFileReceiptLineage(
+			context.Background(),
+			workflowSharedFileReceiptLineageRequest{
+				Workspace: workspace, ShipmentID: "248-S", TaskID: taskID,
+				CandidateHeadSHA: head, Receipt: receipt, ReceiptOwnedPaths: owned,
+				ReceiptOwnedDigest:  receipt.OwnedPathsDigest,
+				ActiveShipmentTasks: taskIDs, Batch: batch,
+			},
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if gitCalls != preparedCalls {
+		t.Fatalf("receipt validators spawned %d extra Git calls after preparation", gitCalls-preparedCalls)
+	}
+	if preparedCalls > 8 {
+		t.Fatalf("same-commit historical batch spawned %d Git calls, want <= 8", preparedCalls)
+	}
+}
+
+func TestWorkflowPrePRReusePrerequisitesAcceptsTrackedEmptyProse(t *testing.T) {
+	workspace := t.TempDir()
+	mustWorkflowGit(t, workspace, "init", "-q")
+	mustWorkflowGit(t, workspace, "config", "user.email", "test@example.com")
+	mustWorkflowGit(t, workspace, "config", "user.name", "Test")
+	writeWorkflowHarnessFile(t, workspace, "docs/empty.md", "# Was non-empty\n")
+	mustWorkflowGit(t, workspace, "add", ".")
+	mustWorkflowGit(t, workspace, "commit", "-qm", "baseline")
+
+	writeWorkflowHarnessFile(t, workspace, "docs/empty.md", "")
+	mustWorkflowGit(t, workspace, "add", "docs/empty.md")
+
+	if err := validateWorkflowPrePRReusePrerequisites(
+		context.Background(), workspace, false, "",
+	); err != nil {
+		t.Fatalf("tracked zero-byte prose was rejected: %v", err)
+	}
+}
+
+func TestWorkflowHistoricalReceiptBatchBatchesDistinctOwnedPaths(t *testing.T) {
+	workspace := t.TempDir()
+	mustWorkflowGit(t, workspace, "init", "-q")
+	mustWorkflowGit(t, workspace, "config", "user.email", "test@example.com")
+	mustWorkflowGit(t, workspace, "config", "user.name", "Test")
+
+	const taskCount = 8
+	taskIDs := make([]string, 0, taskCount)
+	ownedByTask := make(map[string][]string, taskCount)
+	files := map[string]string{
+		"go.mod": "module example.invalid/batch-distinct\n\ngo 1.24.0\n",
+	}
+	for i := range taskCount {
+		taskID := fmt.Sprintf("248.%03d-T", i+1)
+		ownedPath := fmt.Sprintf("internal/owned/task%02d.go", i+1)
+		taskIDs = append(taskIDs, taskID)
+		ownedByTask[taskID] = []string{ownedPath}
+		files[ownedPath] = fmt.Sprintf("package owned\n\nconst Task%02d = false\n", i+1)
+		files[".backlogit/queue/"+taskID+".md"] = workflowReceiptLineageTaskWithPaths(taskID, ownedByTask[taskID])
+	}
+	var manifestItems strings.Builder
+	for _, taskID := range taskIDs {
+		fmt.Fprintf(&manifestItems, "    - %s\n", taskID)
+	}
+	files[".backlogit/queue/248-S.md"] = `---
+id: 248-S
+artifact_type: shipment
+status: active
+custom_fields:
+  items:
+` + manifestItems.String() + "---\n"
+	for rel, content := range files {
+		writeWorkflowHarnessFile(t, workspace, rel, content)
+	}
+	mustWorkflowGit(t, workspace, "add", ".")
+	mustWorkflowGit(t, workspace, "commit", "-qm", "distinct same-commit fixture")
+	receiptHead := mustWorkflowGit(t, workspace, "rev-parse", "HEAD")
+	for _, taskID := range taskIDs {
+		writeWorkflowLineageReceiptsForPaths(
+			t, workspace, taskID, receiptHead, ownedByTask[taskID],
+		)
+	}
+
+	fixCommits := make(map[string]string, taskCount)
+	for i, taskID := range taskIDs {
+		ownedPath := ownedByTask[taskID][0]
+		writeWorkflowHarnessFile(
+			t, workspace, ownedPath,
+			fmt.Sprintf("package owned\n\nconst Task%02d = true\n", i+1),
+		)
+		mustWorkflowGit(t, workspace, "add", ownedPath)
+		mustWorkflowGit(t, workspace, "commit", "-qm", "fix: distinct task "+taskID)
+		fixCommits[ownedPath] = mustWorkflowGit(t, workspace, "rev-parse", "HEAD")
+	}
+	candidateHead := mustWorkflowGit(t, workspace, "rev-parse", "HEAD")
+	review := ops.ReviewCycleReceipt{
+		SchemaVersion: ops.ReviewCycleReceiptSchemaVersion,
+		ShipmentID:    "248-S", SubjectID: "248-F", BaseOID: receiptHead,
+		Cycle1HeadOID:       receiptHead,
+		DistinctModelRoutes: ops.MinAdversarialDistinctModels,
+		FixCommits:          make([]string, 0, len(fixCommits)),
+	}
+	for _, taskID := range taskIDs {
+		review.FixCommits = append(review.FixCommits, fixCommits[ownedByTask[taskID][0]])
+	}
+	if _, err := ops.WriteReviewCycleReceipt(
+		context.Background(), workspace, review.ShipmentID, review,
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	original := workflowExecFixedArgv
+	gitCalls := 0
+	revListCalls := 0
+	lineageLogCalls := 0
+	workflowExecFixedArgv = func(ctx context.Context, spec ops.ExecSpec) (ops.ExecResult, error) {
+		if len(spec.Argv) > 0 && spec.Argv[0] == "git" {
+			gitCalls++
+		}
+		if slices.Contains(spec.Argv, "rev-list") {
+			revListCalls++
+		}
+		if slices.Contains(spec.Argv, "log") &&
+			slices.Contains(spec.Argv, "--format=%x00GSDLINEAGE%x00%H%x00%P%x00") {
+			lineageLogCalls++
+		}
+		return original(ctx, spec)
+	}
+	t.Cleanup(func() { workflowExecFixedArgv = original })
+
+	batch, err := newWorkflowHistoricalVerificationBatch(
+		context.Background(), workspace, "248-S", candidateHead, taskIDs, false,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if revListCalls != 0 {
+		t.Fatalf("Phase C used %d per-path rev-list calls", revListCalls)
+	}
+	if lineageLogCalls != 1 {
+		t.Fatalf("Phase C used %d batched lineage log calls, want 1", lineageLogCalls)
+	}
+	for _, taskID := range taskIDs {
+		ownedPath := ownedByTask[taskID][0]
+		key := workflowHistoricalKey(receiptHead, candidateHead, ownedPath)
+		commits, ok := batch.lineages[key]
+		if !ok {
+			t.Fatalf("lineage cache missing %s", ownedPath)
+		}
+		if !slices.Equal(commits, []string{fixCommits[ownedPath]}) {
+			t.Fatalf("lineage %s = %v, want %s", ownedPath, commits, fixCommits[ownedPath])
+		}
+		if parents := batch.parents[fixCommits[ownedPath]]; len(parents) != 2 {
+			t.Fatalf("parent metadata for %s = %v", ownedPath, parents)
+		}
+		if changed := batch.changed[fixCommits[ownedPath]]; !slices.Equal(changed, []string{ownedPath}) {
+			t.Fatalf("changed paths for %s = %v", ownedPath, changed)
+		}
+	}
+
+	preparedCalls := gitCalls
+	for _, taskID := range taskIDs {
+		ownedPath := ownedByTask[taskID][0]
+		request := workflowSharedFileReceiptLineageRequest{
+			Workspace: workspace, ShipmentID: "248-S", TaskID: taskID,
+			CandidateHeadSHA: candidateHead, Receipt: batch.taskReceipts[taskID],
+			ActiveShipmentTasks: taskIDs, Batch: batch,
+		}
+		if err := verifyWorkflowReceiptPathLineage(
+			context.Background(), request, []string{ownedPath},
+		); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if gitCalls != preparedCalls {
+		t.Fatalf("batched consumers spawned %d fallback Git calls", gitCalls-preparedCalls)
+	}
+}
+
+func TestWorkflowGitBlobBatchFailsClosedAndHonorsCancellation(t *testing.T) {
+	const oid = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	original := workflowExecFixedArgv
+	t.Cleanup(func() { workflowExecFixedArgv = original })
+
+	t.Run("NonBlob", func(t *testing.T) {
+		catCalls := 0
+		workflowExecFixedArgv = func(
+			_ context.Context, spec ops.ExecSpec,
+		) (ops.ExecResult, error) {
+			if slices.Contains(spec.Argv, "cat-file") {
+				catCalls++
+			}
+			return ops.ExecResult{
+				Stdout: []byte("120000 blob " + oid + "\tlink\x00"),
+			}, nil
+		}
+		tree, err := workflowReadGitPathsAtRevision(
+			context.Background(), t.TempDir(), "HEAD", []string{"link"}, true,
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(tree.Blobs) != 0 || catCalls != 0 {
+			t.Fatalf("non-blob fetched as blob: blobs=%d cat=%d", len(tree.Blobs), catCalls)
+		}
+		workflowExecFixedArgv = func(
+			context.Context, ops.ExecSpec,
+		) (ops.ExecResult, error) {
+			return ops.ExecResult{
+				Stdout: []byte("120000 blob " + oid + "\tlink\x00"),
+			}, nil
+		}
+		if _, _, err := workflowGitBlobAt(
+			context.Background(), t.TempDir(), "HEAD", "link",
+		); err == nil {
+			t.Fatal("non-regular blob lookup was accepted")
+		}
+	})
+
+	t.Run("MalformedOID", func(t *testing.T) {
+		workflowExecFixedArgv = func(context.Context, ops.ExecSpec) (ops.ExecResult, error) {
+			return ops.ExecResult{Stdout: []byte("100644 blob nope\tfile\x00")}, nil
+		}
+		if _, err := workflowReadGitPathsAtRevision(
+			context.Background(), t.TempDir(), "HEAD", []string{"file"}, false,
+		); err == nil {
+			t.Fatal("malformed ls-tree OID was accepted")
+		}
+	})
+
+	for _, tc := range []struct {
+		name   string
+		stdout string
+	}{
+		{name: "MalformedHeader", stdout: "malformed\n"},
+		{name: "Oversize", stdout: oid + " blob " + strconv.Itoa(workflowReadLimit+1) + "\n"},
+		{name: "MalformedSeparator", stdout: oid + " blob 1\nx!"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			workflowExecFixedArgv = func(context.Context, ops.ExecSpec) (ops.ExecResult, error) {
+				return ops.ExecResult{Stdout: []byte(tc.stdout)}, nil
+			}
+			if _, err := workflowReadGitBlobsByOID(
+				context.Background(), t.TempDir(), []string{oid},
+			); err == nil {
+				t.Fatalf("%s batch output was accepted", tc.name)
+			}
+		})
+	}
+
+	t.Run("EmptyBlob", func(t *testing.T) {
+		workflowExecFixedArgv = func(context.Context, ops.ExecSpec) (ops.ExecResult, error) {
+			return ops.ExecResult{Stdout: []byte(oid + " blob 0\n\n")}, nil
+		}
+		blobs, err := workflowReadGitBlobsByOID(
+			context.Background(), t.TempDir(), []string{oid},
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		blob, ok := blobs[oid]
+		if !ok || blob == nil || len(blob) != 0 {
+			t.Fatalf("zero-byte blob = %#v, present=%v; want non-nil empty slice", blob, ok)
+		}
+	})
+
+	t.Run("AggregateRetainedLimit", func(t *testing.T) {
+		workflowExecFixedArgv = func(_ context.Context, spec ops.ExecSpec) (ops.ExecResult, error) {
+			var stdout bytes.Buffer
+			input, err := io.ReadAll(spec.Stdin)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, rawOID := range bytes.Fields(input) {
+				blob := bytes.Repeat([]byte{'x'}, 32<<10)
+				fmt.Fprintf(&stdout, "%s blob %d\n", rawOID, len(blob))
+				stdout.Write(blob)
+				stdout.WriteByte('\n')
+			}
+			return ops.ExecResult{Stdout: stdout.Bytes()}, nil
+		}
+		oids := make([]string, 0, 513)
+		for i := range 513 {
+			oids = append(oids, fmt.Sprintf("%040x", i+1))
+		}
+		_, err := workflowReadGitBlobsByOID(context.Background(), t.TempDir(), oids)
+		if err == nil || !strings.Contains(err.Error(), "aggregate") {
+			t.Fatalf("aggregate blob retention limit was not enforced: %v", err)
+		}
+	})
+
+	t.Run("Cancellation", func(t *testing.T) {
+		workflowExecFixedArgv = original
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		_, err := workflowReadGitBlobsByOID(ctx, t.TempDir(), []string{oid})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("cancelled batch error = %v, want context.Canceled", err)
+		}
+	})
+}
+
 type workflowReceiptLineageFixture struct {
 	workspace   string
 	shipment    string
@@ -261,6 +958,14 @@ custom_fields:
 }
 
 func workflowReceiptLineageTask(taskID string) string {
+	return workflowReceiptLineageTaskWithPaths(taskID, []string{"internal/shared/owned.go"})
+}
+
+func workflowReceiptLineageTaskWithPaths(taskID string, owned []string) string {
+	var paths strings.Builder
+	for _, rel := range owned {
+		fmt.Fprintf(&paths, "- %s\n", rel)
+	}
 	return `---
 id: ` + taskID + `
 artifact_type: task
@@ -269,13 +974,20 @@ status: active
 
 ## File Budget
 
-- internal/shared/owned.go
-`
+` + paths.String()
 }
 
 func writeWorkflowLineageReceipts(t *testing.T, workspace, taskID, head string) {
 	t.Helper()
-	owned := []string{"internal/shared/owned.go"}
+	writeWorkflowLineageReceiptsForPaths(
+		t, workspace, taskID, head, []string{"internal/shared/owned.go"},
+	)
+}
+
+func writeWorkflowLineageReceiptsForPaths(
+	t *testing.T, workspace, taskID, head string, owned []string,
+) {
+	t.Helper()
 	digest, err := computeOwnedPathsDigest(workspace, head, owned)
 	if err != nil {
 		t.Fatal(err)
@@ -324,6 +1036,295 @@ func TestWorkflowFormatEqualsAndLinuxFlags(t *testing.T) {
 	if opts.format != "toon" || !flags["--linux-ci"] {
 		t.Fatalf("opts=%#v flags=%#v", opts, flags)
 	}
+}
+
+func TestWorkflowPrePRTimeoutParsing(t *testing.T) {
+	t.Run("Default", func(t *testing.T) {
+		opts, _, err := parseWorkflowArgs(nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if opts.timeout != 45*time.Minute {
+			t.Fatalf("default timeout=%s, want 45m", opts.timeout)
+		}
+	})
+	for _, args := range [][]string{
+		{"--timeout", "90s"},
+		{"--timeout=90s"},
+	} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			opts, _, err := parseWorkflowArgs(args, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if opts.timeout != 90*time.Second {
+				t.Fatalf("timeout=%s, want 90s", opts.timeout)
+			}
+		})
+	}
+	for _, args := range [][]string{
+		{"--timeout="},
+		{"--timeout", "0s"},
+		{"--timeout=-1s"},
+		{"--timeout", "invalid"},
+		{"--timeout", "30s", "--timeout=45s"},
+		{"--timeout=30s", "--timeout", "45s"},
+	} {
+		t.Run("Reject "+strings.Join(args, " "), func(t *testing.T) {
+			if _, _, err := parseWorkflowArgs(args, nil); err == nil {
+				t.Fatalf("parseWorkflowArgs(%q) succeeded", args)
+			}
+		})
+	}
+}
+
+func TestWorkflowPrePRTimeoutExpiryIsStructured(t *testing.T) {
+	var stdout, stderr strings.Builder
+	rc := Run([]string{
+		"workflow", "pre-pr",
+		"--workspace", t.TempDir(),
+		"--shipment", "250-S",
+		"--timeout", "1ns",
+	}, &stdout, &stderr)
+	if rc == 0 {
+		t.Fatal("expired pre-PR timeout unexpectedly succeeded")
+	}
+	diagnostic := stderr.String()
+	for _, want := range []string{
+		`"event":"WORKFLOW_PRE_PR_TIMEOUT"`,
+		`"timeout":"1ns"`,
+		`"error":"context deadline exceeded"`,
+	} {
+		if !strings.Contains(diagnostic, want) {
+			t.Fatalf("timeout diagnostic missing %q: %q", want, diagnostic)
+		}
+	}
+}
+
+func TestWorkflowTimeoutRejectedOutsidePrePR(t *testing.T) {
+	for _, args := range [][]string{
+		{
+			"workflow", "task-finish",
+			"--shipment", "250-S", "--task", "250.001-T",
+			"--timeout", "1ns",
+		},
+		{
+			"workflow", "rubber-duck-receipt",
+			"--shipment", "250-S", "--task", "250.001-T",
+			"--head", strings.Repeat("a", 40), "--verdict", "PASS",
+			"--timeout=1ns",
+		},
+	} {
+		t.Run(args[1], func(t *testing.T) {
+			var stdout, stderr strings.Builder
+			rc := Run(args, &stdout, &stderr)
+			if rc != 2 {
+				t.Fatalf("rc=%d stdout=%q stderr=%q", rc, stdout.String(), stderr.String())
+			}
+			if !strings.Contains(stderr.String(), "--timeout is only supported by workflow pre-pr") {
+				t.Fatalf("unexpected timeout rejection: %q", stderr.String())
+			}
+		})
+	}
+}
+
+func TestWorkflowHistoricalBatchUsesReceiptSnapshot(t *testing.T) {
+	f := newWorkflowReceiptLineageFixture(t)
+	batch, err := newWorkflowHistoricalVerificationBatch(
+		context.Background(), f.workspace, f.shipment, f.siblingHead, f.taskIDs, false,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := f.lineageRequest("248.001-T", f.firstHead, f.siblingHead)
+	request.Batch = batch
+	if err := os.RemoveAll(filepath.Join(f.workspace, ".gsd", "runtime", "receipts")); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyWorkflowSharedFileReceiptLineage(
+		context.Background(), request,
+	); err != nil {
+		t.Fatalf("batch reread persisted receipt evidence: %v", err)
+	}
+}
+
+func TestWorkflowPrePRReusePrerequisitesRejectsStagedGateReadProse(t *testing.T) {
+	workspace := t.TempDir()
+	mustWorkflowGit(t, workspace, "init", "-q")
+	mustWorkflowGit(t, workspace, "config", "user.email", "test@example.com")
+	mustWorkflowGit(t, workspace, "config", "user.name", "Test")
+	writeWorkflowHarnessFile(t, workspace, "docs/closure.md", "# Closure\n\nBenign.\n")
+	mustWorkflowGit(t, workspace, "add", ".")
+	mustWorkflowGit(t, workspace, "commit", "-qm", "baseline")
+
+	writeWorkflowHarnessFile(
+		t, workspace, "docs/closure.md",
+		"---\nclosure_status: completed\n---\n\n# Closure\n\nStaged gate input.\n",
+	)
+	mustWorkflowGit(t, workspace, "add", "docs/closure.md")
+	writeWorkflowHarnessFile(t, workspace, "docs/closure.md", "# Closure\n\nBenign worktree.\n")
+
+	err := validateWorkflowPrePRReusePrerequisites(
+		context.Background(), workspace, false, "",
+	)
+	if err == nil || !strings.Contains(err.Error(), "docs/closure.md") {
+		t.Fatalf("staged gate-read prose hidden by benign worktree: %v", err)
+	}
+}
+
+func TestWorkflowPrePRVerifyWorkspacePropagatesContext(t *testing.T) {
+	original := runWorkflowVerifyWorkspaceFunc
+	runWorkflowVerifyWorkspaceFunc = func(
+		ctx context.Context,
+		_ []string,
+		_, _ io.Writer,
+	) int {
+		<-ctx.Done()
+		return 2
+	}
+	t.Cleanup(func() { runWorkflowVerifyWorkspaceFunc = original })
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond)
+	defer cancel()
+	err := runWorkflowPrePRVerifyWorkspace(ctx, t.TempDir())
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("verify-workspace error = %v, want context deadline exceeded", err)
+	}
+}
+
+func TestWorkflowPrePRVerifyWorkspaceRejectsCancellationAfterSuccess(t *testing.T) {
+	original := runWorkflowVerifyWorkspaceFunc
+	ctx, cancel := context.WithCancel(context.Background())
+	runWorkflowVerifyWorkspaceFunc = func(
+		_ context.Context,
+		_ []string,
+		_, _ io.Writer,
+	) int {
+		cancel()
+		return 0
+	}
+	t.Cleanup(func() { runWorkflowVerifyWorkspaceFunc = original })
+
+	err := runWorkflowPrePRVerifyWorkspace(ctx, t.TempDir())
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("verify-workspace error = %v, want context canceled", err)
+	}
+}
+
+func TestWorkflowApplyWindowsGoTestHostParallelism(t *testing.T) {
+	runner := []string{"go", "test", "-count=1", "./..."}
+	originalRunner := append([]string(nil), runner...)
+	hostFlags, applied := workflowApplyWindowsGoTestHostParallelism(
+		"windows", runner, []string{"-race"}, "",
+	)
+	if !applied || !slices.Equal(hostFlags, []string{"-p", "4", "-race"}) {
+		t.Fatalf("Windows host flags=%q applied=%v", hostFlags, applied)
+	}
+	if !slices.Equal(runner, originalRunner) {
+		t.Fatalf("attested runner mutated: got %q want %q", runner, originalRunner)
+	}
+	for _, tc := range []struct {
+		name      string
+		goos      string
+		runner    []string
+		hostFlags []string
+		goflags   string
+	}{
+		{
+			name:   "runner parallelism before args",
+			goos:   "windows",
+			runner: []string{"go", "test", "-p", "4", "-args", "-p=8"},
+		},
+		{
+			name:      "host parallelism before args",
+			goos:      "windows",
+			runner:    runner,
+			hostFlags: []string{"-p=4", "-args", "-p", "8"},
+		},
+		{
+			name:    "GOFLAGS parallelism",
+			goos:    "windows",
+			runner:  runner,
+			goflags: "-trimpath -p=4",
+		},
+		{
+			name:   "runner parallelism after args does not count",
+			goos:   "windows",
+			runner: []string{"go", "test", "-args", "-p=4"},
+		},
+		{
+			name:   "host parallelism after args does not count",
+			goos:   "windows",
+			runner: runner,
+		},
+		{
+			name:   "non Windows",
+			goos:   "linux",
+			runner: runner,
+		},
+		{
+			name:   "non Go runner",
+			goos:   "windows",
+			runner: []string{"python", "-m", "pytest"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			original := append([]string(nil), tc.hostFlags...)
+			got, injected := workflowApplyWindowsGoTestHostParallelism(
+				tc.goos, tc.runner, tc.hostFlags, tc.goflags,
+			)
+			wantInjected := tc.name == "runner parallelism after args does not count" ||
+				tc.name == "host parallelism after args does not count"
+			if injected != wantInjected {
+				t.Fatalf("applied=%v, want %v; flags=%q", injected, wantInjected, got)
+			}
+			if !injected && !slices.Equal(got, original) {
+				t.Fatalf("no-op mutated flags: got %q want %q", got, original)
+			}
+		})
+	}
+}
+
+func TestWorkflowToolVersionFingerprintHonorsParentCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fingerprint := workflowToolVersionFingerprint(ctx, executable, []string{"-test.run=^$"})
+	if fingerprint == "" {
+		t.Fatal("cancelled version probe produced an empty fingerprint")
+	}
+}
+
+func TestWorkflowToolVersionFingerprintIncludesExitStatus(t *testing.T) {
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"-test.run=^TestWorkflowToolVersionFingerprintExitStatusHelper$"}
+
+	t.Setenv("GSD_TEST_WORKFLOW_VERSION_PROBE", "success")
+	success := workflowToolVersionFingerprint(context.Background(), executable, args)
+	t.Setenv("GSD_TEST_WORKFLOW_VERSION_PROBE", "failure")
+	failure := workflowToolVersionFingerprint(context.Background(), executable, args)
+
+	if success == failure {
+		t.Fatal("nonzero version probe fingerprint matched successful probe")
+	}
+}
+
+func TestWorkflowToolVersionFingerprintExitStatusHelper(t *testing.T) {
+	mode := os.Getenv("GSD_TEST_WORKFLOW_VERSION_PROBE")
+	if mode == "" {
+		return
+	}
+	_, _ = os.Stdout.WriteString("version-probe\n")
+	if mode == "failure" {
+		os.Exit(7)
+	}
+	os.Exit(0)
 }
 
 func TestWorkflowLinuxConfigAndCLIPrecedence(t *testing.T) {
@@ -1748,7 +2749,6 @@ func TestWorkflowPrePRTreeSHAReceiptReusePrerequisites(t *testing.T) {
 	for _, rel := range []string{
 		".backlogit/stash.jsonl",
 		".backlogit/queue/foreign-task.md",
-		".backlogit/checkpoints/operator.json",
 	} {
 		writeWorkflowHarnessFile(
 			t, workspace, rel,
@@ -1766,6 +2766,16 @@ func TestWorkflowPrePRTreeSHAReceiptReusePrerequisites(t *testing.T) {
 		if err := os.Remove(filepath.Join(workspace, rel)); err != nil {
 			t.Fatal(err)
 		}
+	}
+	const untrackedCheckpoint = ".backlogit/checkpoints/operator.json"
+	writeWorkflowHarnessFile(t, workspace, untrackedCheckpoint, "{}\n")
+	if err := validateWorkflowPrePRReusePrerequisites(
+		context.Background(), workspace, false, "",
+	); err != nil {
+		t.Fatalf("untracked backlog checkpoint JSON blocked reuse: %v", err)
+	}
+	if err := os.Remove(filepath.Join(workspace, filepath.FromSlash(untrackedCheckpoint))); err != nil {
+		t.Fatal(err)
 	}
 	const trackedCheckpoint = ".backlogit/checkpoints/tracked.json"
 	writeWorkflowHarnessFile(t, workspace, trackedCheckpoint, "{}\n")
@@ -1851,6 +2861,82 @@ func TestWorkflowPrePRTreeSHAReceiptReusePrerequisites(t *testing.T) {
 				t.Fatal(removeErr)
 			}
 		})
+	}
+}
+
+func TestWorkflowPrePRReusePrerequisitesConfiguredCheckpointJSON(t *testing.T) {
+	workspace := t.TempDir()
+	t.Setenv(backlogroot.OverrideEnv, ".backlog")
+	mustWorkflowGit(t, workspace, "init", "-q")
+	mustWorkflowGit(t, workspace, "config", "user.email", "test@example.com")
+	mustWorkflowGit(t, workspace, "config", "user.name", "Test")
+	writeWorkflowHarnessFile(
+		t, workspace, ".gitignore",
+		".backlog/checkpoints/\n.backlogit/checkpoints/\n",
+	)
+	writeWorkflowHarnessFile(t, workspace, ".backlog/queue/257-S.md", "# Shipment\n")
+	writeWorkflowHarnessFile(t, workspace, ".backlogit/queue/other-S.md", "# Other\n")
+	mustWorkflowGit(t, workspace, "add", ".")
+	mustWorkflowGit(t, workspace, "commit", "-qm", "baseline")
+
+	const allowed = ".backlog/checkpoints/checkpoint-20261211-180000.json"
+	writeWorkflowHarnessFile(t, workspace, allowed, `{"schema_version":1}`+"\n")
+	if err := validateWorkflowPrePRReusePrerequisites(
+		context.Background(), workspace, false, "",
+	); err != nil {
+		t.Fatalf("configured untracked checkpoint JSON blocked reuse: %v", err)
+	}
+	if err := os.Remove(filepath.Join(workspace, filepath.FromSlash(allowed))); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name string
+		path string
+	}{
+		{name: "checkpoint lookalike", path: ".backlog/checkpoints-lookalike/cp.json"},
+		{name: "nested checkpoint", path: ".backlog/checkpoints/nested/cp.json"},
+		{name: "other extension", path: ".backlog/checkpoints/cp.jsonl"},
+		{name: "non-configured backlog root", path: ".backlogit/checkpoints/cp.json"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			writeWorkflowHarnessFile(t, workspace, tc.path, "{}\n")
+			t.Cleanup(func() {
+				_ = os.Remove(filepath.Join(workspace, filepath.FromSlash(tc.path)))
+			})
+			err := validateWorkflowPrePRReusePrerequisites(
+				context.Background(), workspace, false, "",
+			)
+			if err == nil || !strings.Contains(err.Error(), tc.path) {
+				t.Fatalf("checkpoint lookalike was accepted or misidentified: %v", err)
+			}
+			if err := os.Remove(filepath.Join(workspace, filepath.FromSlash(tc.path))); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+
+	const prefix = ".backlog/checkpoints/"
+	for _, traversal := range []string{
+		prefix + "../escape.json",
+		prefix + "nested/../escape.json",
+	} {
+		allowed, err := isWorkflowUntrackedBacklogCheckpointJSON(workspace, prefix, traversal)
+		if err == nil || allowed {
+			t.Fatalf("traversal checkpoint path %q was accepted: allowed=%t err=%v", traversal, allowed, err)
+		}
+	}
+
+	const tracked = ".backlog/checkpoints/tracked.json"
+	writeWorkflowHarnessFile(t, workspace, tracked, "{}\n")
+	mustWorkflowGit(t, workspace, "add", "-f", tracked)
+	mustWorkflowGit(t, workspace, "commit", "-qm", "track checkpoint")
+	writeWorkflowHarnessFile(t, workspace, tracked, `{"state":"changed"}`+"\n")
+	err := validateWorkflowPrePRReusePrerequisites(
+		context.Background(), workspace, false, "",
+	)
+	if err == nil || !strings.Contains(err.Error(), tracked) {
+		t.Fatalf("tracked checkpoint modification was accepted: %v", err)
 	}
 }
 
@@ -2566,7 +3652,7 @@ func TestWorkflowPrePRTreeSHAReceiptReuseFastHygiene(t *testing.T) {
 	original := runWorkflowVerifyWorkspaceFunc
 	verifyCalls := 0
 	verifyExit := 0
-	runWorkflowVerifyWorkspaceFunc = func(args []string, stdout, stderr io.Writer) int {
+	runWorkflowVerifyWorkspaceFunc = func(_ context.Context, args []string, stdout, stderr io.Writer) int {
 		verifyCalls++
 		want := []string{"--workspace", workspace, "--json"}
 		if !slices.Equal(args, want) {
@@ -2651,7 +3737,7 @@ func TestWorkflowPrePRTreeSHAReceiptReuseFastHygiene(t *testing.T) {
 func stubWorkflowPrePRVerifyWorkspace(t *testing.T) {
 	t.Helper()
 	original := runWorkflowVerifyWorkspaceFunc
-	runWorkflowVerifyWorkspaceFunc = func([]string, io.Writer, io.Writer) int { return 0 }
+	runWorkflowVerifyWorkspaceFunc = func(context.Context, []string, io.Writer, io.Writer) int { return 0 }
 	t.Cleanup(func() { runWorkflowVerifyWorkspaceFunc = original })
 }
 
@@ -2898,7 +3984,7 @@ status: active
 	}
 
 	previousVerify := runWorkflowVerifyWorkspaceFunc
-	runWorkflowVerifyWorkspaceFunc = func(args []string, stdout, stderr io.Writer) int {
+	runWorkflowVerifyWorkspaceFunc = func(_ context.Context, args []string, stdout, stderr io.Writer) int {
 		writeWorkflowHarnessFile(t, workspace, "ignored-reuse-mutation", "#!/bin/sh\n")
 		if err := os.Chmod(filepath.Join(workspace, "ignored-reuse-mutation"), 0o755); err != nil {
 			t.Fatal(err)
@@ -2919,7 +4005,7 @@ status: active
 	runWorkflowVerifyWorkspaceFunc = previousVerify
 
 	previousGoFlags, hadGoFlags := os.LookupEnv("GOFLAGS")
-	runWorkflowVerifyWorkspaceFunc = func(args []string, stdout, stderr io.Writer) int {
+	runWorkflowVerifyWorkspaceFunc = func(_ context.Context, args []string, stdout, stderr io.Writer) int {
 		if err := os.Setenv("GOFLAGS", "-buildvcs=false -reuse-mutation=1"); err != nil {
 			t.Fatal(err)
 		}

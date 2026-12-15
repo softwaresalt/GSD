@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -385,6 +387,269 @@ func TestPrepareReviewPacketPersistsAuthoritativeRoster(t *testing.T) {
 	if _, err := PrepareReviewPacket(context.Background(), repo, nil, options); err != nil {
 		t.Fatalf("sealed packet replacement failed: %v", err)
 	}
+}
+
+func TestPrepareReviewPacketRetriesTransientDirectoryReplacement(t *testing.T) {
+	tests := []struct {
+		name       string
+		errno      syscall.Errno
+		failRename func(src, dst, finalPath string) bool
+	}{
+		{
+			name:  "access denied preserving old publication",
+			errno: syscall.Errno(5),
+			failRename: func(src, _, finalPath string) bool {
+				return filepath.Clean(src) == filepath.Clean(finalPath)
+			},
+		},
+		{
+			name:  "sharing violation installing staged publication",
+			errno: syscall.Errno(32),
+			failRename: func(src, dst, finalPath string) bool {
+				return filepath.Clean(dst) == filepath.Clean(finalPath) &&
+					strings.Contains(filepath.Base(src), ".stage-")
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			enableConcreteWindowsErrnoForTest(t)
+			repo, options, finalPath := sealedReviewPacketFixture(t)
+			originalRename := reviewPacketRename
+			originalBackoffs := windowsRenameBackoffs
+			attempts := 0
+			reviewPacketRename = func(src, dst string) error {
+				if tt.failRename(src, dst, finalPath) && attempts == 0 {
+					attempts++
+					return &os.LinkError{Op: "rename", Old: src, New: dst, Err: tt.errno}
+				}
+				return os.Rename(src, dst)
+			}
+			windowsRenameBackoffs = make([]time.Duration, len(originalBackoffs))
+			t.Cleanup(func() {
+				reviewPacketRename = originalRename
+				windowsRenameBackoffs = originalBackoffs
+			})
+
+			if _, err := PrepareReviewPacket(context.Background(), repo, nil, options); err != nil {
+				t.Fatalf("250.014-T:%s: sealed packet replacement did not retry %v: %v", t.Name(), tt.errno, err)
+			}
+			if attempts != 1 {
+				t.Fatalf("injected transient errors = %d, want 1", attempts)
+			}
+		})
+	}
+}
+
+func TestPrepareReviewPacketDoesNotRetryNonTransientDirectoryRename(t *testing.T) {
+	originalEnabled := concreteWindowsErrnoEnabled
+	originalRename := reviewPacketRename
+	t.Cleanup(func() {
+		concreteWindowsErrnoEnabled = originalEnabled
+		reviewPacketRename = originalRename
+	})
+	tests := []struct {
+		name                   string
+		err                    error
+		windowsErrnoClassified bool
+	}{
+		{name: "invalid argument", err: syscall.EINVAL, windowsErrnoClassified: true},
+		{name: "permission", err: fs.ErrPermission, windowsErrnoClassified: true},
+		{name: "windows errno without windows classification", err: syscall.Errno(5)},
+		{name: "lock violation outside packet retry contract", err: syscall.Errno(33), windowsErrnoClassified: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			concreteWindowsErrnoEnabled = tt.windowsErrnoClassified
+			attempts := 0
+			reviewPacketRename = func(src, dst string) error {
+				attempts++
+				return &os.LinkError{Op: "rename", Old: src, New: dst, Err: tt.err}
+			}
+
+			err := renameReviewPacketDirectory("stage", "final")
+			if err == nil {
+				t.Fatal("non-transient rename unexpectedly succeeded")
+			}
+			if attempts != 1 {
+				t.Fatalf("rename attempts = %d, want 1", attempts)
+			}
+		})
+	}
+}
+
+func TestPrepareReviewPacketRetriesRollbackDirectoryRename(t *testing.T) {
+	enableConcreteWindowsErrnoForTest(t)
+	repo, options, finalPath := sealedReviewPacketFixture(t)
+	originalTree := snapshotReviewPacketTree(t, finalPath)
+	originalRename := reviewPacketRename
+	originalBackoffs := windowsRenameBackoffs
+	rollbackAttempts := 0
+	reviewPacketRename = func(src, dst string) error {
+		srcBase := filepath.Base(src)
+		if filepath.Clean(dst) == filepath.Clean(finalPath) &&
+			strings.Contains(srcBase, ".backup-") {
+			rollbackAttempts++
+			if rollbackAttempts == 1 {
+				return &os.LinkError{Op: "rename", Old: src, New: dst, Err: syscall.Errno(5)}
+			}
+		}
+		if strings.Contains(filepath.Base(src), ".stage-") {
+			return &os.LinkError{Op: "rename", Old: src, New: dst, Err: syscall.EINVAL}
+		}
+		return os.Rename(src, dst)
+	}
+	windowsRenameBackoffs = make([]time.Duration, len(originalBackoffs))
+	t.Cleanup(func() {
+		reviewPacketRename = originalRename
+		windowsRenameBackoffs = originalBackoffs
+	})
+
+	_, err := PrepareReviewPacket(context.Background(), repo, nil, options)
+	if err == nil {
+		t.Fatal("failed staged install unexpectedly succeeded")
+	}
+	if strings.Contains(err.Error(), "restore previous publication") {
+		t.Fatalf("250.014-T:%s: rollback did not recover from transient failure: %v", t.Name(), err)
+	}
+	if rollbackAttempts < 2 {
+		t.Fatalf("250.014-T:%s: rollback attempts = %d, want at least 2", t.Name(), rollbackAttempts)
+	}
+	if got := snapshotReviewPacketTree(t, finalPath); !reflect.DeepEqual(got, originalTree) {
+		t.Fatalf("250.014-T:%s: rollback changed previous sealed packet", t.Name())
+	}
+}
+
+func TestPrepareReviewPacketRetriesQuarantineDirectoryRename(t *testing.T) {
+	enableConcreteWindowsErrnoForTest(t)
+	repo, options, finalPath := sealedReviewPacketFixture(t)
+	originalTree := snapshotReviewPacketTree(t, finalPath)
+	originalRename := reviewPacketRename
+	originalBackoffs := windowsRenameBackoffs
+	quarantineAttempts := 0
+	rollbackAttempts := 0
+	tampered := false
+	reviewPacketRename = func(src, dst string) error {
+		if strings.Contains(filepath.Base(src), ".stage-") &&
+			filepath.Clean(dst) == filepath.Clean(finalPath) && !tampered {
+			if err := os.Rename(src, dst); err != nil {
+				return err
+			}
+			tampered = true
+			return os.WriteFile(filepath.Join(dst, "unexpected.txt"), []byte("changed"), 0o600)
+		}
+		if filepath.Clean(src) == filepath.Clean(finalPath) &&
+			strings.Contains(filepath.Base(dst), ".stage-") {
+			quarantineAttempts++
+			if quarantineAttempts == 1 {
+				return &os.LinkError{Op: "rename", Old: src, New: dst, Err: syscall.Errno(32)}
+			}
+		}
+		if filepath.Clean(dst) == filepath.Clean(finalPath) &&
+			strings.Contains(filepath.Base(src), ".backup-") {
+			rollbackAttempts++
+			if rollbackAttempts == 1 {
+				return &os.LinkError{Op: "rename", Old: src, New: dst, Err: syscall.Errno(5)}
+			}
+		}
+		return os.Rename(src, dst)
+	}
+	windowsRenameBackoffs = make([]time.Duration, len(originalBackoffs))
+	t.Cleanup(func() {
+		reviewPacketRename = originalRename
+		windowsRenameBackoffs = originalBackoffs
+	})
+
+	_, err := PrepareReviewPacket(context.Background(), repo, nil, options)
+	if err == nil || !strings.Contains(err.Error(), "published seal changed") {
+		t.Fatalf("tampered publication error = %v", err)
+	}
+	if strings.Contains(err.Error(), "quarantine changed publication") {
+		t.Fatalf("250.014-T:%s: quarantine did not recover from transient failure: %v", t.Name(), err)
+	}
+	if strings.Contains(err.Error(), "restore previous publication") {
+		t.Fatalf("250.014-T:%s: quarantine rollback did not recover: %v", t.Name(), err)
+	}
+	if quarantineAttempts < 2 {
+		t.Fatalf("250.014-T:%s: quarantine attempts = %d, want at least 2", t.Name(), quarantineAttempts)
+	}
+	if rollbackAttempts < 2 {
+		t.Fatalf("250.014-T:%s: quarantine rollback attempts = %d, want at least 2", t.Name(), rollbackAttempts)
+	}
+	if got := snapshotReviewPacketTree(t, finalPath); !reflect.DeepEqual(got, originalTree) {
+		t.Fatalf("250.014-T:%s: quarantine rollback changed previous sealed packet", t.Name())
+	}
+}
+
+func TestPrepareReviewPacketExhaustsTransientDirectoryRenameRetries(t *testing.T) {
+	enableConcreteWindowsErrnoForTest(t)
+	repo, options, _ := sealedReviewPacketFixture(t)
+	originalRename := reviewPacketRename
+	originalBackoffs := windowsRenameBackoffs
+	attempts := 0
+	reviewPacketRename = func(src, dst string) error {
+		attempts++
+		return &os.LinkError{Op: "rename", Old: src, New: dst, Err: syscall.Errno(5)}
+	}
+	windowsRenameBackoffs = make([]time.Duration, len(originalBackoffs))
+	t.Cleanup(func() {
+		reviewPacketRename = originalRename
+		windowsRenameBackoffs = originalBackoffs
+	})
+
+	_, err := PrepareReviewPacket(context.Background(), repo, nil, options)
+	if err == nil {
+		t.Fatal("persistent transient rename unexpectedly succeeded")
+	}
+	if attempts != len(originalBackoffs)+1 {
+		t.Fatalf("rename attempts = %d, want %d", attempts, len(originalBackoffs)+1)
+	}
+}
+
+func sealedReviewPacketFixture(t *testing.T) (string, ReviewPacketOptions, string) {
+	t.Helper()
+	repo := newReviewPacketRepo(t)
+	base := packetGit(t, repo, "rev-parse", "HEAD")
+	writePacketFile(t, repo, "internal/feature/review.go", "package feature\n")
+	packetGit(t, repo, "add", "internal/feature/review.go")
+	packetGit(t, repo, "commit", "-q", "-m", "feature")
+	head := packetGit(t, repo, "rev-parse", "HEAD")
+	options := ReviewPacketOptions{
+		BaseRef: base, HeadRef: head, ReviewPass: 1, Phase: "ship",
+		AllowNoImpactProvider: true,
+	}
+	result, err := PrepareReviewPacket(context.Background(), repo, nil, options)
+	if err != nil {
+		t.Fatalf("seed sealed review packet: %v", err)
+	}
+	return repo, options, result.PacketDir
+}
+
+func snapshotReviewPacketTree(t *testing.T, root string) map[string][]byte {
+	t.Helper()
+	snapshot := make(map[string][]byte)
+	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if entry.IsDir() {
+			return nil
+		}
+		relative, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		snapshot[filepath.ToSlash(relative)] = raw
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("snapshot sealed review packet: %v", err)
+	}
+	return snapshot
 }
 
 func TestReviewPacketCycleTwoDoesNotRedispatchCycleOneFailure(t *testing.T) {

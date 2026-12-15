@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -13,6 +12,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"runtime"
 	"slices"
@@ -33,13 +33,22 @@ import (
 	"github.com/softwaresalt/GSD/internal/shipmentclose"
 	"github.com/softwaresalt/GSD/internal/testgraph"
 	"github.com/softwaresalt/GSD/internal/toon"
+	"github.com/softwaresalt/GSD/internal/verifyworkspace"
+	"github.com/softwaresalt/GSD/internal/version"
 	"gopkg.in/yaml.v3"
 )
 
 const (
-	workflowOutputTokens = 2400
-	workflowDigestTokens = 120
-	workflowReadLimit    = 4 << 20
+	workflowOutputTokens                 = 2400
+	workflowDigestTokens                 = 120
+	workflowReadLimit                    = 4 << 20
+	workflowGitBatchArgvLimit            = 15 << 10
+	workflowGitBatchOutputLimit          = 16 << 20
+	defaultWorkflowPrePRTimeout          = 45 * time.Minute
+	workflowHistoricalMetadataEntryLimit = 64 << 10
+	workflowHistoricalMetadataByteLimit  = 16 << 20
+	workflowReceiptMaxBytes              = 1 << 20
+	workflowReceiptMaxDepth              = 32
 )
 
 var (
@@ -57,8 +66,10 @@ var (
 	fingerprintWorkflowLinuxGuest   = preprci.LinuxGuestFingerprint
 	workflowExecutionFingerprint    = workflowPrePRExecutionFingerprint
 	workflowPrePRFinalReuseRaceHook = func() {}
-	runWorkflowVerifyWorkspaceFunc  = func(args []string, stdout, stderr io.Writer) int {
-		return runVerifyWorkspace(args, stdout, stderr)
+	workflowExecFixedArgv           = ops.ExecFixedArgv
+	workflowTemplateVariablePattern = regexp.MustCompile(`{{([A-Z0-9_]+)}}`)
+	runWorkflowVerifyWorkspaceFunc  = func(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+		return runWorkflowVerifyWorkspaceContext(ctx, args, stdout, stderr)
 	}
 	workflowRunnerNames = []string{
 		"go", "python", "python3", "pytest", "npx", "npm", "pnpm", "yarn", "bun",
@@ -105,6 +116,7 @@ type workflowSharedFileReceiptLineageRequest struct {
 	ActiveShipmentTasks []string
 	SkillCEvidenceHead  string
 	SkillCEvidencePaths []string
+	Batch               *workflowHistoricalVerificationBatch
 }
 
 type workflowReviewReceiptWriterRequest struct {
@@ -114,6 +126,773 @@ type workflowReviewReceiptWriterRequest struct {
 	FixCommitSHA  string
 	ChangedPaths  []string
 	ClosureSource string
+}
+
+type workflowHistoricalVerificationBatch struct {
+	workspace       string
+	shipmentID      string
+	candidateHead   string
+	taskIDs         []string
+	taskReceipts    map[string]workflowTaskReceipt
+	duckReceipts    map[string]workflowRubberDuckReceipt
+	manifests       map[string][]string
+	owned           map[string][]string
+	digests         map[string]string
+	ancestors       map[string]bool
+	lineages        map[string][]string
+	parents         map[string][]string
+	changed         map[string][]string
+	reviewReceipt   ops.ReviewCycleReceipt
+	reviewReceiptOK bool
+	metadataEntries int
+	metadataBytes   int
+}
+
+func workflowHistoricalKey(commit string, values ...string) string {
+	return commit + "\x00" + strings.Join(values, "\x00")
+}
+
+func newWorkflowHistoricalVerificationBatch(
+	ctx context.Context,
+	workspace, shipmentID, candidateHead string,
+	taskIDs []string,
+	skipRubber bool,
+) (*workflowHistoricalVerificationBatch, error) {
+	if !workflowHex40.MatchString(candidateHead) {
+		return nil, errors.New("historical candidate head is not a 40-character lowercase commit")
+	}
+	batch := &workflowHistoricalVerificationBatch{
+		workspace: workspace, shipmentID: shipmentID, candidateHead: candidateHead,
+		taskIDs:      append([]string(nil), taskIDs...),
+		taskReceipts: make(map[string]workflowTaskReceipt),
+		duckReceipts: make(map[string]workflowRubberDuckReceipt),
+		manifests:    make(map[string][]string),
+		owned:        make(map[string][]string),
+		digests:      make(map[string]string),
+		ancestors:    make(map[string]bool),
+		lineages:     make(map[string][]string),
+		parents:      make(map[string][]string),
+		changed:      make(map[string][]string),
+	}
+	if err := batch.retainHistoricalMetadata(
+		"batch:"+shipmentID, append([]string{workspace, candidateHead}, taskIDs...)...,
+	); err != nil {
+		return nil, err
+	}
+	reviewReceiptPath, err := ops.ResolveContainedPath(
+		workspace,
+		filepath.Join(".gsd", "runtime", "receipts", "review", shipmentID+".json"),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("resolve review-cycle receipt %s: %w", shipmentID, err)
+	}
+	_, statErr := os.Lstat(reviewReceiptPath)
+	if statErr != nil && !os.IsNotExist(statErr) {
+		return nil, fmt.Errorf("inspect review-cycle receipt %s: %w", shipmentID, statErr)
+	}
+	if statErr == nil {
+		rel := filepath.Join(".gsd", "runtime", "receipts", "review", shipmentID+".json")
+		var storedReviewReceipt ops.ReviewCycleReceipt
+		if err := readWorkflowBoundedReceiptJSON(workspace, rel, &storedReviewReceipt); err != nil {
+			return nil, fmt.Errorf("load review-cycle receipt %s: %w", shipmentID, err)
+		}
+		validatedReviewReceipt, err := ops.ReadReviewCycleReceipt(ctx, workspace, shipmentID)
+		if err != nil {
+			return nil, fmt.Errorf("load review-cycle receipt %s: %w", shipmentID, err)
+		}
+		if !reflect.DeepEqual(storedReviewReceipt, validatedReviewReceipt) {
+			return nil, fmt.Errorf("load review-cycle receipt %s: bounded and semantic projections differ", shipmentID)
+		}
+		batch.reviewReceipt = validatedReviewReceipt
+		batch.reviewReceiptOK = true
+		if err := batch.retainHistoricalMetadata(
+			"review:"+shipmentID, validatedReviewReceipt.SchemaVersion, validatedReviewReceipt.ShipmentID,
+			validatedReviewReceipt.SubjectID, validatedReviewReceipt.BaseOID, validatedReviewReceipt.Cycle1HeadOID,
+			strings.Join(validatedReviewReceipt.FixCommits, "\x00"),
+		); err != nil {
+			return nil, err
+		}
+	}
+	for _, taskID := range taskIDs {
+		var storedTaskReceipt workflowTaskReceipt
+		rel := filepath.Join(".gsd", "runtime", "receipts", "tasks", taskID+".json")
+		if err := readWorkflowBoundedReceiptJSON(workspace, rel, &storedTaskReceipt); err != nil {
+			return nil, fmt.Errorf("load task receipt %s: %w", taskID, err)
+		}
+		receipt := workflowTaskReceipt{
+			SchemaVersion:    storedTaskReceipt.SchemaVersion,
+			ShipmentID:       storedTaskReceipt.ShipmentID,
+			TaskID:           storedTaskReceipt.TaskID,
+			HeadSHA:          storedTaskReceipt.HeadSHA,
+			OwnedPathsDigest: storedTaskReceipt.OwnedPathsDigest,
+			DocsOnly:         storedTaskReceipt.DocsOnly,
+			Passed:           storedTaskReceipt.Passed,
+			Executed:         storedTaskReceipt.Executed,
+		}
+		if !workflowHex40.MatchString(receipt.HeadSHA) {
+			return nil, fmt.Errorf("task receipt %s has malformed head", taskID)
+		}
+		batch.taskReceipts[taskID] = receipt
+		if err := batch.retainHistoricalMetadata(
+			"task:"+taskID, receipt.SchemaVersion, receipt.ShipmentID,
+			receipt.HeadSHA, receipt.OwnedPathsDigest,
+		); err != nil {
+			return nil, err
+		}
+		rel = filepath.Join(".gsd", "runtime", "receipts", "rubber-duck", taskID+".json")
+		var storedDuckReceipt workflowRubberDuckReceipt
+		if err := readWorkflowBoundedReceiptJSON(workspace, rel, &storedDuckReceipt); err != nil {
+			if !skipRubber || !os.IsNotExist(err) {
+				return nil, fmt.Errorf("load rubber-duck receipt %s: %w", taskID, err)
+			}
+		} else {
+			duck := workflowRubberDuckReceipt{
+				SchemaVersion:    storedDuckReceipt.SchemaVersion,
+				ShipmentID:       storedDuckReceipt.ShipmentID,
+				TaskID:           storedDuckReceipt.TaskID,
+				HeadSHA:          storedDuckReceipt.HeadSHA,
+				OwnedPathsDigest: storedDuckReceipt.OwnedPathsDigest,
+				Verdict:          storedDuckReceipt.Verdict,
+				P0:               storedDuckReceipt.P0,
+				P1:               storedDuckReceipt.P1,
+			}
+			if !workflowHex40.MatchString(duck.HeadSHA) {
+				return nil, fmt.Errorf("rubber-duck receipt %s has malformed head", taskID)
+			}
+			batch.duckReceipts[taskID] = duck
+			if err := batch.retainHistoricalMetadata(
+				"duck:"+taskID, duck.SchemaVersion, duck.ShipmentID,
+				duck.HeadSHA, duck.OwnedPathsDigest, duck.Verdict,
+			); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if err := batch.preparePhaseA(ctx); err != nil {
+		return nil, fmt.Errorf("historical Phase A (manifests): %w", err)
+	}
+	if err := batch.preparePhaseB(ctx); err != nil {
+		return nil, fmt.Errorf("historical Phase B (task File Budgets): %w", err)
+	}
+	if err := batch.preparePhaseC(ctx); err != nil {
+		return nil, fmt.Errorf("historical Phase C (digest and lineage inputs): %w", err)
+	}
+	return batch, nil
+}
+
+func (batch *workflowHistoricalVerificationBatch) retainHistoricalMetadata(
+	key string,
+	values ...string,
+) error {
+	entries := 1 + len(values)
+	bytes := len(key)
+	for _, value := range values {
+		bytes += len(value)
+	}
+	if batch.metadataEntries+entries > workflowHistoricalMetadataEntryLimit ||
+		batch.metadataBytes+bytes > workflowHistoricalMetadataByteLimit {
+		return fmt.Errorf(
+			"historical batch metadata exceeds limits (%d entries / %d bytes)",
+			workflowHistoricalMetadataEntryLimit, workflowHistoricalMetadataByteLimit,
+		)
+	}
+	batch.metadataEntries += entries
+	batch.metadataBytes += bytes
+	return nil
+}
+
+func (batch *workflowHistoricalVerificationBatch) receiptCommits() []string {
+	commits := make([]string, 0, len(batch.taskReceipts)+len(batch.duckReceipts))
+	seen := make(map[string]bool)
+	for _, receipt := range batch.taskReceipts {
+		if !seen[receipt.HeadSHA] {
+			seen[receipt.HeadSHA] = true
+			commits = append(commits, receipt.HeadSHA)
+		}
+	}
+	for _, receipt := range batch.duckReceipts {
+		if !seen[receipt.HeadSHA] {
+			seen[receipt.HeadSHA] = true
+			commits = append(commits, receipt.HeadSHA)
+		}
+	}
+	sort.Strings(commits)
+	return commits
+}
+
+func workflowParseHistoricalShipmentManifest(raw []byte, shipmentID, commit string) ([]string, error) {
+	frontmatter, err := workflowMarkdownFrontmatter(raw)
+	if err != nil {
+		return nil, fmt.Errorf("parse shipment %s: %w", shipmentID, err)
+	}
+	var manifest struct {
+		CustomFields struct {
+			Items []string `yaml:"items"`
+		} `yaml:"custom_fields"`
+	}
+	if err := yaml.Unmarshal(frontmatter, &manifest); err != nil {
+		return nil, fmt.Errorf("parse shipment %s frontmatter: %w", shipmentID, err)
+	}
+	if len(manifest.CustomFields.Items) == 0 {
+		return nil, fmt.Errorf("shipment %s has no readable member list at %s", shipmentID, commit)
+	}
+	return manifest.CustomFields.Items, nil
+}
+
+func (batch *workflowHistoricalVerificationBatch) preparePhaseA(ctx context.Context) error {
+	backlog, err := backlogroot.Resolve(batch.workspace, nil)
+	if err != nil {
+		return err
+	}
+	relBacklog, err := filepath.Rel(batch.workspace, backlog)
+	if err != nil {
+		return err
+	}
+	relBacklog = filepath.ToSlash(relBacklog)
+	for _, commit := range batch.receiptCommits() {
+		paths := []string{
+			path.Join(relBacklog, "queue", batch.shipmentID+".md"),
+			path.Join(relBacklog, "archive", batch.shipmentID+".md"),
+		}
+		tree, err := workflowReadGitPathsAtRevision(
+			ctx, batch.workspace, commit, paths, true,
+		)
+		if err != nil {
+			return err
+		}
+		var raw []byte
+		for _, rel := range paths {
+			if blob, ok := tree.blob(rel); ok {
+				raw = blob
+				break
+			}
+		}
+		if raw == nil {
+			return fmt.Errorf("shipment %s file is not present at %s", batch.shipmentID, commit)
+		}
+		members, err := workflowParseHistoricalShipmentManifest(raw, batch.shipmentID, commit)
+		if err != nil {
+			return err
+		}
+		if err := batch.retainHistoricalMetadata(commit, members...); err != nil {
+			return err
+		}
+		batch.manifests[commit] = members
+	}
+	return nil
+}
+
+func (batch *workflowHistoricalVerificationBatch) preparePhaseB(ctx context.Context) error {
+	backlog, err := backlogroot.Resolve(batch.workspace, nil)
+	if err != nil {
+		return err
+	}
+	relBacklog, err := filepath.Rel(batch.workspace, backlog)
+	if err != nil {
+		return err
+	}
+	relBacklog = filepath.ToSlash(relBacklog)
+	for _, commit := range batch.receiptCommits() {
+		memberIDs := append([]string(nil), batch.manifests[commit]...)
+		memberIDs = append(memberIDs, batch.taskIDs...)
+		memberIDs = uniqueWorkflowStrings(memberIDs)
+		paths := make([]string, 0, len(memberIDs)*2)
+		for _, taskID := range memberIDs {
+			if !workflowTaskPattern.MatchString(taskID) {
+				continue
+			}
+			paths = append(paths,
+				path.Join(relBacklog, "queue", taskID+".md"),
+				path.Join(relBacklog, "archive", taskID+".md"),
+			)
+		}
+		tree, err := workflowReadGitPathsAtRevision(
+			ctx, batch.workspace, commit, paths, true,
+		)
+		if err != nil {
+			return err
+		}
+		foundTasks := 0
+		for _, taskID := range memberIDs {
+			if !workflowTaskPattern.MatchString(taskID) {
+				continue
+			}
+			var raw []byte
+			for _, area := range []string{"queue", "archive"} {
+				rel := path.Join(relBacklog, area, taskID+".md")
+				if blob, ok := tree.blob(rel); ok {
+					raw = blob
+					break
+				}
+			}
+			if raw == nil {
+				continue
+			}
+			body, err := workflowMarkdownBody(raw)
+			if err != nil {
+				return fmt.Errorf("parse task %s at %s: %w", taskID, commit, err)
+			}
+			owned, err := parseWorkflowFileBudget(body)
+			if err != nil {
+				return fmt.Errorf("parse task %s at %s: %w", taskID, commit, err)
+			}
+			key := workflowHistoricalKey(commit, taskID)
+			if err := batch.retainHistoricalMetadata(key, owned...); err != nil {
+				return err
+			}
+			batch.owned[key] = owned
+			foundTasks++
+		}
+		if foundTasks == 0 {
+			return fmt.Errorf("shipment %s has no task files at %s", batch.shipmentID, commit)
+		}
+	}
+	for taskID, receipt := range batch.taskReceipts {
+		key := workflowHistoricalKey(receipt.HeadSHA, taskID)
+		if len(batch.owned[key]) == 0 {
+			return fmt.Errorf("task %s file is not present at %s", taskID, receipt.HeadSHA)
+		}
+	}
+	for taskID, receipt := range batch.duckReceipts {
+		key := workflowHistoricalKey(receipt.HeadSHA, taskID)
+		if len(batch.owned[key]) == 0 {
+			return fmt.Errorf("task %s file is not present at %s", taskID, receipt.HeadSHA)
+		}
+	}
+	return nil
+}
+
+func (batch *workflowHistoricalVerificationBatch) preparePhaseC(ctx context.Context) error {
+	pathsByCommit := make(map[string][]string)
+	ownedByReceipt := make(map[string][]string)
+	for taskID, receipt := range batch.taskReceipts {
+		owned := batch.owned[workflowHistoricalKey(receipt.HeadSHA, taskID)]
+		key := workflowHistoricalKey(receipt.HeadSHA, taskID)
+		ownedByReceipt[key] = owned
+		pathsByCommit[receipt.HeadSHA] = append(pathsByCommit[receipt.HeadSHA], owned...)
+	}
+	for taskID, receipt := range batch.duckReceipts {
+		owned := batch.owned[workflowHistoricalKey(receipt.HeadSHA, taskID)]
+		key := workflowHistoricalKey(receipt.HeadSHA, taskID)
+		ownedByReceipt[key] = owned
+		pathsByCommit[receipt.HeadSHA] = append(pathsByCommit[receipt.HeadSHA], owned...)
+	}
+	for commit, paths := range pathsByCommit {
+		tree, err := workflowReadGitPathsAtRevision(
+			ctx, batch.workspace, commit, paths, false,
+		)
+		if err != nil {
+			return err
+		}
+		blobPaths := make([]string, 0)
+		for _, rel := range paths {
+			entry, ok := tree.Entries[rel]
+			if !ok || entry.Type != "blob" {
+				continue
+			}
+			if rel == ".gsd/harness-manifest.yaml" || strings.HasSuffix(rel, ".tmpl") {
+				blobPaths = append(blobPaths, rel)
+			}
+		}
+		oids := make([]string, 0, len(blobPaths))
+		seen := make(map[string]bool)
+		for _, rel := range blobPaths {
+			oid := tree.Entries[rel].OID
+			if !seen[oid] {
+				seen[oid] = true
+				oids = append(oids, oid)
+			}
+		}
+		blobs, err := workflowReadGitBlobsByOID(ctx, batch.workspace, oids)
+		if err != nil {
+			return err
+		}
+		for rel, entry := range tree.Entries {
+			if blob, ok := blobs[entry.OID]; ok {
+				tree.Blobs[rel] = blob
+			}
+		}
+		for key, owned := range ownedByReceipt {
+			ownerCommit, _, _ := strings.Cut(key, "\x00")
+			if ownerCommit != commit {
+				continue
+			}
+			digest, err := workflowComputeOwnedPathsDigestFromTree(commit, owned, tree)
+			if err != nil {
+				return err
+			}
+			if err := batch.retainHistoricalMetadata(key, digest); err != nil {
+				return err
+			}
+			batch.digests[key] = digest
+		}
+	}
+	lineageKeys := make(map[string]bool)
+	ancestorKeys := make(map[string]bool)
+	pathsByRange := make(map[string][]string)
+	for taskID, receipt := range batch.taskReceipts {
+		ancestorKey := workflowHistoricalKey(receipt.HeadSHA, batch.candidateHead)
+		ancestorKeys[ancestorKey] = true
+		for _, rel := range batch.owned[workflowHistoricalKey(receipt.HeadSHA, taskID)] {
+			key := workflowHistoricalKey(receipt.HeadSHA, batch.candidateHead, rel)
+			lineageKeys[key] = true
+			pathsByRange[receipt.HeadSHA] = append(pathsByRange[receipt.HeadSHA], rel)
+		}
+	}
+	for taskID, receipt := range batch.duckReceipts {
+		ancestorKey := workflowHistoricalKey(receipt.HeadSHA, batch.candidateHead)
+		ancestorKeys[ancestorKey] = true
+		for _, rel := range batch.owned[workflowHistoricalKey(receipt.HeadSHA, taskID)] {
+			key := workflowHistoricalKey(receipt.HeadSHA, batch.candidateHead, rel)
+			lineageKeys[key] = true
+			pathsByRange[receipt.HeadSHA] = append(pathsByRange[receipt.HeadSHA], rel)
+		}
+	}
+	for key := range ancestorKeys {
+		parts := strings.Split(key, "\x00")
+		if len(parts) != 2 {
+			return errors.New("malformed historical ancestry key")
+		}
+		_, err := workflowGitOutput(
+			ctx, batch.workspace, "merge-base", "--is-ancestor", parts[0], parts[1],
+		)
+		batch.ancestors[key] = err == nil
+		if err := batch.retainHistoricalMetadata(
+			key, strconv.FormatBool(batch.ancestors[key]),
+		); err != nil {
+			return err
+		}
+	}
+	for key := range lineageKeys {
+		if err := batch.retainHistoricalMetadata(key); err != nil {
+			return err
+		}
+		batch.lineages[key] = []string{}
+	}
+	for start, paths := range pathsByRange {
+		for _, chunk := range workflowChunkGitPathArgs(paths) {
+			args := []string{
+				"git", "--no-optional-locks", "--literal-pathspecs",
+				"log", "--full-history", "--no-renames", "-m",
+				"--format=%x00GSDLINEAGE%x00%H%x00%P%x00", "--raw", "-z",
+				start + ".." + batch.candidateHead, "--",
+			}
+			args = append(args, chunk...)
+			result, err := workflowExecFixedArgv(ctx, ops.ExecSpec{
+				Allowlist: []string{"git"}, Argv: args, Dir: batch.workspace,
+				Env: gates.SanitizedGitEnv(), MaxOutputBytes: workflowGitBatchOutputLimit,
+				WorkspaceRoot: batch.workspace,
+			})
+			if err != nil {
+				return err
+			}
+			if result.ExitCode != 0 {
+				return fmt.Errorf(
+					"git log historical lineage failed (exit %d): %s",
+					result.ExitCode, strings.TrimSpace(string(result.Stderr)),
+				)
+			}
+			if err := batch.parseHistoricalLineageStream(
+				start, chunk, result.Stdout,
+			); err != nil {
+				return err
+			}
+		}
+	}
+	if err := batch.prepareHistoricalChangedPaths(ctx); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (batch *workflowHistoricalVerificationBatch) parseHistoricalLineageStream(
+	start string, paths []string, raw []byte,
+) error {
+	const marker = "GSDLINEAGE"
+	pathSet := stringSet(paths)
+	records := bytes.Split(raw, []byte{0})
+	for i := 0; i < len(records); {
+		if len(records[i]) == 0 && i+1 >= len(records) {
+			return nil
+		}
+		if len(records[i]) == 0 && i+1 < len(records) &&
+			string(records[i+1]) == marker {
+			i++
+		}
+		if i >= len(records) || string(records[i]) != marker ||
+			i+2 >= len(records) {
+			return errors.New("malformed historical lineage commit header")
+		}
+		commit := string(records[i+1])
+		parentsRaw := string(records[i+2])
+		if !workflowHex40.MatchString(commit) {
+			return errors.New("malformed historical lineage commit metadata")
+		}
+		parents := strings.Fields(parentsRaw)
+		for _, parent := range parents {
+			if !workflowHex40.MatchString(parent) {
+				return fmt.Errorf("malformed historical lineage parent %q", parent)
+			}
+		}
+		batch.parents[commit] = append([]string{commit}, parents...)
+		if err := batch.retainHistoricalMetadata(
+			commit, batch.parents[commit]...,
+		); err != nil {
+			return err
+		}
+
+		i += 3
+		if i >= len(records) || len(records[i]) != 0 {
+			return fmt.Errorf("malformed historical lineage change separator for %s", commit)
+		}
+		i++
+		for i < len(records) {
+			if len(records[i]) == 0 {
+				if i+1 >= len(records) || string(records[i+1]) == marker {
+					break
+				}
+				return fmt.Errorf("malformed historical lineage change for %s", commit)
+			}
+			if i+1 >= len(records) {
+				return fmt.Errorf("malformed historical lineage path for %s", commit)
+			}
+			metadata := bytes.TrimPrefix(records[i], []byte{'\n'})
+			rel := string(records[i+1])
+			if len(metadata) == 0 || metadata[0] != ':' || !pathSet[rel] {
+				return fmt.Errorf("malformed historical lineage change for %s", commit)
+			}
+			key := workflowHistoricalKey(start, batch.candidateHead, rel)
+			batch.lineages[key] = appendUniqueWorkflowString(
+				batch.lineages[key], commit,
+			)
+			if err := batch.retainHistoricalMetadata(key, commit); err != nil {
+				return err
+			}
+			i += 2
+		}
+	}
+	return nil
+}
+
+func (batch *workflowHistoricalVerificationBatch) prepareHistoricalChangedPaths(
+	ctx context.Context,
+) error {
+	commits := make([]string, 0, len(batch.parents))
+	for commit := range batch.parents {
+		commits = append(commits, commit)
+		if err := batch.retainHistoricalMetadata(commit); err != nil {
+			return err
+		}
+		batch.changed[commit] = []string{}
+	}
+	sort.Strings(commits)
+	if len(commits) == 0 {
+		return nil
+	}
+	result, err := workflowExecFixedArgv(ctx, ops.ExecSpec{
+		Allowlist: []string{"git"},
+		Argv: []string{
+			"git", "--no-optional-locks", "diff-tree", "--stdin", "--root",
+			"--format=%x00GSDCHANGE%x00%H%x00", "--no-renames",
+			"--name-only", "-r", "-z",
+		},
+		Dir: batch.workspace, Stdin: strings.NewReader(strings.Join(commits, "\n") + "\n"),
+		Env: gates.SanitizedGitEnv(), MaxOutputBytes: workflowGitBatchOutputLimit,
+		WorkspaceRoot: batch.workspace,
+	})
+	if err != nil {
+		return err
+	}
+	if result.ExitCode != 0 {
+		return fmt.Errorf(
+			"git diff-tree historical changed paths failed (exit %d): %s",
+			result.ExitCode, strings.TrimSpace(string(result.Stderr)),
+		)
+	}
+	return batch.parseHistoricalChangedPathStream(result.Stdout)
+}
+
+func (batch *workflowHistoricalVerificationBatch) parseHistoricalChangedPathStream(
+	raw []byte,
+) error {
+	const marker = "GSDCHANGE"
+	records := bytes.Split(raw, []byte{0})
+	for i := 0; i < len(records); {
+		if len(records[i]) == 0 && i+1 < len(records) &&
+			string(records[i+1]) == marker {
+			i++
+		}
+		if i >= len(records) {
+			return nil
+		}
+		if string(records[i]) != marker || i+2 >= len(records) {
+			return errors.New("malformed historical diff-tree commit header")
+		}
+		commit := string(records[i+1])
+		if !workflowHex40.MatchString(commit) {
+			return errors.New("malformed historical diff-tree commit metadata")
+		}
+		i += 2
+		if i >= len(records) || len(records[i]) != 0 {
+			return fmt.Errorf("malformed historical diff-tree separator for %s", commit)
+		}
+		i++
+		for i < len(records) {
+			if len(records[i]) == 0 {
+				if i+1 >= len(records) {
+					return nil
+				}
+				if string(records[i+1]) == marker {
+					break
+				}
+				return fmt.Errorf("malformed historical diff-tree path for %s", commit)
+			}
+			rel := string(bytes.TrimPrefix(records[i], []byte{'\n'}))
+			if rel == marker || strings.TrimSpace(rel) == "" {
+				return fmt.Errorf("malformed historical diff-tree path for %s", commit)
+			}
+			if _, ok := batch.changed[commit]; !ok {
+				return fmt.Errorf("unexpected historical diff-tree commit %s", commit)
+			}
+			batch.changed[commit] = appendUniqueWorkflowString(batch.changed[commit], rel)
+			if err := batch.retainHistoricalMetadata(commit, rel); err != nil {
+				return err
+			}
+			i++
+		}
+	}
+	return nil
+}
+
+func appendUniqueWorkflowString(values []string, value string) []string {
+	if slices.Contains(values, value) {
+		return values
+	}
+	return append(values, value)
+}
+
+func workflowComputeOwnedPathsDigestFromTree(
+	commit string,
+	manifestOwnedPaths []string,
+	tree workflowGitTreeSnapshot,
+) (string, error) {
+	paths := make([]string, 0, len(manifestOwnedPaths))
+	for _, raw := range manifestOwnedPaths {
+		normalized, err := normalizeWorkflowOwnedPath(raw)
+		if err != nil {
+			return "", err
+		}
+		paths = append(paths, normalized)
+	}
+	paths = uniqueWorkflowStrings(paths)
+	sort.Strings(paths)
+	projection := make([]map[string]string, 0, len(paths))
+	const tombstone = "GSD_OWNED_PATH_TOMBSTONE_V1"
+	for _, rel := range paths {
+		entry, exists := tree.Entries[rel]
+		if !exists {
+			projection = append(projection, map[string]string{
+				"path": rel, "tombstone": tombstone,
+			})
+			continue
+		}
+		if rel != ".gsd/harness-manifest.yaml" {
+			projection = append(projection, map[string]string{
+				"path": rel, "object_id": entry.OID,
+			})
+			continue
+		}
+		raw, ok := tree.blob(rel)
+		if !ok {
+			return "", fmt.Errorf("historical manifest %s:%s is not a blob", commit, rel)
+		}
+		scoped, err := workflowScopedManifestProjection(raw, paths, tree)
+		if err != nil {
+			return "", err
+		}
+		encoded, _ := json.Marshal(scoped)
+		sum := sha256.Sum256(encoded)
+		projection = append(projection, map[string]string{
+			"path": rel, "sha256": fmt.Sprintf("%x", sum[:]),
+		})
+	}
+	data, _ := json.Marshal(projection)
+	sum := sha256.Sum256(data)
+	return fmt.Sprintf("%x", sum[:]), nil
+}
+
+func validateWorkflowCachedTaskEvidence(
+	receipt workflowTaskReceipt,
+	shipmentID, taskID, headSHA, digest string,
+) error {
+	switch {
+	case receipt.SchemaVersion != "1.0.0":
+		return fmt.Errorf("receipt schema_version %q is unsupported", receipt.SchemaVersion)
+	case receipt.ShipmentID != shipmentID:
+		return fmt.Errorf("receipt shipment_id %q does not match %q", receipt.ShipmentID, shipmentID)
+	case receipt.TaskID != taskID:
+		return fmt.Errorf("receipt task_id %q does not match %q", receipt.TaskID, taskID)
+	case receipt.HeadSHA != headSHA:
+		return fmt.Errorf("receipt head_sha %q does not match %q", receipt.HeadSHA, headSHA)
+	case receipt.OwnedPathsDigest != digest:
+		return fmt.Errorf("receipt owned_paths_digest %q does not match %q", receipt.OwnedPathsDigest, digest)
+	case !receipt.Passed:
+		return errors.New("receipt did not pass")
+	case !receipt.Executed:
+		return errors.New("receipt lacks executed test evidence")
+	}
+	return nil
+}
+
+func workflowScopedManifestProjection(
+	raw []byte,
+	owned []string,
+	tree workflowGitTreeSnapshot,
+) (map[string]any, error) {
+	var root map[string]any
+	if err := yaml.Unmarshal(raw, &root); err != nil {
+		return nil, err
+	}
+	ownedSet := stringSet(owned)
+	artifacts := []any{}
+	if source, ok := root["artifacts"].([]any); ok {
+		for _, artifact := range source {
+			mapping, ok := artifact.(map[string]any)
+			if !ok {
+				continue
+			}
+			rel, _ := mapping["path"].(string)
+			if ownedSet[rel] {
+				artifacts = append(artifacts, mapping)
+			}
+		}
+	}
+	variables := make(map[string]any)
+	wanted := make(map[string]bool)
+	for _, rel := range owned {
+		if !strings.HasSuffix(rel, ".tmpl") {
+			continue
+		}
+		blob, ok := tree.blob(rel)
+		if !ok {
+			continue
+		}
+		for _, match := range workflowTemplateVariablePattern.FindAllSubmatch(blob, -1) {
+			wanted[string(match[1])] = true
+		}
+	}
+	if source, ok := root["variables_used"].(map[string]any); ok {
+		for key, value := range source {
+			if wanted[key] {
+				variables[key] = value
+			}
+		}
+	}
+	return map[string]any{
+		"schema_version": root["schema_version"],
+		"artifacts":      artifacts,
+		"variables_used": variables,
+	}, nil
 }
 
 func verifyWorkflowSharedFileReceiptLineage(
@@ -128,15 +907,43 @@ func verifyWorkflowSharedFileReceiptLineage(
 	}
 	owned := workflowUniquePathsPreservingOrder(request.ReceiptOwnedPaths)
 	if len(owned) == 0 {
-		var err error
-		owned, err = workflowTaskOwnedPaths(request.Workspace, request.TaskID, request.Receipt.HeadSHA)
-		if err != nil {
-			return fmt.Errorf("load historical receipt owned paths: %w", err)
+		if request.Batch != nil {
+			key := workflowHistoricalKey(
+				request.Receipt.HeadSHA, request.TaskID,
+			)
+			var ok bool
+			owned, ok = request.Batch.owned[key]
+			if !ok || len(owned) == 0 {
+				return errors.New("historical batch is missing receipt owned paths")
+			}
+		} else {
+			var err error
+			owned, err = workflowTaskOwnedPathsContext(
+				ctx, request.Workspace, request.TaskID, request.Receipt.HeadSHA,
+			)
+			if err != nil {
+				return fmt.Errorf("load historical receipt owned paths: %w", err)
+			}
 		}
 	}
-	receiptDigest, err := computeOwnedPathsDigest(request.Workspace, request.Receipt.HeadSHA, owned)
-	if err != nil {
-		return fmt.Errorf("compute historical receipt owned-path digest: %w", err)
+	receiptDigest := ""
+	if request.Batch != nil {
+		var ok bool
+		receiptDigest, ok = request.Batch.digests[workflowHistoricalKey(
+			request.Receipt.HeadSHA, request.TaskID,
+		)]
+		if !ok || receiptDigest == "" {
+			return errors.New("historical batch is missing receipt digest")
+		}
+	}
+	if receiptDigest == "" {
+		var err error
+		receiptDigest, err = computeOwnedPathsDigestContext(
+			ctx, request.Workspace, request.Receipt.HeadSHA, owned,
+		)
+		if err != nil {
+			return fmt.Errorf("compute historical receipt owned-path digest: %w", err)
+		}
 	}
 	if request.ReceiptOwnedDigest != "" && request.ReceiptOwnedDigest != receiptDigest {
 		return errors.New("historical receipt owned-path digest does not match the supplied owned-path set")
@@ -144,7 +951,7 @@ func verifyWorkflowSharedFileReceiptLineage(
 	if request.Receipt.OwnedPathsDigest != receiptDigest {
 		return errors.New("task receipt owned_paths_digest does not match its historical head")
 	}
-	if !workflowReceiptHeadIsAncestor(ctx, request.Workspace, request.Receipt.HeadSHA, request.CandidateHeadSHA) {
+	if !request.workflowReceiptHeadIsAncestor(ctx) {
 		return errors.New("task receipt head is not an ancestor of the candidate head")
 	}
 	if request.SkillCEvidenceHead != "" && request.SkillCEvidenceHead != request.Receipt.HeadSHA {
@@ -153,14 +960,23 @@ func verifyWorkflowSharedFileReceiptLineage(
 	if len(request.SkillCEvidencePaths) > 0 && !equalStrings(request.SkillCEvidencePaths, owned) {
 		return errors.New("SkillC evidence paths are not bound to the historical receipt paths")
 	}
-	skillC := gates.EvaluateSkillCEvidence(ctx, gates.SkillCEvidenceOptions{
-		Workspace: request.Workspace, Mode: gates.ModeTaskPersisted,
-		ShipmentID: request.ShipmentID, TaskID: request.TaskID,
-		HeadSHA: request.Receipt.HeadSHA, OwnedPaths: owned,
-		OwnedPathsDigest: request.Receipt.OwnedPathsDigest,
-	})
-	if !skillC.Passed {
-		return fmt.Errorf("historical task SkillC receipt: %s", strings.Join(skillC.Errors, "; "))
+	if request.Batch != nil {
+		if err := validateWorkflowCachedTaskEvidence(
+			request.Receipt, request.ShipmentID, request.TaskID,
+			request.Receipt.HeadSHA, receiptDigest,
+		); err != nil {
+			return fmt.Errorf("historical task SkillC receipt: %w", err)
+		}
+	} else {
+		skillC := gates.EvaluateSkillCEvidence(ctx, gates.SkillCEvidenceOptions{
+			Workspace: request.Workspace, Mode: gates.ModeTaskPersisted,
+			ShipmentID: request.ShipmentID, TaskID: request.TaskID,
+			HeadSHA: request.Receipt.HeadSHA, OwnedPaths: owned,
+			OwnedPathsDigest: request.Receipt.OwnedPathsDigest,
+		})
+		if !skillC.Passed {
+			return fmt.Errorf("historical task SkillC receipt: %s", strings.Join(skillC.Errors, "; "))
+		}
 	}
 	return verifyWorkflowReceiptPathLineage(ctx, request, owned)
 }
@@ -212,7 +1028,7 @@ func validateWorkflowReviewReceiptRequest(
 		return errors.New("review receipt changed paths do not match the committed closure delta")
 	}
 	owned, err := workflowShipmentHistoricalOwnedPathUnion(
-		request.Workspace, request.ShipmentID, request.FixCommitSHA,
+		ctx, request.Workspace, request.ShipmentID, request.FixCommitSHA,
 	)
 	if err != nil {
 		return fmt.Errorf("resolve shipment historical File Budget: %w", err)
@@ -282,7 +1098,7 @@ func precheckInBranchWorkflowReviewReceipt(
 		relBacklog = filepath.ToSlash(relBacklog)
 	}
 	for _, rel := range carryForwardPaths {
-		mode, err := workflowWorkingTreePathMode(workspace, rel)
+		mode, err := workflowWorkingTreePathModeContext(ctx, workspace, rel)
 		if err != nil {
 			return "", fmt.Errorf("resolve post-anchor path %s: %w", rel, err)
 		}
@@ -324,6 +1140,7 @@ type workflowPrePRReceipt struct {
 	DeferredStashLineSHA  string                          `json:"deferred_flake_stash_line_sha256,omitempty"`
 	DeferredStashFeature  string                          `json:"deferred_flake_stash_feature_id,omitempty"`
 	ResidualRiskCitation  string                          `json:"residual_risk_citation,omitempty"`
+	HostGoTestFlags       []string                        `json:"host_go_test_flags,omitempty"`
 }
 
 type workflowPrePRReuseIdentity struct {
@@ -363,6 +1180,7 @@ type workflowOptions struct {
 	linuxCIFull     bool
 	noLinuxCI       bool
 	requireLinux    bool
+	timeout         time.Duration
 }
 
 // WorkflowUsage is the gsd workflow command help text.
@@ -376,6 +1194,7 @@ Usage:
     --verdict PASS|FAIL [--p0 <n>] [--p1 <n>] [--session-id <id>] [--workspace <path>]
   gsd workflow pre-pr --shipment <id> [--runner <command>] [--skip-rubber-duck-check --operator-reason <reason>]
     [--linux-ci|--linux-ci-full|--no-linux-ci] [--require-linux-runtime]
+    [--timeout <duration>]
     [--session-id <id>] [--workspace <path>] [--json|--format toon|json|text]
 `
 
@@ -400,7 +1219,10 @@ func runWorkflow(args []string, stdout, stderr io.Writer) int {
 }
 
 func parseWorkflowArgs(args []string, allowedBool map[string]bool) (workflowOptions, map[string]bool, error) {
-	opts := workflowOptions{workspace: ".", baseRef: "main", runner: "go test ./...", format: "text"}
+	opts := workflowOptions{
+		workspace: ".", baseRef: "main", runner: "go test ./...", format: "text",
+		timeout: defaultWorkflowPrePRTimeout,
+	}
 	seen := map[string]bool{}
 	values := map[string]string{}
 	bools := map[string]bool{}
@@ -408,10 +1230,22 @@ func parseWorkflowArgs(args []string, allowedBool map[string]bool) (workflowOpti
 		"--workspace": true, "-w": true, "--shipment": true, "--task": true, "--head": true,
 		"--session-id": true, "--baseline": true, "--owned": true, "--base": true,
 		"--since": true, "--runner": true, "--verdict": true, "--operator-reason": true,
-		"--format": true, "--p0": true, "--p1": true,
+		"--format": true, "--p0": true, "--p1": true, "--timeout": true,
 	}
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
+		if strings.HasPrefix(arg, "--timeout=") {
+			if seen["--timeout"] {
+				return opts, nil, errors.New("duplicate workflow argument: --timeout")
+			}
+			seen["--timeout"] = true
+			value := strings.TrimPrefix(arg, "--timeout=")
+			if value == "" {
+				return opts, nil, errors.New("--timeout requires a non-empty duration")
+			}
+			values["--timeout"] = value
+			continue
+		}
 		if strings.HasPrefix(arg, "--format=") {
 			if seen["--format"] {
 				return opts, nil, errors.New("duplicate workflow argument: --format")
@@ -498,10 +1332,24 @@ func parseWorkflowArgs(args []string, allowedBool map[string]bool) (workflowOpti
 			*dest = n
 		}
 	}
+	if raw := values["--timeout"]; raw != "" {
+		timeout, err := time.ParseDuration(raw)
+		if err != nil {
+			return opts, nil, fmt.Errorf("--timeout must be a valid duration: %w", err)
+		}
+		if timeout <= 0 {
+			return opts, nil, errors.New("--timeout must be greater than zero")
+		}
+		opts.timeout = timeout
+	}
 	return opts, bools, nil
 }
 
-func runWorkflowTaskFinish(args []string, stdout, stderr io.Writer) int {
+func runWorkflowTaskFinish(args []string, stdout, stderr io.Writer) (exitCode int) {
+	if workflowArgsContainTimeout(args) {
+		writeln(stderr, "--timeout is only supported by workflow pre-pr")
+		return 2
+	}
 	opts, _, err := parseWorkflowArgs(args, nil)
 	if err != nil {
 		writeln(stderr, err.Error())
@@ -513,6 +1361,7 @@ func runWorkflowTaskFinish(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	opts.workspace = workspace
+	ctx := context.Background()
 	if !workflowTaskPattern.MatchString(opts.task) {
 		writeln(stderr, "--task must match [A-Za-z0-9]+(?:.[A-Za-z0-9]+)*-T")
 		return 2
@@ -521,7 +1370,6 @@ func runWorkflowTaskFinish(args []string, stdout, stderr io.Writer) int {
 		writeln(stderr, "workflow task-finish requires --shipment")
 		return 2
 	}
-	ctx := context.Background()
 	if err := verifyWorkflowSession(ctx, opts.workspace, opts.shipment, opts.sessionID); err != nil {
 		writef(stderr, "session verification: %v\n", err)
 		return 2
@@ -716,7 +1564,18 @@ func runWorkflowTaskFinish(args []string, stdout, stderr io.Writer) int {
 	return emitWorkflowValue(payload, opts.format, stdout, stderr)
 }
 
+func workflowArgsContainTimeout(args []string) bool {
+	return slices.Contains(args, "--timeout") ||
+		slices.ContainsFunc(args, func(arg string) bool {
+			return strings.HasPrefix(arg, "--timeout=")
+		})
+}
+
 func runWorkflowRubberDuckReceipt(args []string, stdout, stderr io.Writer) int {
+	if workflowArgsContainTimeout(args) {
+		writeln(stderr, "--timeout is only supported by workflow pre-pr")
+		return 2
+	}
 	opts, _, err := parseWorkflowArgs(args, nil)
 	if err != nil {
 		writeln(stderr, err.Error())
@@ -779,7 +1638,7 @@ func runWorkflowRubberDuckReceipt(args []string, stdout, stderr io.Writer) int {
 	return emitWorkflowValue(receipt, opts.format, stdout, stderr)
 }
 
-func runWorkflowPrePR(args []string, stdout, stderr io.Writer) int {
+func runWorkflowPrePR(args []string, stdout, stderr io.Writer) (exitCode int) {
 	opts, flags, err := parseWorkflowArgs(args, map[string]bool{
 		"--skip-rubber-duck-check": true, "--linux-ci": true, "--linux-ci-full": true,
 		"--no-linux-ci": true, "--require-linux-runtime": true,
@@ -821,7 +1680,13 @@ func runWorkflowPrePR(args []string, stdout, stderr io.Writer) int {
 		writeln(stderr, "workflow pre-pr requires a safe single-token --shipment")
 		return 2
 	}
-	ctx := context.Background()
+	ctx, cancel := context.WithTimeout(context.Background(), opts.timeout)
+	defer cancel()
+	defer func() {
+		if exitCode != 0 && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			workflowWritePrePRTimeoutDiagnostic(stderr, opts.timeout)
+		}
+	}()
 	if err := verifyWorkflowSession(ctx, opts.workspace, opts.shipment, opts.sessionID); err != nil {
 		writef(stderr, "session verification: %v\n", err)
 		return 2
@@ -831,6 +1696,9 @@ func runWorkflowPrePR(args []string, stdout, stderr io.Writer) int {
 		writef(stderr, "invalid pre-PR runner attestation: %v\n", err)
 		return 2
 	}
+	hostGoTestFlags, _ := workflowApplyWindowsGoTestHostParallelism(
+		runtime.GOOS, argv, workflowGoRunnerFlags(argv), os.Getenv("GOFLAGS"),
+	)
 	backlog, err := backlogroot.Resolve(opts.workspace, nil)
 	if err != nil {
 		writef(stderr, "resolve backlog root: %v\n", err)
@@ -922,35 +1790,33 @@ func runWorkflowPrePR(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	sort.Strings(taskIDs)
+	historical, historicalErr := newWorkflowHistoricalVerificationBatch(
+		ctx, opts.workspace, opts.shipment, head, taskIDs, opts.skipRubber,
+	)
+	if historicalErr != nil {
+		return workflowFailure(
+			stderr, "pre-pr historical receipt batch", historicalErr.Error(),
+		)
+	}
 	for _, taskID := range taskIDs {
-		var taskReceipt workflowTaskReceipt
-		if err := readWorkflowJSON(opts.workspace, filepath.Join(".gsd", "runtime", "receipts", "tasks", taskID+".json"), &taskReceipt); err != nil {
-			return workflowFailure(stderr, "pre-pr task receipt", fmt.Sprintf("%s: %v", taskID, err))
-		}
-		owned, ownErr := workflowTaskOwnedPaths(opts.workspace, taskID, taskReceipt.HeadSHA)
-		if ownErr != nil {
-			return workflowFailure(stderr, "pre-pr historical receipt verification", taskID+": "+ownErr.Error())
-		}
+		taskReceipt := historical.taskReceipts[taskID]
+		owned := historical.owned[workflowHistoricalKey(taskReceipt.HeadSHA, taskID)]
 		if err := verifyWorkflowSharedFileReceiptLineage(ctx, workflowSharedFileReceiptLineageRequest{
 			Workspace: opts.workspace, ShipmentID: opts.shipment, TaskID: taskID,
 			CandidateHeadSHA: head, Receipt: taskReceipt, ReceiptOwnedPaths: owned,
 			ReceiptOwnedDigest: taskReceipt.OwnedPathsDigest, ActiveShipmentTasks: taskIDs,
+			Batch: historical,
 		}); err != nil {
 			return workflowFailure(stderr, "pre-pr task receipt lineage", taskID+": "+err.Error())
 		}
 		if opts.skipRubber {
 			continue
 		}
-		var duck workflowRubberDuckReceipt
-		if err := readWorkflowJSON(opts.workspace, filepath.Join(".gsd", "runtime", "receipts", "rubber-duck", taskID+".json"), &duck); err != nil {
-			return workflowFailure(stderr, "pre-pr rubber-duck receipt", fmt.Sprintf("%s: %v", taskID, err))
-		}
-		duckOwned, ownErr := workflowTaskOwnedPaths(opts.workspace, taskID, duck.HeadSHA)
-		if ownErr != nil {
-			return workflowFailure(stderr, "pre-pr historical rubber-duck verification", taskID+": "+ownErr.Error())
-		}
-		if err := verifyWorkflowRubberDuckReceiptLineage(
+		duck := historical.duckReceipts[taskID]
+		duckOwned := historical.owned[workflowHistoricalKey(duck.HeadSHA, taskID)]
+		if err := verifyWorkflowRubberDuckReceiptLineageWithBatch(
 			ctx, opts.workspace, opts.shipment, taskID, head, taskIDs, duck, duckOwned,
+			historical,
 		); err != nil {
 			return workflowFailure(stderr, "pre-pr rubber-duck receipt lineage", taskID+": "+err.Error())
 		}
@@ -1029,6 +1895,7 @@ func runWorkflowPrePR(args []string, stdout, stderr io.Writer) int {
 				"deferred_flake_stash_line_sha256": reusableReceipt.DeferredStashLineSHA,
 				"deferred_flake_stash_feature_id":  reusableReceipt.DeferredStashFeature,
 				"residual_risk_citation":           reusableReceipt.ResidualRiskCitation,
+				"host_go_test_flags":               hostGoTestFlags,
 				"output":                           "PRE_PR_RECEIPT_REUSED",
 				"fast_hygiene_executed":            true,
 			}, opts.format, stdout, stderr)
@@ -1076,7 +1943,7 @@ func runWorkflowPrePR(args []string, stdout, stderr io.Writer) int {
 		Target: preprci.AdapterTarget{
 			AdapterID: "golang", ModuleRootRel: ".", Manifest: "go.mod",
 		},
-		HostFlags: workflowGoRunnerFlags(argv),
+		HostFlags: hostGoTestFlags,
 	}, selective.Partition, opts.skipRubber, opts.operatorReason)
 	if err != nil {
 		writef(stderr, "run pre-PR suite: %v\n", err)
@@ -1166,6 +2033,7 @@ func runWorkflowPrePR(args []string, stdout, stderr io.Writer) int {
 		DeferredStashLineSHA: deferredCapture.StashLineSHA256,
 		DeferredStashFeature: deferredCapture.FeatureID,
 		ResidualRiskCitation: deferredCapture.ResidualRiskCitation,
+		HostGoTestFlags:      hostGoTestFlags,
 	}
 	receipt.ToonTokensSaved = workflowTOONSavings(receipt)
 	if err := writeWorkflowJSON(opts.workspace, filepath.Join(".gsd", "runtime", "receipts", "pre-pr", opts.shipment+".json"), receipt); err != nil {
@@ -1183,7 +2051,21 @@ func runWorkflowPrePR(args []string, stdout, stderr io.Writer) int {
 		"deferred_flake_stash_line_sha256": deferredCapture.StashLineSHA256,
 		"deferred_flake_stash_feature_id":  deferredCapture.FeatureID,
 		"residual_risk_citation":           deferredCapture.ResidualRiskCitation,
+		"host_go_test_flags":               hostGoTestFlags,
 	}, opts.format, stdout, stderr)
+}
+
+func workflowWritePrePRTimeoutDiagnostic(stderr io.Writer, timeout time.Duration) {
+	raw, err := json.Marshal(map[string]any{
+		"event":   "WORKFLOW_PRE_PR_TIMEOUT",
+		"timeout": timeout.String(),
+		"error":   context.DeadlineExceeded.Error(),
+	})
+	if err != nil {
+		writeln(stderr, "WORKFLOW_PRE_PR_TIMEOUT timeout="+timeout.String())
+		return
+	}
+	writeln(stderr, string(raw))
 }
 
 type workflowPrePRSelectiveWiringOptions struct {
@@ -2899,6 +3781,33 @@ func workflowIsGoTestRunner(argv []string) bool {
 	return len(argv) >= 2 && argv[0] == "go" && argv[1] == "test"
 }
 
+func workflowApplyWindowsGoTestHostParallelism(
+	goos string,
+	runnerArgv, hostFlags []string,
+	goflagsEnv string,
+) ([]string, bool) {
+	flags := append([]string(nil), hostFlags...)
+	if goos != "windows" || !workflowIsGoTestRunner(runnerArgv) ||
+		workflowDeclaresGoTestParallelism(runnerArgv[2:]) ||
+		workflowDeclaresGoTestParallelism(flags) ||
+		workflowDeclaresGoTestParallelism(strings.Fields(goflagsEnv)) {
+		return flags, false
+	}
+	return append([]string{"-p", "4"}, flags...), true
+}
+
+func workflowDeclaresGoTestParallelism(args []string) bool {
+	for _, arg := range args {
+		if arg == "-args" {
+			return false
+		}
+		if arg == "-p" || strings.HasPrefix(arg, "-p=") {
+			return true
+		}
+	}
+	return false
+}
+
 func workflowGoRunnerFlags(argv []string) []string {
 	if !workflowIsGoTestRunner(argv) {
 		return nil
@@ -2969,6 +3878,19 @@ func verifyWorkflowRubberDuckReceiptLineage(
 	receipt workflowRubberDuckReceipt,
 	owned []string,
 ) error {
+	return verifyWorkflowRubberDuckReceiptLineageWithBatch(
+		ctx, workspace, shipmentID, taskID, candidateHead, activeTasks, receipt, owned, nil,
+	)
+}
+
+func verifyWorkflowRubberDuckReceiptLineageWithBatch(
+	ctx context.Context,
+	workspace, shipmentID, taskID, candidateHead string,
+	activeTasks []string,
+	receipt workflowRubberDuckReceipt,
+	owned []string,
+	batch *workflowHistoricalVerificationBatch,
+) error {
 	if receipt.SchemaVersion != "1.0.0" ||
 		receipt.ShipmentID != shipmentID ||
 		receipt.TaskID != taskID ||
@@ -2977,24 +3899,50 @@ func verifyWorkflowRubberDuckReceiptLineage(
 		receipt.P1 != 0 {
 		return errors.New("rubber-duck receipt identity or verdict is invalid")
 	}
-	digest, err := computeOwnedPathsDigest(workspace, receipt.HeadSHA, owned)
-	if err != nil {
-		return fmt.Errorf("compute historical rubber-duck digest: %w", err)
+	digest := ""
+	if batch != nil {
+		var ok bool
+		digest, ok = batch.digests[workflowHistoricalKey(receipt.HeadSHA, taskID)]
+		if !ok || digest == "" {
+			return errors.New("historical batch is missing rubber-duck digest")
+		}
+	} else {
+		var err error
+		digest, err = computeOwnedPathsDigestContext(
+			ctx, workspace, receipt.HeadSHA, owned,
+		)
+		if err != nil {
+			return fmt.Errorf("compute historical rubber-duck digest: %w", err)
+		}
 	}
 	if receipt.OwnedPathsDigest != digest {
 		return errors.New("rubber-duck receipt owned_paths_digest does not match its historical head")
 	}
-	if !workflowReceiptHeadIsAncestor(ctx, workspace, receipt.HeadSHA, candidateHead) {
-		return errors.New("rubber-duck receipt head is not an ancestor of the candidate head")
-	}
-	return verifyWorkflowReceiptPathLineage(ctx, workflowSharedFileReceiptLineageRequest{
+	lineageRequest := workflowSharedFileReceiptLineageRequest{
 		Workspace: workspace, ShipmentID: shipmentID, TaskID: taskID,
-		CandidateHeadSHA: candidateHead, ActiveShipmentTasks: activeTasks,
+		CandidateHeadSHA: candidateHead, ActiveShipmentTasks: activeTasks, Batch: batch,
 		Receipt: workflowTaskReceipt{
 			ShipmentID: receipt.ShipmentID, TaskID: receipt.TaskID,
 			HeadSHA: receipt.HeadSHA, OwnedPathsDigest: receipt.OwnedPathsDigest,
 		},
-	}, owned)
+	}
+	if !lineageRequest.workflowReceiptHeadIsAncestor(ctx) {
+		return errors.New("rubber-duck receipt head is not an ancestor of the candidate head")
+	}
+	return verifyWorkflowReceiptPathLineage(ctx, lineageRequest, owned)
+}
+
+func (request workflowSharedFileReceiptLineageRequest) workflowReceiptHeadIsAncestor(
+	ctx context.Context,
+) bool {
+	if request.Batch != nil {
+		key := workflowHistoricalKey(request.Receipt.HeadSHA, request.CandidateHeadSHA)
+		ancestor, ok := request.Batch.ancestors[key]
+		return ok && ancestor
+	}
+	return workflowReceiptHeadIsAncestor(
+		ctx, request.Workspace, request.Receipt.HeadSHA, request.CandidateHeadSHA,
+	)
 }
 
 func verifyWorkflowReceiptPathLineage(
@@ -3006,19 +3954,32 @@ func verifyWorkflowReceiptPathLineage(
 		return errors.New("historical receipt owned paths are empty")
 	}
 	for _, ownedPath := range owned {
-		raw, err := workflowGitOutputBytes(
-			ctx,
-			request.Workspace,
-			"rev-list",
-			"--full-history",
-			request.Receipt.HeadSHA+".."+request.CandidateHeadSHA,
-			"--",
-			ownedPath,
-		)
-		if err != nil {
-			return fmt.Errorf("traverse historical lineage for %s: %w", ownedPath, err)
+		var commits []string
+		if request.Batch != nil {
+			key := workflowHistoricalKey(
+				request.Receipt.HeadSHA, request.CandidateHeadSHA, ownedPath,
+			)
+			var ok bool
+			commits, ok = request.Batch.lineages[key]
+			if !ok {
+				return fmt.Errorf("historical batch is missing lineage for %s", ownedPath)
+			}
+		} else {
+			raw, err := workflowGitOutputBytes(
+				ctx,
+				request.Workspace,
+				"rev-list",
+				"--full-history",
+				request.Receipt.HeadSHA+".."+request.CandidateHeadSHA,
+				"--",
+				ownedPath,
+			)
+			if err != nil {
+				return fmt.Errorf("traverse historical lineage for %s: %w", ownedPath, err)
+			}
+			commits = strings.Fields(string(raw))
 		}
-		for _, commit := range strings.Fields(string(raw)) {
+		for _, commit := range commits {
 			if err := verifyWorkflowLineageCommit(ctx, request, ownedPath, commit); err != nil {
 				return fmt.Errorf("path %s commit %s: %w", ownedPath, commit, err)
 			}
@@ -3032,13 +3993,25 @@ func verifyWorkflowLineageCommit(
 	request workflowSharedFileReceiptLineageRequest,
 	ownedPath, commit string,
 ) error {
-	mergeCheck, err := workflowGitOutput(
-		ctx, request.Workspace, "rev-list", "--parents", "-n", "1", commit,
-	)
-	if err != nil {
-		return err
+	parents := []string(nil)
+	if request.Batch != nil {
+		var ok bool
+		parents, ok = request.Batch.parents[commit]
+		if !ok {
+			return fmt.Errorf("historical batch is missing parent metadata for %s", commit)
+		}
+	} else {
+		mergeCheck, err := workflowGitOutput(
+			ctx, request.Workspace, "rev-list", "--parents", "-n", "1", commit,
+		)
+		if err != nil {
+			return err
+		}
+		parents = strings.Fields(mergeCheck)
+		if request.Batch != nil {
+			request.Batch.parents[commit] = parents
+		}
 	}
-	parents := strings.Fields(mergeCheck)
 	if len(parents) != 2 {
 		return errors.New("merge or root commit modified an owned path without verifiable single-parent lineage")
 	}
@@ -3049,9 +4022,18 @@ func verifyWorkflowLineageCommit(
 	if verified {
 		return nil
 	}
-	receipt, err := ops.ReadReviewCycleReceipt(ctx, request.Workspace, request.ShipmentID)
-	if err != nil {
-		return fmt.Errorf("commit is not sibling-attested and durable review receipt is unavailable: %w", err)
+	receipt := ops.ReviewCycleReceipt{}
+	if request.Batch != nil {
+		if !request.Batch.reviewReceiptOK {
+			return errors.New("commit is not sibling-attested and durable review receipt is unavailable")
+		}
+		receipt = request.Batch.reviewReceipt
+	} else {
+		var err error
+		receipt, err = ops.ReadReviewCycleReceipt(ctx, request.Workspace, request.ShipmentID)
+		if err != nil {
+			return fmt.Errorf("commit is not sibling-attested and durable review receipt is unavailable: %w", err)
+		}
 	}
 	attested := false
 	for _, fixCommit := range receipt.FixCommits {
@@ -3063,15 +4045,40 @@ func verifyWorkflowLineageCommit(
 	if !attested {
 		return errors.New("commit is neither a verified same-shipment sibling receipt nor an attested fix_commit_sha")
 	}
-	union, err := workflowShipmentOwnedPathUnion(
-		ctx, request.Workspace, request.ShipmentID, request.ActiveShipmentTasks,
-	)
-	if err != nil {
-		return err
+	union := make(map[string]bool)
+	if request.Batch != nil {
+		for _, taskID := range request.Batch.taskIDs {
+			receipt := request.Batch.taskReceipts[taskID]
+			owned := request.Batch.owned[workflowHistoricalKey(receipt.HeadSHA, taskID)]
+			for _, rel := range owned {
+				union[rel] = true
+			}
+		}
+	} else {
+		var err error
+		union, err = workflowShipmentOwnedPathUnion(
+			ctx, request.Workspace, request.ShipmentID, request.ActiveShipmentTasks,
+		)
+		if err != nil {
+			return err
+		}
 	}
-	changed, err := workflowSingleCommitChangedPaths(ctx, request.Workspace, commit)
-	if err != nil {
-		return err
+	changed := []string(nil)
+	if request.Batch != nil {
+		var ok bool
+		changed, ok = request.Batch.changed[commit]
+		if !ok {
+			return fmt.Errorf("historical batch is missing changed paths for %s", commit)
+		}
+	} else {
+		var err error
+		changed, err = workflowSingleCommitChangedPaths(ctx, request.Workspace, commit)
+		if err != nil {
+			return err
+		}
+		if request.Batch != nil {
+			request.Batch.changed[commit] = changed
+		}
 	}
 	for _, changedPath := range changed {
 		if !union[changedPath] {
@@ -3091,12 +4098,19 @@ func verifyWorkflowSiblingLineageCommit(
 			continue
 		}
 		var receipt workflowTaskReceipt
-		receiptPath := filepath.Join(".gsd", "runtime", "receipts", "tasks", siblingID+".json")
-		if err := readWorkflowJSON(request.Workspace, receiptPath, &receipt); err != nil {
-			if os.IsNotExist(err) {
+		if request.Batch != nil {
+			receipt = request.Batch.taskReceipts[siblingID]
+			if receipt.TaskID == "" {
 				continue
 			}
-			return false, fmt.Errorf("load sibling task receipt %s: %w", siblingID, err)
+		} else {
+			receiptPath := filepath.Join(".gsd", "runtime", "receipts", "tasks", siblingID+".json")
+			if err := readWorkflowJSON(request.Workspace, receiptPath, &receipt); err != nil {
+				if os.IsNotExist(err) {
+					continue
+				}
+				return false, fmt.Errorf("load sibling task receipt %s: %w", siblingID, err)
+			}
 		}
 		if receipt.HeadSHA != commit ||
 			receipt.ShipmentID != request.ShipmentID ||
@@ -3105,32 +4119,75 @@ func verifyWorkflowSiblingLineageCommit(
 			!receipt.Executed {
 			continue
 		}
-		siblingOwned, err := workflowTaskOwnedPaths(request.Workspace, siblingID, commit)
-		if err != nil {
-			return false, fmt.Errorf("load sibling %s historical File Budget: %w", siblingID, err)
+		siblingOwned := []string(nil)
+		if request.Batch != nil {
+			var ok bool
+			siblingOwned, ok = request.Batch.owned[workflowHistoricalKey(commit, siblingID)]
+			if !ok {
+				return false, fmt.Errorf(
+					"historical batch is missing sibling %s owned paths", siblingID,
+				)
+			}
+		} else {
+			var err error
+			siblingOwned, err = workflowTaskOwnedPathsContext(
+				ctx, request.Workspace, siblingID, commit,
+			)
+			if err != nil {
+				return false, fmt.Errorf("load sibling %s historical File Budget: %w", siblingID, err)
+			}
 		}
 		if !slices.Contains(siblingOwned, ownedPath) {
 			continue
 		}
-		digest, err := computeOwnedPathsDigest(request.Workspace, commit, siblingOwned)
-		if err != nil {
-			return false, err
+		digest := ""
+		if request.Batch != nil {
+			var ok bool
+			digest, ok = request.Batch.digests[workflowHistoricalKey(commit, siblingID)]
+			if !ok || digest == "" {
+				return false, fmt.Errorf(
+					"historical batch is missing sibling %s digest", siblingID,
+				)
+			}
+		} else {
+			var err error
+			digest, err = computeOwnedPathsDigestContext(
+				ctx, request.Workspace, commit, siblingOwned,
+			)
+			if err != nil {
+				return false, err
+			}
 		}
 		if receipt.OwnedPathsDigest != digest {
 			return false, fmt.Errorf("sibling %s receipt digest does not match its historical head", siblingID)
 		}
-		skillC := gates.EvaluateSkillCEvidence(ctx, gates.SkillCEvidenceOptions{
-			Workspace: request.Workspace, Mode: gates.ModeTaskPersisted,
-			ShipmentID: request.ShipmentID, TaskID: siblingID, HeadSHA: commit,
-			OwnedPaths: siblingOwned, OwnedPathsDigest: digest,
-		})
-		if !skillC.Passed {
-			return false, fmt.Errorf("sibling %s historical SkillC receipt: %s", siblingID, strings.Join(skillC.Errors, "; "))
+		if request.Batch != nil {
+			if err := validateWorkflowCachedTaskEvidence(
+				receipt, request.ShipmentID, siblingID, commit, digest,
+			); err != nil {
+				return false, fmt.Errorf("sibling %s historical SkillC receipt: %w", siblingID, err)
+			}
+		} else {
+			skillC := gates.EvaluateSkillCEvidence(ctx, gates.SkillCEvidenceOptions{
+				Workspace: request.Workspace, Mode: gates.ModeTaskPersisted,
+				ShipmentID: request.ShipmentID, TaskID: siblingID, HeadSHA: commit,
+				OwnedPaths: siblingOwned, OwnedPathsDigest: digest,
+			})
+			if !skillC.Passed {
+				return false, fmt.Errorf("sibling %s historical SkillC receipt: %s", siblingID, strings.Join(skillC.Errors, "; "))
+			}
 		}
 		var duck workflowRubberDuckReceipt
-		duckPath := filepath.Join(".gsd", "runtime", "receipts", "rubber-duck", siblingID+".json")
-		if err := readWorkflowJSON(request.Workspace, duckPath, &duck); err != nil {
-			return false, fmt.Errorf("load sibling %s rubber-duck receipt: %w", siblingID, err)
+		if request.Batch != nil {
+			duck = request.Batch.duckReceipts[siblingID]
+			if duck.TaskID == "" {
+				continue
+			}
+		} else {
+			duckPath := filepath.Join(".gsd", "runtime", "receipts", "rubber-duck", siblingID+".json")
+			if err := readWorkflowJSON(request.Workspace, duckPath, &duck); err != nil {
+				return false, fmt.Errorf("load sibling %s rubber-duck receipt: %w", siblingID, err)
+			}
 		}
 		if duck.SchemaVersion != "1.0.0" ||
 			duck.ShipmentID != request.ShipmentID ||
@@ -3148,6 +4205,7 @@ func verifyWorkflowSiblingLineageCommit(
 }
 
 func workflowShipmentHistoricalOwnedPathUnion(
+	ctx context.Context,
 	workspace, shipmentID, commit string,
 ) (map[string]bool, error) {
 	backlog, err := backlogroot.Resolve(workspace, nil)
@@ -3158,8 +4216,8 @@ func workflowShipmentHistoricalOwnedPathUnion(
 	if err != nil {
 		return nil, fmt.Errorf("resolve backlog root: %w", err)
 	}
-	manifest, err := workflowHistoricalShipmentManifestIDs(
-		workspace, filepath.ToSlash(relBacklog), shipmentID, commit,
+	manifest, err := workflowHistoricalShipmentManifestIDsContext(
+		ctx, workspace, filepath.ToSlash(relBacklog), shipmentID, commit,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("read shipment manifest: %w", err)
@@ -3171,7 +4229,7 @@ func workflowShipmentHistoricalOwnedPathUnion(
 			continue
 		}
 		taskCount++
-		owned, err := workflowTaskOwnedPaths(workspace, memberID, commit)
+		owned, err := workflowTaskOwnedPathsContext(ctx, workspace, memberID, commit)
 		if err != nil {
 			return nil, fmt.Errorf("load manifest task %s File Budget at %s: %w", memberID, commit, err)
 		}
@@ -3188,14 +4246,27 @@ func workflowShipmentHistoricalOwnedPathUnion(
 func workflowHistoricalShipmentManifestIDs(
 	workspace, relBacklog, shipmentID, commit string,
 ) ([]string, error) {
+	return workflowHistoricalShipmentManifestIDsContext(
+		context.Background(), workspace, relBacklog, shipmentID, commit,
+	)
+}
+
+func workflowHistoricalShipmentManifestIDsContext(
+	ctx context.Context,
+	workspace, relBacklog, shipmentID, commit string,
+) ([]string, error) {
+	paths := []string{
+		path.Join(relBacklog, "queue", shipmentID+".md"),
+		path.Join(relBacklog, "archive", shipmentID+".md"),
+	}
+	tree, err := workflowReadGitPathsAtRevision(ctx, workspace, commit, paths, true)
+	if err != nil {
+		return nil, fmt.Errorf("read shipment %s at %s: %w", shipmentID, commit, err)
+	}
 	var raw []byte
-	for _, area := range []string{"queue", "archive"} {
-		rel := path.Join(relBacklog, area, shipmentID+".md")
-		out, err := workflowGitOutputBytes(
-			context.Background(), workspace, "show", commit+":"+rel,
-		)
-		if err == nil {
-			raw = out
+	for _, rel := range paths {
+		if blob, ok := tree.blob(rel); ok {
+			raw = blob
 			break
 		}
 	}
@@ -3232,11 +4303,15 @@ func workflowShipmentOwnedPathUnion(
 		if err := readWorkflowJSON(workspace, rel, &receipt); err != nil {
 			return nil, fmt.Errorf("load authoritative task receipt for %s: %w", taskID, err)
 		}
-		owned, err := workflowTaskOwnedPaths(workspace, taskID, receipt.HeadSHA)
+		owned, err := workflowTaskOwnedPathsContext(
+			ctx, workspace, taskID, receipt.HeadSHA,
+		)
 		if err != nil {
 			return nil, fmt.Errorf("load shipment File Budget for %s: %w", taskID, err)
 		}
-		digest, err := computeOwnedPathsDigest(workspace, receipt.HeadSHA, owned)
+		digest, err := computeOwnedPathsDigestContext(
+			ctx, workspace, receipt.HeadSHA, owned,
+		)
 		if err != nil {
 			return nil, err
 		}
@@ -3660,7 +4735,7 @@ func workflowResolveHeadAndTree(ctx context.Context, workspace string) (string, 
 
 func workflowGitOutput(ctx context.Context, workspace string, args ...string) (string, error) {
 	argv := append([]string{"git"}, args...)
-	result, err := ops.ExecFixedArgv(ctx, ops.ExecSpec{
+	result, err := workflowExecFixedArgv(ctx, ops.ExecSpec{
 		Allowlist: []string{"git"}, Argv: argv, Dir: workspace, Env: gates.SanitizedGitEnv(),
 		MaxOutputBytes: 4 << 20, WorkspaceRoot: workspace,
 	})
@@ -3674,6 +4749,13 @@ func workflowGitOutput(ctx context.Context, workspace string, args ...string) (s
 }
 
 func workflowTaskOwnedPaths(workspace, taskID, commit string) ([]string, error) {
+	return workflowTaskOwnedPathsContext(context.Background(), workspace, taskID, commit)
+}
+
+func workflowTaskOwnedPathsContext(
+	ctx context.Context,
+	workspace, taskID, commit string,
+) ([]string, error) {
 	backlog, err := backlogroot.Resolve(workspace, nil)
 	if err != nil {
 		return nil, fmt.Errorf("resolve backlog root: %w", err)
@@ -3683,13 +4765,18 @@ func workflowTaskOwnedPaths(workspace, taskID, commit string) ([]string, error) 
 		return nil, fmt.Errorf("resolve backlog root: %w", err)
 	}
 	relBacklog = filepath.ToSlash(relBacklog)
+	paths := []string{
+		path.Join(relBacklog, "queue", taskID+".md"),
+		path.Join(relBacklog, "archive", taskID+".md"),
+	}
+	tree, err := workflowReadGitPathsAtRevision(ctx, workspace, commit, paths, true)
+	if err != nil {
+		return nil, fmt.Errorf("read task %s at %s: %w", taskID, commit, err)
+	}
 	var raw []byte
-	for _, area := range []string{"queue", "archive"} {
-		rel := path.Join(relBacklog, area, taskID+".md")
-		out, showErr := workflowGitOutputBytes(context.Background(), workspace,
-			"show", commit+":"+rel)
-		if showErr == nil {
-			raw = out
+	for _, rel := range paths {
+		if blob, ok := tree.blob(rel); ok {
+			raw = blob
 			break
 		}
 	}
@@ -3739,7 +4826,7 @@ func workflowMarkdownFrontmatter(raw []byte) ([]byte, error) {
 
 func workflowGitOutputBytes(ctx context.Context, workspace string, args ...string) ([]byte, error) {
 	argv := append([]string{"git"}, args...)
-	result, err := ops.ExecFixedArgv(ctx, ops.ExecSpec{
+	result, err := workflowExecFixedArgv(ctx, ops.ExecSpec{
 		Allowlist: []string{"git"}, Argv: argv, Dir: workspace, Env: gates.SanitizedGitEnv(),
 		MaxOutputBytes: workflowReadLimit, WorkspaceRoot: workspace,
 	})
@@ -3837,6 +4924,16 @@ func normalizeWorkflowOwnedPath(value string) (string, error) {
 }
 
 func computeOwnedPathsDigest(workspace, commitOrHEAD string, manifestOwnedPaths []string) (string, error) {
+	return computeOwnedPathsDigestContext(
+		context.Background(), workspace, commitOrHEAD, manifestOwnedPaths,
+	)
+}
+
+func computeOwnedPathsDigestContext(
+	ctx context.Context,
+	workspace, commitOrHEAD string,
+	manifestOwnedPaths []string,
+) (string, error) {
 	paths := make([]string, 0, len(manifestOwnedPaths))
 	for _, raw := range manifestOwnedPaths {
 		normalized, err := normalizeWorkflowOwnedPath(raw)
@@ -3846,7 +4943,7 @@ func computeOwnedPathsDigest(workspace, commitOrHEAD string, manifestOwnedPaths 
 		paths = append(paths, normalized)
 	}
 	paths = uniqueWorkflowStrings(paths)
-	return gates.ComputeOwnedPathsDigest(context.Background(), workspace, commitOrHEAD, paths)
+	return gates.ComputeOwnedPathsDigest(ctx, workspace, commitOrHEAD, paths)
 }
 
 type workflowGitTreeEntry struct {
@@ -3858,6 +4955,203 @@ type workflowGitTreeEntry struct {
 type workflowGitTreeSnapshot struct {
 	Entries map[string]workflowGitTreeEntry
 	Blobs   map[string][]byte
+}
+
+func workflowChunkGitPathArgs(paths []string) [][]string {
+	ordered := workflowUniquePathsPreservingOrder(paths)
+	chunks := make([][]string, 0, 1)
+	current := make([]string, 0)
+	size := 0
+	for _, rel := range ordered {
+		entrySize := len(rel) + 1
+		if len(current) > 0 && size+entrySize > workflowGitBatchArgvLimit {
+			chunks = append(chunks, current)
+			current = nil
+			size = 0
+		}
+		if entrySize > workflowGitBatchArgvLimit {
+			chunks = append(chunks, []string{rel})
+			continue
+		}
+		current = append(current, rel)
+		size += entrySize
+	}
+	if len(current) > 0 {
+		chunks = append(chunks, current)
+	}
+	return chunks
+}
+
+func workflowParseGitTreeEntry(raw []byte) (string, workflowGitTreeEntry, error) {
+	tab := bytes.IndexByte(raw, '\t')
+	if tab < 0 {
+		return "", workflowGitTreeEntry{}, errors.New("malformed git ls-tree record")
+	}
+	metadata := strings.Fields(string(raw[:tab]))
+	if len(metadata) != 3 {
+		return "", workflowGitTreeEntry{}, errors.New("malformed git ls-tree metadata")
+	}
+	rel, err := normalizeWorkflowOwnedPath(string(raw[tab+1:]))
+	if err != nil {
+		return "", workflowGitTreeEntry{}, fmt.Errorf("read git tree path: %w", err)
+	}
+	if !workflowHex40.MatchString(metadata[2]) {
+		return "", workflowGitTreeEntry{}, fmt.Errorf("git tree path %s has malformed object ID", rel)
+	}
+	return rel, workflowGitTreeEntry{
+		Mode: metadata[0], Type: metadata[1], OID: metadata[2],
+	}, nil
+}
+
+func workflowReadGitPathsAtRevision(
+	ctx context.Context,
+	workspace, revision string,
+	paths []string,
+	loadBlobs bool,
+) (workflowGitTreeSnapshot, error) {
+	if strings.TrimSpace(revision) == "" || strings.HasPrefix(revision, "-") {
+		return workflowGitTreeSnapshot{}, errors.New("invalid git tree revision")
+	}
+	tree := workflowGitTreeSnapshot{
+		Entries: make(map[string]workflowGitTreeEntry),
+		Blobs:   make(map[string][]byte),
+	}
+	for _, chunk := range workflowChunkGitPathArgs(paths) {
+		args := []string{
+			"git", "--no-optional-locks", "--literal-pathspecs",
+			"ls-tree", "-z", revision, "--",
+		}
+		args = append(args, chunk...)
+		result, err := workflowExecFixedArgv(ctx, ops.ExecSpec{
+			Allowlist: []string{"git"}, Argv: args, Dir: workspace,
+			Env: gates.SanitizedGitEnv(), MaxOutputBytes: workflowReadLimit,
+			WorkspaceRoot: workspace,
+		})
+		if err != nil {
+			return workflowGitTreeSnapshot{}, err
+		}
+		if result.ExitCode != 0 {
+			return workflowGitTreeSnapshot{}, fmt.Errorf(
+				"git ls-tree failed (exit %d): %s",
+				result.ExitCode, strings.TrimSpace(string(result.Stderr)),
+			)
+		}
+		for _, record := range bytes.Split(result.Stdout, []byte{0}) {
+			if len(record) == 0 {
+				continue
+			}
+			rel, entry, err := workflowParseGitTreeEntry(record)
+			if err != nil {
+				return workflowGitTreeSnapshot{}, err
+			}
+			tree.Entries[rel] = entry
+		}
+	}
+	if loadBlobs {
+		seenOIDs := make(map[string]bool)
+		var oids []string
+		for _, entry := range tree.Entries {
+			if entry.Type != "blob" ||
+				(entry.Mode != "100644" && entry.Mode != "100755") ||
+				seenOIDs[entry.OID] {
+				continue
+			}
+			seenOIDs[entry.OID] = true
+			oids = append(oids, entry.OID)
+		}
+		blobs, err := workflowReadGitBlobsByOID(ctx, workspace, oids)
+		if err != nil {
+			return workflowGitTreeSnapshot{}, err
+		}
+		for rel, entry := range tree.Entries {
+			if blob, ok := blobs[entry.OID]; ok {
+				tree.Blobs[rel] = blob
+			}
+		}
+	}
+	return tree, nil
+}
+
+func workflowReadGitBlobsByOID(
+	ctx context.Context,
+	workspace string,
+	objectIDs []string,
+) (map[string][]byte, error) {
+	unique := uniqueWorkflowStrings(objectIDs)
+	blobs := make(map[string][]byte, len(unique))
+	for _, oid := range unique {
+		if !workflowHex40.MatchString(oid) {
+			return nil, fmt.Errorf("invalid git blob object ID %q", oid)
+		}
+	}
+	const maxObjectsPerBatch = 256
+	retainedBytes := int64(0)
+	for start := 0; start < len(unique); start += maxObjectsPerBatch {
+		end := min(start+maxObjectsPerBatch, len(unique))
+		batch := unique[start:end]
+		var input strings.Builder
+		for _, oid := range batch {
+			input.WriteString(oid)
+			input.WriteByte('\n')
+		}
+		result, err := workflowExecFixedArgv(ctx, ops.ExecSpec{
+			Allowlist: []string{"git"},
+			Argv: []string{
+				"git", "--no-optional-locks", "--literal-pathspecs",
+				"cat-file", "--batch",
+			},
+			Dir: workspace, Env: gates.SanitizedGitEnv(),
+			Stdin:          strings.NewReader(input.String()),
+			MaxOutputBytes: workflowGitBatchOutputLimit, WorkspaceRoot: workspace,
+		})
+		if err != nil {
+			return nil, err
+		}
+		if result.ExitCode != 0 {
+			return nil, fmt.Errorf(
+				"git cat-file batch failed (exit %d): %s",
+				result.ExitCode, strings.TrimSpace(string(result.Stderr)),
+			)
+		}
+		offset := 0
+		for _, expectedOID := range batch {
+			headerEnd := bytes.IndexByte(result.Stdout[offset:], '\n')
+			if headerEnd < 0 {
+				return nil, fmt.Errorf("malformed git cat-file header for %s", expectedOID)
+			}
+			headerEnd += offset
+			fields := strings.Fields(string(result.Stdout[offset:headerEnd]))
+			offset = headerEnd + 1
+			if len(fields) != 3 || fields[0] != expectedOID || fields[1] != "blob" {
+				return nil, fmt.Errorf("malformed git cat-file header for %s", expectedOID)
+			}
+			size, err := strconv.ParseInt(fields[2], 10, 64)
+			if err != nil || size < 0 || size > workflowReadLimit ||
+				size > int64(len(result.Stdout)-offset) {
+				return nil, fmt.Errorf("invalid git cat-file size for %s", expectedOID)
+			}
+			if size > int64(workflowGitBatchOutputLimit)-retainedBytes {
+				return nil, fmt.Errorf(
+					"aggregate git blob retention exceeds %d bytes",
+					workflowGitBatchOutputLimit,
+				)
+			}
+			blobEnd := offset + int(size)
+			blob := make([]byte, blobEnd-offset)
+			copy(blob, result.Stdout[offset:blobEnd])
+			retainedBytes += size
+			offset = blobEnd
+			if offset >= len(result.Stdout) || result.Stdout[offset] != '\n' {
+				return nil, fmt.Errorf("read git cat-file separator for %s", expectedOID)
+			}
+			offset++
+			blobs[expectedOID] = blob
+		}
+		if offset != len(result.Stdout) {
+			return nil, errors.New("unexpected trailing git cat-file output")
+		}
+	}
+	return blobs, nil
 }
 
 func readWorkflowGitTreeSnapshot(
@@ -3878,21 +5172,11 @@ func readWorkflowGitTreeSnapshot(
 		if len(record) == 0 {
 			continue
 		}
-		tab := bytes.IndexByte(record, '\t')
-		if tab < 0 {
-			return workflowGitTreeSnapshot{}, errors.New("malformed git ls-tree record")
-		}
-		meta := strings.Fields(string(record[:tab]))
-		if len(meta) != 3 {
-			return workflowGitTreeSnapshot{}, errors.New("malformed git ls-tree metadata")
-		}
-		rel, err := normalizeWorkflowOwnedPath(string(record[tab+1:]))
+		rel, entry, err := workflowParseGitTreeEntry(record)
 		if err != nil {
-			return workflowGitTreeSnapshot{}, fmt.Errorf("read git tree path: %w", err)
+			return workflowGitTreeSnapshot{}, err
 		}
-		tree.Entries[rel] = workflowGitTreeEntry{
-			Mode: meta[0], Type: meta[1], OID: meta[2],
-		}
+		tree.Entries[rel] = entry
 	}
 	return tree, nil
 }
@@ -3903,11 +5187,7 @@ func (tree *workflowGitTreeSnapshot) loadBlobs(
 	paths []string,
 ) error {
 	ordered := workflowUniquePathsPreservingOrder(paths)
-	type request struct {
-		path string
-		oid  string
-	}
-	requests := make([]request, 0, len(ordered))
+	requestOIDs := make([]string, 0, len(ordered))
 	seenOIDs := make(map[string]bool)
 	for _, rel := range ordered {
 		if _, ok := tree.Blobs[rel]; ok {
@@ -3918,69 +5198,16 @@ func (tree *workflowGitTreeSnapshot) loadBlobs(
 			return fmt.Errorf("git tree path %s is not a blob", rel)
 		}
 		if !seenOIDs[entry.OID] {
-			requests = append(requests, request{path: rel, oid: entry.OID})
+			requestOIDs = append(requestOIDs, entry.OID)
 			seenOIDs[entry.OID] = true
 		}
 	}
-	if len(requests) == 0 {
+	if len(requestOIDs) == 0 {
 		return nil
 	}
-	var input strings.Builder
-	for _, item := range requests {
-		input.WriteString(item.oid)
-		input.WriteByte('\n')
-	}
-	cmd := exec.CommandContext(ctx, "git", "--no-optional-locks", "cat-file", "--batch")
-	cmd.Dir = workspace
-	cmd.Env = gates.SanitizedGitEnv()
-	cmd.Stdin = strings.NewReader(input.String())
-	pipe, err := cmd.StdoutPipe()
+	byOID, err := workflowReadGitBlobsByOID(ctx, workspace, requestOIDs)
 	if err != nil {
-		return fmt.Errorf("open git cat-file batch: %w", err)
-	}
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	if err := cmd.Start(); err != nil {
-		return fmt.Errorf("start git cat-file batch: %w", err)
-	}
-	reader := bufio.NewReader(pipe)
-	byOID := make(map[string][]byte, len(requests))
-	var readErr error
-	for _, item := range requests {
-		header, err := reader.ReadString('\n')
-		if err != nil {
-			readErr = fmt.Errorf("read git cat-file header for %s: %w", item.path, err)
-			break
-		}
-		fields := strings.Fields(header)
-		if len(fields) != 3 || fields[0] != item.oid || fields[1] != "blob" {
-			readErr = fmt.Errorf("malformed git cat-file header for %s", item.path)
-			break
-		}
-		size, err := strconv.ParseInt(fields[2], 10, 64)
-		if err != nil || size < 0 || size > workflowReadLimit {
-			readErr = fmt.Errorf("invalid git cat-file size for %s", item.path)
-			break
-		}
-		blob := make([]byte, size)
-		if _, err := io.ReadFull(reader, blob); err != nil {
-			readErr = fmt.Errorf("read git cat-file blob for %s: %w", item.path, err)
-			break
-		}
-		separator, err := reader.ReadByte()
-		if err != nil || separator != '\n' {
-			readErr = fmt.Errorf("read git cat-file separator for %s", item.path)
-			break
-		}
-		byOID[item.oid] = blob
-	}
-	if readErr != nil {
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
-		return readErr
-	}
-	if err := cmd.Wait(); err != nil {
-		return fmt.Errorf("git cat-file batch failed: %s", strings.TrimSpace(stderr.String()))
+		return err
 	}
 	for _, rel := range ordered {
 		entry, ok := tree.Entries[rel]
@@ -4049,6 +5276,181 @@ func computeCodeRelevantTreeDigest(ctx context.Context, workspace, head string) 
 	return fmt.Sprintf("%x", digest.Sum(nil)), nil
 }
 
+type workflowWorkingTreeBatchState struct {
+	Modes        map[string]string
+	HeadEntries  map[string]workflowGitTreeEntry
+	IndexEntries map[string]workflowGitTreeEntry
+	HeadBlobs    map[string][]byte
+	IndexBlobs   map[string][]byte
+	Exists       map[string]bool
+}
+
+func workflowParseGitIndexEntries(raw []byte) (map[string]workflowGitTreeEntry, error) {
+	entries := make(map[string]workflowGitTreeEntry)
+	for _, record := range bytes.Split(raw, []byte{0}) {
+		if len(record) == 0 {
+			continue
+		}
+		tab := bytes.IndexByte(record, '\t')
+		if tab < 0 {
+			return nil, errors.New("malformed git ls-files record")
+		}
+		fields := bytes.Fields(record[:tab])
+		if len(fields) != 3 || !workflowHex40.MatchString(string(fields[1])) {
+			return nil, errors.New("malformed git ls-files metadata")
+		}
+		rel, err := normalizeWorkflowOwnedPath(string(record[tab+1:]))
+		if err != nil {
+			return nil, fmt.Errorf("read git index path: %w", err)
+		}
+		if string(fields[2]) != "0" {
+			return nil, fmt.Errorf("git index path %s is unmerged", rel)
+		}
+		entries[rel] = workflowGitTreeEntry{
+			Mode: string(fields[0]), Type: "blob", OID: string(fields[1]),
+		}
+	}
+	return entries, nil
+}
+
+func workflowReadWorkingTreeBatchState(
+	ctx context.Context,
+	workspace string,
+	paths []string,
+) (workflowWorkingTreeBatchState, error) {
+	state := workflowWorkingTreeBatchState{
+		Modes: make(map[string]string), HeadEntries: make(map[string]workflowGitTreeEntry),
+		IndexEntries: make(map[string]workflowGitTreeEntry),
+		HeadBlobs:    make(map[string][]byte), IndexBlobs: make(map[string][]byte),
+		Exists: make(map[string]bool),
+	}
+	ordered := workflowUniquePathsPreservingOrder(paths)
+	indexModes := make(map[string]string)
+	needsIndex := make([]string, 0, len(ordered))
+	for _, rel := range ordered {
+		abs, err := ops.ResolveContainedPath(workspace, rel)
+		if err != nil {
+			return state, err
+		}
+		info, statErr := os.Lstat(abs)
+		switch {
+		case statErr == nil:
+			state.Exists[rel] = true
+			if info.Mode()&os.ModeSymlink != 0 {
+				state.Modes[rel] = "120000"
+				continue
+			}
+			needsIndex = append(needsIndex, rel)
+		case errors.Is(statErr, os.ErrNotExist):
+			needsIndex = append(needsIndex, rel)
+		default:
+			return state, statErr
+		}
+	}
+	for _, chunk := range workflowChunkGitPathArgs(needsIndex) {
+		args := []string{
+			"git", "--no-optional-locks", "--literal-pathspecs",
+			"ls-files", "-s", "-z", "--",
+		}
+		args = append(args, chunk...)
+		result, err := workflowExecFixedArgv(ctx, ops.ExecSpec{
+			Allowlist: []string{"git"}, Argv: args, Dir: workspace,
+			Env: gates.SanitizedGitEnv(), MaxOutputBytes: workflowReadLimit,
+			WorkspaceRoot: workspace,
+		})
+		if err != nil {
+			return state, err
+		}
+		if result.ExitCode != 0 {
+			return state, fmt.Errorf(
+				"git ls-files failed (exit %d): %s",
+				result.ExitCode, strings.TrimSpace(string(result.Stderr)),
+			)
+		}
+		entries, err := workflowParseGitIndexEntries(result.Stdout)
+		if err != nil {
+			return state, err
+		}
+		for rel, entry := range entries {
+			state.IndexEntries[rel] = entry
+			indexModes[rel] = entry.Mode
+		}
+	}
+	needsHead := make([]string, 0, len(ordered))
+	for _, rel := range ordered {
+		if mode := state.Modes[rel]; mode != "" {
+			continue
+		}
+		abs, err := ops.ResolveContainedPath(workspace, rel)
+		if err != nil {
+			return state, err
+		}
+		info, statErr := os.Lstat(abs)
+		switch {
+		case statErr == nil && info.Mode().IsRegular() && info.Mode()&0o111 != 0:
+			state.Modes[rel] = "100755"
+		case indexModes[rel] != "":
+			state.Modes[rel] = indexModes[rel]
+		case statErr == nil && info.Mode().IsRegular():
+			state.Modes[rel] = "100644"
+		default:
+			state.Modes[rel] = "100644"
+		}
+		needsHead = append(needsHead, rel)
+	}
+	if len(needsHead) > 0 {
+		tree, err := workflowReadGitPathsAtRevision(ctx, workspace, "HEAD", needsHead, false)
+		if err != nil {
+			return state, err
+		}
+		for rel, entry := range tree.Entries {
+			state.HeadEntries[rel] = entry
+			if state.Modes[rel] == "" || !state.Exists[rel] && state.IndexEntries[rel].OID == "" {
+				state.Modes[rel] = entry.Mode
+			}
+		}
+	}
+	return state, nil
+}
+
+func (state *workflowWorkingTreeBatchState) loadVersionBlobs(
+	ctx context.Context,
+	workspace string,
+	paths []string,
+) error {
+	oids := make([]string, 0, len(paths))
+	seen := make(map[string]bool)
+	for _, rel := range paths {
+		for _, entry := range []workflowGitTreeEntry{
+			state.HeadEntries[rel],
+			state.IndexEntries[rel],
+		} {
+			if entry.OID == "" || entry.Type != "blob" ||
+				(entry.Mode != "100644" && entry.Mode != "100755") ||
+				seen[entry.OID] {
+				continue
+			}
+			seen[entry.OID] = true
+			oids = append(oids, entry.OID)
+		}
+	}
+	blobs, err := workflowReadGitBlobsByOID(ctx, workspace, oids)
+	if err != nil {
+		return err
+	}
+	for rel, entry := range state.HeadEntries {
+		if blob, ok := blobs[entry.OID]; ok {
+			state.HeadBlobs[rel] = blob
+		}
+	}
+	for rel, entry := range state.IndexEntries {
+		if blob, ok := blobs[entry.OID]; ok {
+			state.IndexBlobs[rel] = blob
+		}
+	}
+	return nil
+}
+
 func validateWorkflowPrePRReusePrerequisites(
 	ctx context.Context, workspace string, skippedRubber bool, operatorReason string,
 ) error {
@@ -4076,6 +5478,10 @@ func validateWorkflowPrePRReusePrerequisites(
 	if err != nil {
 		return fmt.Errorf("resolve code-relevant prose roots: %w", err)
 	}
+	checkpointPrefix, err := resolveWorkflowBacklogCheckpointPrefix(workspace)
+	if err != nil {
+		return fmt.Errorf("resolve backlog checkpoint prefix: %w", err)
+	}
 	trackedPaths := make([]string, 0)
 	untrackedPaths := make([]string, 0)
 	for _, record := range bytes.Split(raw, []byte{0}) {
@@ -4091,59 +5497,83 @@ func validateWorkflowPrePRReusePrerequisites(
 			trackedPaths = append(trackedPaths, string(record[3:]))
 		}
 	}
-	checkPath := func(rawPath string, allowIgnoredRuntime bool) error {
+	type pathCheck struct {
+		rel                 string
+		allowIgnoredRuntime bool
+		ignored             bool
+	}
+	checks := make([]pathCheck, 0, len(trackedPaths)+len(untrackedPaths))
+	normalizeCheck := func(rawPath string, allowIgnoredRuntime, ignored bool) (pathCheck, bool, error) {
 		rel, err := normalizeWorkflowOwnedPath(rawPath)
 		if err != nil {
-			return fmt.Errorf("check code-relevant working tree: %w", err)
+			return pathCheck{}, false, err
 		}
 		if allowIgnoredRuntime && isWorkflowEditorLocalArtifact(rel) {
-			return nil
+			return pathCheck{}, false, nil
+		}
+		if allowIgnoredRuntime && checkpointPrefix != "" {
+			checkpointJSON, err := isWorkflowUntrackedBacklogCheckpointJSON(
+				workspace, checkpointPrefix, rel,
+			)
+			if err != nil {
+				return pathCheck{}, false, err
+			}
+			if checkpointJSON {
+				return pathCheck{}, false, nil
+			}
 		}
 		if allowIgnoredRuntime && isWorkflowIgnoredRuntimePath(rel) {
 			if isWorkflowIgnoredSourceSniffPath(rel) {
-				return inspectWorkflowIgnoredSourceMarker(workspace, rel)
+				if err := inspectWorkflowIgnoredSourceMarker(workspace, rel); err != nil {
+					return pathCheck{}, false, err
+				}
+				return pathCheck{}, false, nil
 			}
-			return nil
+			return pathCheck{}, false, nil
 		}
-		mode, err := workflowWorkingTreePathMode(workspace, rel)
+		if ignored {
+			rootRuntimeArtifact, err := isWorkflowRootIgnoredRuntimeArtifact(workspace, rel)
+			if err != nil {
+				return pathCheck{}, false, fmt.Errorf(
+					"check ignored untracked root artifact: %w", err,
+				)
+			}
+			if rootRuntimeArtifact {
+				return pathCheck{}, false, nil
+			}
+		}
+		return pathCheck{
+			rel: rel, allowIgnoredRuntime: allowIgnoredRuntime, ignored: ignored,
+		}, true, nil
+	}
+	for _, rawPath := range trackedPaths {
+		check, include, err := normalizeCheck(rawPath, false, false)
 		if err != nil {
 			return fmt.Errorf("check code-relevant working tree: %w", err)
 		}
-		excluded := isWorkflowCodeTreeExcludedPathWithRuntime(
-			roots, rel, mode, allowIgnoredRuntime,
-		)
-		if excluded && isWorkflowPureProsePath(roots, rel, mode) {
-			blob, err := workflowWorkingTreeFrontmatterBlob(workspace, rel)
-			if err != nil {
-				return fmt.Errorf("inspect code-relevant working-tree frontmatter: %w", err)
-			}
-			excluded = !workflowBytesHaveGateReadFrontmatter(blob)
+		if include {
+			checks = append(checks, check)
 		}
-		if !excluded {
-			return fmt.Errorf("code-relevant working tree is dirty: %s", rel)
-		}
-		return nil
 	}
-	checkIgnoredPath := func(rawPath string) error {
-		rel, err := normalizeWorkflowOwnedPath(rawPath)
+	for _, rawPath := range untrackedPaths {
+		check, include, err := normalizeCheck(rawPath, true, false)
 		if err != nil {
-			return fmt.Errorf("check ignored untracked path: %w", err)
+			return fmt.Errorf("check code-relevant working tree: %w", err)
 		}
-		rootRuntimeArtifact, err := isWorkflowRootIgnoredRuntimeArtifact(workspace, rel)
-		if err != nil {
-			return fmt.Errorf("check ignored untracked root artifact: %w", err)
+		if include {
+			checks = append(checks, check)
 		}
-		if rootRuntimeArtifact {
-			return nil
-		}
-		if isWorkflowIgnoredSourceSniffPath(rel) {
-			return inspectWorkflowIgnoredSourceMarker(workspace, rel)
-		}
-		return checkPath(rawPath, true)
 	}
-	checkIgnoredRecord := func(rawPath string) error {
+	appendIgnoredRecord := func(rawPath string) error {
 		if len(rawPath) == 0 || rawPath[len(rawPath)-1] != '/' {
-			return checkIgnoredPath(rawPath)
+			check, include, err := normalizeCheck(rawPath, true, true)
+			if err != nil {
+				return fmt.Errorf("check ignored untracked path: %w", err)
+			}
+			if include {
+				checks = append(checks, check)
+			}
+			return nil
 		}
 		rel, err := normalizeWorkflowOwnedPath(strings.TrimSuffix(rawPath, "/"))
 		if err != nil {
@@ -4176,28 +5606,179 @@ func validateWorkflowPrePRReusePrerequisites(
 				}
 				return nil
 			}
-			return checkIgnoredPath(currentRel)
+			check, include, checkErr := normalizeCheck(currentRel, true, true)
+			if checkErr != nil {
+				return fmt.Errorf("check ignored untracked path: %w", checkErr)
+			}
+			if include {
+				checks = append(checks, check)
+			}
+			return nil
 		})
-	}
-	for _, rawPath := range trackedPaths {
-		if err := checkPath(rawPath, false); err != nil {
-			return err
-		}
 	}
 	for _, record := range bytes.Split(ignored, []byte{0}) {
 		if len(record) == 0 {
 			continue
 		}
-		if err := checkIgnoredRecord(string(record)); err != nil {
+		if err := appendIgnoredRecord(string(record)); err != nil {
 			return err
 		}
 	}
-	for _, rawPath := range untrackedPaths {
-		if err := checkPath(rawPath, true); err != nil {
-			return err
+	paths := make([]string, 0, len(checks))
+	for _, check := range checks {
+		paths = append(paths, check.rel)
+	}
+	state, err := workflowReadWorkingTreeBatchState(ctx, workspace, paths)
+	if err != nil {
+		return fmt.Errorf("check code-relevant working tree: %w", err)
+	}
+	pureProseVersions := make([]string, 0)
+	for _, check := range checks {
+		modes := []string{state.Modes[check.rel]}
+		if entry, ok := state.HeadEntries[check.rel]; ok {
+			modes = append(modes, entry.Mode)
+		}
+		if entry, ok := state.IndexEntries[check.rel]; ok {
+			modes = append(modes, entry.Mode)
+		}
+		for _, mode := range modes {
+			if isWorkflowPureProsePath(roots, check.rel, mode) {
+				pureProseVersions = appendUniqueWorkflowString(
+					pureProseVersions, check.rel,
+				)
+				break
+			}
+		}
+	}
+	if err := state.loadVersionBlobs(ctx, workspace, pureProseVersions); err != nil {
+		return fmt.Errorf("inspect code-relevant staged or historical frontmatter: %w", err)
+	}
+	for _, check := range checks {
+		mode := state.Modes[check.rel]
+		if mode == "" {
+			mode = "100644"
+		}
+		excluded := isWorkflowCodeTreeExcludedPathWithRuntime(
+			roots, check.rel, mode, check.allowIgnoredRuntime,
+		)
+		if excluded && isWorkflowPureProsePath(roots, check.rel, mode) {
+			versions := []struct {
+				name string
+				mode string
+				blob []byte
+				ok   bool
+			}{}
+			if entry, ok := state.HeadEntries[check.rel]; ok {
+				blob, ok := state.HeadBlobs[check.rel]
+				versions = append(versions, struct {
+					name string
+					mode string
+					blob []byte
+					ok   bool
+				}{"HEAD", entry.Mode, blob, ok})
+			}
+			if entry, ok := state.IndexEntries[check.rel]; ok {
+				blob, ok := state.IndexBlobs[check.rel]
+				versions = append(versions, struct {
+					name string
+					mode string
+					blob []byte
+					ok   bool
+				}{"index", entry.Mode, blob, ok})
+			}
+			if state.Exists[check.rel] {
+				blob, _, err := ops.ReadContainedReviewFile(
+					workspace, check.rel, workflowReadLimit,
+				)
+				if err != nil {
+					return fmt.Errorf("inspect code-relevant worktree frontmatter: %w", err)
+				}
+				versions = append(versions, struct {
+					name string
+					mode string
+					blob []byte
+					ok   bool
+				}{"worktree", mode, blob, true})
+			}
+			for _, version := range versions {
+				if !isWorkflowPureProsePath(roots, check.rel, version.mode) {
+					return fmt.Errorf(
+						"code-relevant %s version is not pure prose: %s",
+						version.name, check.rel,
+					)
+				}
+				if !version.ok {
+					return fmt.Errorf(
+						"code-relevant %s version is unreadable: %s",
+						version.name, check.rel,
+					)
+				}
+				if workflowBytesHaveGateReadFrontmatter(version.blob) {
+					excluded = false
+					break
+				}
+			}
+		}
+		if !excluded {
+			return fmt.Errorf("code-relevant working tree is dirty: %s", check.rel)
 		}
 	}
 	return nil
+}
+
+func resolveWorkflowBacklogCheckpointPrefix(workspace string) (string, error) {
+	root, err := backlogroot.Resolve(workspace, nil)
+	if err != nil {
+		return "", nil
+	}
+	rel, err := filepath.Rel(workspace, root)
+	if err != nil {
+		return "", fmt.Errorf("relativize backlog root: %w", err)
+	}
+	normalized, err := normalizeWorkflowOwnedPath(filepath.ToSlash(rel))
+	if err != nil {
+		return "", fmt.Errorf("normalize backlog root: %w", err)
+	}
+	prefix := path.Join(normalized, "checkpoints")
+	if _, err := ops.ResolveContainedPath(workspace, filepath.FromSlash(prefix)); err != nil {
+		return "", fmt.Errorf("contain checkpoint directory %s: %w", prefix, err)
+	}
+	checkpointAbs := filepath.Join(workspace, filepath.FromSlash(prefix))
+	info, err := os.Lstat(checkpointAbs)
+	if err == nil && !info.IsDir() {
+		return "", fmt.Errorf("checkpoint path is not a directory: %s", prefix)
+	}
+	if err != nil && !os.IsNotExist(err) {
+		return "", fmt.Errorf("inspect checkpoint directory %s: %w", prefix, err)
+	}
+	if err == nil && backlogroot.IsSymlinkOrReparsePoint(checkpointAbs) {
+		return "", fmt.Errorf("checkpoint directory is a symlink or reparse point: %s", prefix)
+	}
+	return prefix + "/", nil
+}
+
+func isWorkflowUntrackedBacklogCheckpointJSON(
+	workspace, checkpointPrefix, rel string,
+) (bool, error) {
+	normalized, err := normalizeWorkflowOwnedPath(rel)
+	if err != nil {
+		return false, fmt.Errorf("normalize checkpoint path: %w", err)
+	}
+	if !strings.HasPrefix(normalized, checkpointPrefix) {
+		return false, nil
+	}
+	name := strings.TrimPrefix(normalized, checkpointPrefix)
+	if name == "" || strings.Contains(name, "/") || path.Ext(name) != ".json" {
+		return false, nil
+	}
+	if _, err := ops.ResolveContainedPath(workspace, filepath.FromSlash(normalized)); err != nil {
+		return false, fmt.Errorf("contain checkpoint path %s: %w", normalized, err)
+	}
+	info, err := os.Lstat(filepath.Join(workspace, filepath.FromSlash(normalized)))
+	if err != nil {
+		return false, fmt.Errorf("inspect checkpoint path %s: %w", normalized, err)
+	}
+	return info.Mode().IsRegular(), nil
 }
 
 func workflowIgnoredUntrackedPathspecs() []string {
@@ -4599,20 +6180,22 @@ func workflowGitBlobAt(
 	ctx context.Context,
 	workspace, revision, rel string,
 ) ([]byte, bool, error) {
-	entry, err := workflowGitOutputBytes(
-		ctx, workspace, "ls-tree", "-z", revision, "--", rel,
+	tree, err := workflowReadGitPathsAtRevision(
+		ctx, workspace, revision, []string{rel}, true,
 	)
 	if err != nil {
 		return nil, false, err
 	}
-	if len(entry) == 0 {
+	entry, ok := tree.Entries[rel]
+	if !ok {
 		return nil, false, nil
 	}
-	blob, err := workflowGitOutputBytes(ctx, workspace, "show", revision+":"+rel)
-	if err != nil {
-		return nil, false, err
+	if entry.Type != "blob" ||
+		(entry.Mode != "100644" && entry.Mode != "100755") {
+		return nil, false, errors.New("git tree path is not a regular blob")
 	}
-	return blob, true, nil
+	blob, ok := tree.blob(rel)
+	return blob, ok, nil
 }
 
 func workflowWorkingTreeFrontmatterBlob(workspace, rel string) ([]byte, error) {
@@ -4765,10 +6348,14 @@ func runWorkflowPrePRVerifyWorkspace(ctx context.Context, workspace string) erro
 	stdout := workflowBoundedOutput{limit: workflowVerifyWorkspaceOutputLimit}
 	stderr := workflowBoundedOutput{limit: workflowVerifyWorkspaceOutputLimit}
 	exitCode := runWorkflowVerifyWorkspaceFunc(
+		ctx,
 		[]string{"--workspace", workspace, "--json"},
 		&stdout,
 		&stderr,
 	)
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("fast pre-PR verify-workspace: %w", err)
+	}
 	if exitCode == 0 {
 		return nil
 	}
@@ -4785,6 +6372,51 @@ func runWorkflowPrePRVerifyWorkspace(ctx context.Context, workspace string) erro
 		exitCode,
 		excerpt,
 	)
+}
+
+func runWorkflowVerifyWorkspaceContext(
+	ctx context.Context,
+	args []string,
+	stdout, stderr io.Writer,
+) int {
+	workspace := ""
+	emitJSON := false
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--workspace":
+			if i+1 >= len(args) {
+				writeln(stderr, "verify-workspace requires --workspace <path>")
+				return 2
+			}
+			i++
+			workspace = args[i]
+		case "--json":
+			emitJSON = true
+		default:
+			writef(stderr, "Unknown verify-workspace argument: %s\n", args[i])
+			return 2
+		}
+	}
+	home, err := version.HomeE()
+	if err != nil {
+		writeln(stderr, err)
+		return 1
+	}
+	report, err := verifyworkspace.VerifyWorkspaceMapContext(ctx, workspace, home, "")
+	if err != nil {
+		writeln(stderr, err)
+		return 2
+	}
+	if emitJSON {
+		raw, _ := json.MarshalIndent(report, "", "  ")
+		writeln(stdout, string(raw))
+	} else {
+		writeln(stdout, report["status"])
+	}
+	if verifyworkspace.ReportHasFailures(report) {
+		return 1
+	}
+	return 0
 }
 
 func isWorkflowPureProsePath(roots ops.ReviewProseRootConfig, rel, mode string) bool {
@@ -5083,45 +6715,22 @@ func workflowIsKnownSourceExtension(ext string) bool {
 }
 
 func workflowWorkingTreePathMode(workspace, rel string) (string, error) {
-	abs, err := ops.ResolveContainedPath(workspace, rel)
-	if err != nil {
-		return "", err
-	}
-	info, statErr := os.Lstat(abs)
-	if statErr == nil && info.Mode()&os.ModeSymlink != 0 {
-		return "120000", nil
-	}
-	if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
-		return "", statErr
-	}
+	return workflowWorkingTreePathModeContext(context.Background(), workspace, rel)
+}
 
-	indexRaw, err := workflowGitOutputBytes(
-		context.Background(), workspace, "--literal-pathspecs", "ls-files", "-s", "-z", "--", rel,
-	)
+func workflowWorkingTreePathModeContext(
+	ctx context.Context,
+	workspace, rel string,
+) (string, error) {
+	normalized, err := normalizeWorkflowOwnedPath(rel)
 	if err != nil {
 		return "", err
 	}
-	indexMode := workflowGitEntryMode(indexRaw)
-	if statErr == nil && info.Mode().IsRegular() && info.Mode()&0o111 != 0 {
-		return "100755", nil
-	}
-	if indexMode != "" {
-		return indexMode, nil
-	}
-	if statErr == nil && info.Mode().IsRegular() {
-		return "100644", nil
-	}
-
-	headRaw, err := workflowGitOutputBytes(
-		context.Background(), workspace, "ls-tree", "-z", "HEAD", "--", rel,
-	)
+	state, err := workflowReadWorkingTreeBatchState(ctx, workspace, []string{normalized})
 	if err != nil {
 		return "", err
 	}
-	if headMode := workflowGitEntryMode(headRaw); headMode != "" {
-		return headMode, nil
-	}
-	return "100644", nil
+	return state.Modes[normalized], nil
 }
 
 func workflowGitEntryMode(raw []byte) string {
@@ -5188,6 +6797,14 @@ func workflowPrePROSArchToolFingerprint(argv []string) string {
 }
 
 func workflowPrePROSArchToolFingerprintForWorkspace(workspace string, argv []string) string {
+	return workflowPrePROSArchToolFingerprintForWorkspaceContext(context.Background(), workspace, argv)
+}
+
+func workflowPrePROSArchToolFingerprintForWorkspaceContext(
+	ctx context.Context,
+	workspace string,
+	argv []string,
+) string {
 	executable, _ := os.Executable()
 	runnerPath := ""
 	if len(argv) > 0 {
@@ -5198,10 +6815,10 @@ func workflowPrePROSArchToolFingerprintForWorkspace(workspace string, argv []str
 	values := []string{
 		"goos=" + runtime.GOOS,
 		"goarch=" + runtime.GOARCH,
-		"gsd=" + workflowFingerprintToolState(executable, nil),
-		"runner=" + workflowFingerprintToolState(runnerPath, []string{"--version"}),
-		"linter=" + workflowFingerprintToolState(linterPath, []string{"version"}),
-		"go=" + workflowFingerprintToolState(goPath, []string{"version"}),
+		"gsd=" + workflowFingerprintToolStateContext(ctx, executable, nil),
+		"runner=" + workflowFingerprintToolStateContext(ctx, runnerPath, []string{"--version"}),
+		"linter=" + workflowFingerprintToolStateContext(ctx, linterPath, []string{"version"}),
+		"go=" + workflowFingerprintToolStateContext(ctx, goPath, []string{"version"}),
 		strings.Join(argv, "\x00"),
 	}
 	environment := os.Environ()
@@ -5237,7 +6854,7 @@ func workflowPrePRExecutionFingerprint(
 	linuxEnabled bool,
 	cfg preprci.PrePRConfig,
 ) (string, preprci.GuestRunner, error) {
-	hostFingerprint := workflowPrePROSArchToolFingerprintForWorkspace(workspace, argv)
+	hostFingerprint := workflowPrePROSArchToolFingerprintForWorkspaceContext(ctx, workspace, argv)
 	if !linuxEnabled {
 		return hostFingerprint, nil, nil
 	}
@@ -5285,24 +6902,38 @@ func workflowResolveFingerprintTool(workspace, name string) string {
 }
 
 func workflowFingerprintToolState(filename string, versionArgs []string) string {
+	return workflowFingerprintToolStateContext(context.Background(), filename, versionArgs)
+}
+
+func workflowFingerprintToolStateContext(
+	parent context.Context,
+	filename string,
+	versionArgs []string,
+) string {
 	bytesFingerprint := workflowFileBytesFingerprint(filename)
 	if filename == "" || len(versionArgs) == 0 {
 		return bytesFingerprint
 	}
-	return bytesFingerprint + ":version=" + workflowToolVersionFingerprint(filename, versionArgs)
+	return bytesFingerprint + ":version=" + workflowToolVersionFingerprint(parent, filename, versionArgs)
 }
 
-func workflowToolVersionFingerprint(filename string, args []string) string {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+func workflowToolVersionFingerprint(parent context.Context, filename string, args []string) string {
+	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
 	defer cancel()
-	command := exec.CommandContext(ctx, filename, args...)
-	output, err := command.CombinedOutput()
-	limited := truncateWorkflowUTF8(string(output), 16<<10)
-	status := "ok"
+	argv := append([]string{filename}, args...)
+	result, err := ops.ExecFixedArgv(ctx, ops.ExecSpec{
+		Allowlist:      []string{filename},
+		Argv:           argv,
+		Dir:            ".",
+		MaxOutputBytes: 16 << 10,
+		WorkspaceRoot:  ".",
+	})
+	limited := truncateWorkflowUTF8(string(append(result.Stdout, result.Stderr...)), 16<<10)
+	status := fmt.Sprintf("exit=%d", result.ExitCode)
 	if ctx.Err() != nil {
-		status = ctx.Err().Error()
+		status += ":" + ctx.Err().Error()
 	} else if err != nil {
-		status = err.Error()
+		status += ":" + err.Error()
 	}
 	sum := sha256.Sum256([]byte(status + "\x00" + limited))
 	return fmt.Sprintf("%x", sum[:])
@@ -5646,6 +7277,36 @@ func readWorkflowJSON(workspace, rel string, value any) error {
 		return errors.New("receipt is not valid UTF-8")
 	}
 	return json.Unmarshal(raw, value)
+}
+
+func readWorkflowBoundedReceiptJSON(workspace, rel string, value any) error {
+	raw, _, err := ops.ReadContainedReviewFile(workspace, rel, workflowReceiptMaxBytes)
+	if err != nil {
+		return err
+	}
+	parsed := ops.ParseBoundedJSON(
+		raw,
+		rel,
+		ops.BoundedLimits{
+			MaxBytes: workflowReceiptMaxBytes,
+			MaxDepth: workflowReceiptMaxDepth,
+		},
+	)
+	if parsed.Quarantine != nil {
+		return fmt.Errorf(
+			"receipt JSON quarantined (%s): %s",
+			parsed.Quarantine.Reason,
+			parsed.Quarantine.Detail,
+		)
+	}
+	canonical, err := json.Marshal(parsed.Value)
+	if err != nil {
+		return fmt.Errorf("encode validated receipt JSON: %w", err)
+	}
+	if err := json.Unmarshal(canonical, value); err != nil {
+		return fmt.Errorf("decode validated receipt JSON: %w", err)
+	}
+	return nil
 }
 
 func appendWorkflowJSONL(workspace, rel string, value any) error {
