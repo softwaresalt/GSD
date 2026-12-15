@@ -117,7 +117,9 @@ All P-021 C2 observations remain active for Stage, including
 `DB5C9415`, `08CA8DFC`, `B4E68BE2`, `C5CB9BDC`, `2CF12DFA`, `0C2861E9`,
 `9EB8E72E`, `265D9604`, `26EB39DD`, `D77D4B00`, `6494974F`, `3DF4EB99`,
 `83BAC60E`, `DE1AFF2D`, `938B7736`, `85CB1FBE`, `1CF798FB`, `E980C23D`,
-`E961015F`, and `F6E3F216`.
+`E961015F`, `F6E3F216`, and `2069C767`. The last entry captures the
+out-of-scope close-bundle/backlogit transition and evidence-recovery defect
+that prevents this run from fabricating a passing generated close record.
 
 ## Releasability
 
