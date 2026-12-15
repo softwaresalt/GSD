@@ -3,8 +3,8 @@ title: "257-S Shipment Documentation Consistency Audit"
 schema_version: "1.0.0"
 shipment_id: "257-S"
 outcome: "AUDIT_FOLLOWUPS"
-observed_revision: "02f010f334244b784dc65e3196cdb475e3dfd0eb"
-last_code_affecting_head: "02f010f334244b784dc65e3196cdb475e3dfd0eb"
+observed_revision: "e273cd0940ffb49257c50d425b2344c21b3ad8d0"
+last_code_affecting_head: "e273cd0940ffb49257c50d425b2344c21b3ad8d0"
 ---
 
 # 257-S Shipment Documentation Consistency Audit
@@ -12,7 +12,7 @@ last_code_affecting_head: "02f010f334244b784dc65e3196cdb475e3dfd0eb"
 The audit covered the shipment-created or touched documentation, backlog,
 instruction, agent, skill, template, manifest, plan, review, and memory
 surfaces visible at observed revision
-`02f010f334244b784dc65e3196cdb475e3dfd0eb`. Its immutable code subject is
+`e273cd0940ffb49257c50d425b2344c21b3ad8d0`. Its immutable code subject is
 the same revision.
 
 ## Outcome
@@ -206,6 +206,20 @@ minor duplicated initialize-EOF classification observation is captured as
 active P-021 C2 follow-up `1CF798FB`; it is not expanded into this Option 1
 change.
 
+The operator-authorized `250.016-T` implementation at
+`e273cd0940ffb49257c50d425b2344c21b3ad8d0` adds configurable pre-PR excluded
+roots and skips every dot-prefixed directory segment during adapter
+discovery. The default exclusions retain `references`, `vendor`, and
+`node_modules` while adding `.proof-scratch` and `.worktrees`; custom
+`workflow.pre_pr.excluded_roots` entries are loaded from `.gsd/config.yaml`.
+The RED phase proved `.worktrees`, `.proof-scratch`, arbitrary hidden roots,
+and configured `scratch_out` were incorrectly discovered before implementation.
+The complete `internal/preprci` suite then passed, the selective task receipt
+passed after clearing the inherited `BACKLOGIT_WORKSPACE_DIR`, and scoped lint
+reported zero issues. The task and rubber-duck receipts bind owned-path digest
+`c7d105625bcbb3dcf5f87dd9b8d87d1bee6e79997bf643e1ccc6ab73f5651f41` with
+`P0=0 P1=0`.
+
 ## Task Evidence
 
 The implementation commits are historical source anchors. Review-fix commits
@@ -248,3 +262,4 @@ historical.
 | `250.013-T` | `85ea0c9` | `a31b8fc2f814010d6316ab0e9370844996f6933e` | `08297c089df7b22486361928863fd6486bfac7d71b84b1c44f460c9d8f95db58` |
 | `250.014-T` | `f7433818a22f9f431292ebdbd4a1534756c6b37b` | `f7433818a22f9f431292ebdbd4a1534756c6b37b` | `10df0242bbc5bc6526f5854752429de2b1d5a1bd07d39106f17cab22331c8c02` |
 | `250.015-T` | `fce1cb7e69a3f0071091f8d3505b18b803a6adda` | `fce1cb7e69a3f0071091f8d3505b18b803a6adda` | `cb1178a7c1abc17e469c5f5de68b25ef36df001e12496d23ff720c4c0fed1be1` |
+| `250.016-T` | `e273cd0940ffb49257c50d425b2344c21b3ad8d0` | `e273cd0940ffb49257c50d425b2344c21b3ad8d0` | `c7d105625bcbb3dcf5f87dd9b8d87d1bee6e79997bf643e1ccc6ab73f5651f41` |
