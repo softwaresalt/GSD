@@ -14,6 +14,7 @@ Detect CI failures and code review comments on the current branch's PR, reproduc
 * Local tools required by this skill must be available in PATH
 * The configured quality gate `markdownlint "**/*.md"` must be runnable
 * The configured quality gate `go test ./...` must be runnable
+* The configured quality gate `golangci-lint run` must be runnable
 * The configured quality gate `bash scripts/ci-topology-check.sh` must be runnable
 * If formatting fixes are applied during remediation, `gofmt -w cmd internal` must also be available
 * Backlog tool configured when defect logging is enabled (circuit breaker halt path)
@@ -47,6 +48,9 @@ Invoke when CI checks fail on a PR, or when automated review comments need to be
 
 ## Required Protocol
 
+For GitHub-hosted pull requests, open and read
+`.github/instructions/github-pr-automation.instructions.md` before checking CI or review feedback.
+
 When the `agent-engram` capability pack is installed, follow
 `.github/instructions/agent-engram.instructions.md`: verify the engram surface is available before
 relying on indexed search, and prefer code-graph or impact-analysis lookup while diagnosing the CI
@@ -70,7 +74,7 @@ detail extraction via check-run annotations (§2.5).
 **CI Pipeline Order** (fix in this order):
 
 1. Format check (`gofmt -l cmd internal`)
-2. Lint (`markdownlint "**/*.md"`)
+2. Lint (`golangci-lint run`)
 3. Test (`go test ./...`)
 
 ### Step 2.5: Copilot Review Comment Detection
@@ -125,7 +129,7 @@ Run the failing CI steps locally in order:
 
 1. `gofmt -l cmd internal` → if fails, fix the formatting violations
    * Auto-fix after `gofmt -l cmd internal` fails: `gofmt -w cmd internal`
-2. `markdownlint "**/*.md"` → fix violations
+2. `golangci-lint run` → fix violations
 3. `go test ./...` → fix failing tests
 
 ### Step 5: Fix
@@ -307,6 +311,7 @@ Run the full quality gate sequence:
 ```text
 markdownlint "**/*.md"
 go test ./...
+golangci-lint run
 bash scripts/ci-topology-check.sh
 ```
 

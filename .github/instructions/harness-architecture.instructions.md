@@ -1,6 +1,6 @@
 ---
 description: "Reference architecture for the 10 irreducible harness primitives and how they compose into a complete agent harness"
-applyTo: '**'
+applyTo: 'templates/**,.github/**,schemas/**,AGENTS.md'
 ---
 
 # Harness Architecture Instructions

@@ -315,17 +315,22 @@ func TestVerifyWorkspaceOnRepository(t *testing.T) {
 	}
 	rend, _ := report.Raw["rendered"].([]map[string]any)
 	skip, _ := report.Raw["skipped"].([]map[string]any)
-	if len(rend) != 94 || len(skip) != 12 || len(rend)+len(skip) != 106 {
-		t.Fatalf("expected exactly 94 rendered + 12 skipped = 106 artifacts, got rendered=%d, skipped=%d", len(rend), len(skip))
-	}
 	arts := manifestArtifacts(t, home)
-	if len(arts) != 106 {
-		t.Fatalf("expected 106 manifest artifacts, got %d", len(arts))
+	if len(rend) == 0 || len(rend)+len(skip) != len(arts) {
+		t.Fatalf("expected the verifier to process all %d artifacts, got rendered=%d, skipped=%d", len(arts), len(rend), len(skip))
+	}
+	skipReasons := make(map[string]any, len(skip))
+	for _, entry := range skip {
+		skipReasons[entry["path"].(string)] = entry["reason"]
 	}
 	registered := map[string]bool{}
 	for _, a := range arts {
 		if m, ok := a.(map[string]any); ok {
-			registered[strings.TrimSpace(m["path"].(string))] = true
+			path := strings.TrimSpace(m["path"].(string))
+			registered[path] = true
+			if m["mode"] == "custom" && skipReasons[path] != "workspace-owned artifact (mode: custom)" {
+				t.Errorf("expected custom artifact %s to be skipped as workspace-owned, got %v", path, skipReasons[path])
+			}
 		}
 	}
 	names, err := CoreTemplateSkillNames(home, home)
@@ -860,8 +865,50 @@ func TestDeriveTemplateVariablesTypeScriptSourceGlob(t *testing.T) {
 	if vars["SOURCE_GLOB"] != "src/**/*.{ts,tsx}" {
 		t.Errorf("SOURCE_GLOB = %q", vars["SOURCE_GLOB"])
 	}
+
 	if vars["FILE_EXT"] != "ts" {
 		t.Errorf("FILE_EXT = %q, want single extension ts", vars["FILE_EXT"])
+	}
+}
+
+func TestCopilotReviewScopeFollowsProfileSourceRoots(t *testing.T) {
+	templatePath := filepath.Join("..", "..", "templates", "instructions", "copilot-code-review.instructions.md.tmpl")
+	template, err := os.ReadFile(templatePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const reviewPaths = "docs/reviews/**,.github/skills/review/**,.github/skills/plan-review/**,.github/agents/**"
+	for _, tc := range []struct {
+		name        string
+		structure   map[string]any
+		sourceScope string
+	}{
+		{"Go", map[string]any{"source_dirs": []any{"cmd/gsd", "internal/"}}, "cmd/gsd/**,internal/**"},
+		{"TypeScript", map[string]any{"source_layout": "src, packages/web/src"}, "src/**,packages/web/src/**"},
+		{"Python", map[string]any{"source_layout": "python_lib/"}, "python_lib/**"},
+		{"root layout", map[string]any{"source_layout": ". , src"}, ""},
+		{"unknown layout", nil, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			profile := map[string]any{"structure": tc.structure}
+			root := t.TempDir()
+			vars := deriveTemplateVariables(root, nil, nil, profile, nil, false)
+			vars["HARNESS_ENFORCED_SUMMARY"] = "* None"
+			scope := "**"
+			if tc.sourceScope != "" {
+				scope = tc.sourceScope + "," + reviewPaths
+			}
+			out, err := RenderTemplateWithToolScopes(templatePath, string(template), vars, nil)
+			if err != nil || !strings.Contains(out, "applyTo: '"+scope+"'") {
+				t.Fatalf("rendered scope does not match %q (resolved %q): %v", scope, vars["COPILOT_REVIEW_SCOPE"], err)
+			}
+			writeSelfFixture(t, root, ".github/instructions/copilot-code-review.instructions.md", out)
+			checks := map[string]any{}
+			checkCopilotCodeReviewInstruction(map[string]any{"targeted_checks": checks}, root, vars["COPILOT_REVIEW_SCOPE"])
+			if check := checks["copilot_code_review_frontmatter"].(map[string]any); check["ok"] != true {
+				t.Fatalf("verifier rejected rendered scope: %v", check)
+			}
+		})
 	}
 }
 

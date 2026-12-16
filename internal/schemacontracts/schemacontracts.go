@@ -144,8 +144,8 @@ var SchemaContracts = map[string]ContractSpec{
 		ContractName:       "harness-manifest",
 		SchemaFile:         "harness-manifest.schema.json",
 		VersionedSchemaDir: "harness-manifest",
-		CurrentVersion:     "1.1.0",
-		KnownVersions:      []string{"0.9.0", "1.0.0", "1.1.0", "1.2.0"},
+		CurrentVersion:     "1.3.0",
+		KnownVersions:      []string{"0.9.0", "1.0.0", "1.1.0", "1.2.0", "1.3.0"},
 		CompatibilityModel: "versioned-contract",
 	},
 	"config": {
@@ -505,8 +505,19 @@ func CheckVersionGatedContractFeatures(kind string, data map[string]any) []strin
 	var errs []string
 	switch kind {
 	case "manifest":
-		if strings.TrimSpace(ver) != "1.2.0" && containsCapabilityPack(data, "testdrive") {
-			errs = append(errs, "capability_packs: 'testdrive' requires harness-manifest schema_version '1.2.0'")
+		if ver != "1.2.0" && ver != "1.3.0" && containsCapabilityPack(data, "testdrive") {
+			errs = append(errs, "capability_packs: 'testdrive' requires harness-manifest schema_version '1.2.0' or '1.3.0'")
+		}
+		if ver != "1.3.0" {
+			artifacts, _ := data["artifacts"].([]any)
+			for i, entry := range artifacts {
+				artifact, _ := entry.(map[string]any)
+				for _, field := range []string{"mode", "template_source"} {
+					if _, present := artifact[field]; present {
+						errs = append(errs, fmt.Sprintf("artifacts[%d].%s requires harness-manifest schema_version '1.3.0'", i, field))
+					}
+				}
+			}
 		}
 		return errs
 	case "profile":
@@ -623,7 +634,9 @@ func SummarizeSchemaContract(kind, path string, data map[string]any) map[string]
 	case kind == "config" && obs != nil && SupportsEscalationChainSchemaVersion(*obs):
 		// 1.4.0 is an additive sibling of 1.3.0 (escalation.chain, unavailable_*): both are current.
 		status = "current"
-	case (kind == "manifest" || kind == "profile") && obs != nil && *obs == "1.2.0":
+	case kind == "manifest" && obs != nil && (*obs == "1.1.0" || *obs == "1.2.0"):
+		status = "current"
+	case kind == "profile" && obs != nil && *obs == "1.2.0":
 		status = "current"
 	case obs != nil && known[*obs]:
 		status = "known-legacy"

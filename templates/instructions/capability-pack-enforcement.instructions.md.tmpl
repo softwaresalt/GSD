@@ -1,6 +1,6 @@
 ---
 description: "Capability-pack usage-enforcement coordinator — cross-pack retrieval routing, precedence, exemptions, and sensitivity-aware fallback for retrieval-enforced packs (agent-engram, kbdb)"
-applyTo: '**'
+applyTo: '.gsd/**,.engram/**,.kbdb/**,.github/agents/**,.github/skills/**'
 ---
 
 # Capability-Pack Usage-Enforcement Instructions

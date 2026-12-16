@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -22,7 +23,7 @@ import (
 const (
 	wave4AgentBaselineTokens = 84435
 	wave4AgentTokenCeiling   = 54882
-	wave4ColdTokenCeiling    = 56177
+	wave4ColdByteCeiling     = 35000
 )
 
 var wave4VolatilePattern = regexp.MustCompile(`(?i)\{\{(?:LIVE_|CURRENT_)?(?:TIMESTAMP|UUID|PID|SHA|SESSION_ID)[^}]*\}\}|[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}`)
@@ -130,6 +131,7 @@ type wave4TokenStats struct {
 	Reduction  int
 	ColdFiles  int
 	ColdTokens int
+	ColdBytes  int
 	PerFile    map[string]int
 }
 
@@ -168,26 +170,48 @@ func wave4TokenContract(root string) (wave4TokenStats, []string) {
 		}
 	}
 
+	globalInstructions := map[string]bool{
+		"circuit-breaker.instructions.md":   true,
+		"coding-discipline.instructions.md": true,
+		"constitution.instructions.md":      true,
+		"output-timestamps.instructions.md": true,
+		"strict-safety.instructions.md":     true,
+	}
 	for _, rel := range wave4FilesNoFatal(root, ".github/instructions", ".md") {
 		textBytes, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
 		if err != nil {
 			return stats, append(problems, fmt.Sprintf("read %s: %v", rel, err))
 		}
-		header := string(textBytes)
-		closing := strings.Index(header[4:], "\n---")
-		if closing >= 0 {
-			header = header[:closing+4]
+		parsed := frontmatter.ParseFrontmatter(textBytes, frontmatter.ModeInstalled)
+		if parsed.Error != nil {
+			problems = append(problems, fmt.Sprintf("%s has invalid instruction frontmatter", rel))
+			continue
 		}
-		if strings.Contains(header, "applyTo: '**'") || strings.Contains(header, `applyTo: "**"`) {
+		scope, _ := parsed.Data["applyTo"].(string)
+		if strings.TrimSpace(scope) == "" {
+			problems = append(problems, fmt.Sprintf("%s has no applyTo scope", rel))
+		}
+		isGlobal := false
+		for _, pattern := range strings.Split(scope, ",") {
+			switch strings.TrimSpace(pattern) {
+			case "**", "**/*":
+				isGlobal = true
+			}
+		}
+		if isGlobal {
 			stats.ColdFiles++
 			stats.ColdTokens += outputshape.EstimateTokens(string(textBytes))
+			stats.ColdBytes += len(textBytes)
+		}
+		if isGlobal != globalInstructions[filepath.Base(rel)] {
+			problems = append(problems, fmt.Sprintf("%s has unexpected global scope: %q", rel, scope))
 		}
 	}
-	if stats.ColdFiles != 20 {
-		problems = append(problems, fmt.Sprintf("cold instruction count=%d, want 20", stats.ColdFiles))
+	if stats.ColdFiles != len(globalInstructions) {
+		problems = append(problems, fmt.Sprintf("cold instruction count=%d, want %d", stats.ColdFiles, len(globalInstructions)))
 	}
-	if stats.ColdTokens > wave4ColdTokenCeiling {
-		problems = append(problems, fmt.Sprintf("cold instruction tokens=%d, want <= %d", stats.ColdTokens, wave4ColdTokenCeiling))
+	if stats.ColdBytes > wave4ColdByteCeiling {
+		problems = append(problems, fmt.Sprintf("cold instruction bytes=%d, want <= %d", stats.ColdBytes, wave4ColdByteCeiling))
 	}
 	return stats, problems
 }
@@ -321,7 +345,25 @@ func TestColdInstructionApplyTo(t *testing.T) {
 	if len(problems) != 0 {
 		t.Fatalf("cold instruction contract: %s", strings.Join(problems, "; "))
 	}
-	t.Logf("243.017-T cold applyTo='**': files=%d tokens=%d ceiling=%d", stats.ColdFiles, stats.ColdTokens, wave4ColdTokenCeiling)
+	t.Logf("cold applyTo='**': files=%d bytes=%d ceiling=%d", stats.ColdFiles, stats.ColdBytes, wave4ColdByteCeiling)
+	rel := ".github/instructions/copilot-code-review.instructions.md"
+	parsed := frontmatter.ParseFrontmatter([]byte(wave4Read(t, root, rel)), frontmatter.ModeInstalled)
+	scope, _ := parsed.Data["applyTo"].(string)
+	for _, required := range []string{"cmd/**", "internal/**"} {
+		if !slices.Contains(strings.Split(scope, ","), required) {
+			t.Errorf("%s must cover hosted reviews of %s (got %q)", rel, required, scope)
+		}
+	}
+	t.Run("reject global patterns inside scoped lists", func(t *testing.T) {
+		copyRoot := wave4TempDir(t)
+		wave4CopyDirs(t, copyRoot, root, ".github/agents", ".github/instructions")
+		rel := ".github/instructions/backlogit.instructions.md"
+		wave4Replace(t, copyRoot, rel, "applyTo: '.backlogit/", "applyTo: '**/*,.backlogit/")
+		_, problems := wave4TokenContract(copyRoot)
+		if !strings.Contains(strings.Join(problems, "; "), rel+" has unexpected global scope") {
+			t.Fatalf("global scope mutation was not rejected: %v", problems)
+		}
+	})
 	for _, rel := range []string{
 		".github/instructions/backlogit-sql-schema.instructions.md",
 		".github/instructions/backlogit-yaml-header-tooling.instructions.md",

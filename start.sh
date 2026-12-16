@@ -353,7 +353,7 @@ fi
 
 # Sidecar syncs -- derived at install time from the capability packs enabled
 # for this workspace (backlogit/agent-engram/kbdb).
-enabled_sidecars=("backlogit")
+enabled_sidecars=('backlogit')
 
 _sidecar_enabled() {
 	local name="$1"

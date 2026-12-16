@@ -1,6 +1,6 @@
 ---
 description: "Backlogit workflow rules for query-driven lookup, explicit dependency wiring, checkpoints, and execution traceability"
-applyTo: '**'
+applyTo: '.backlogit/**,.backlog/**,.gsd/backlog-registry.yaml,.github/agents/**,.github/skills/**'
 ---
 
 # Backlogit Instructions
@@ -9,6 +9,7 @@ Use these rules when the workspace enabled the `backlogit` capability pack. This
 generic backlog integration with backlogit-native query, queue, dependency, continuity, and
 traceability workflows.
 
+{{BACKLOGIT_WORKSPACE_OVERRIDE}}
 ## Required Tool Surface
 
 The workspace should expose a backlogit-style tool surface for these behaviors when the registry

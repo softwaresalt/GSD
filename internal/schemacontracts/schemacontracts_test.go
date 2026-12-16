@@ -110,6 +110,58 @@ func TestWave4VersionedSchemaResolution(t *testing.T) {
 	}
 }
 
+func TestManifestRenderMetadataContract(t *testing.T) {
+	root := repoRoot(t)
+	makeDoc := func(version string, artifact map[string]any) map[string]any {
+		artifact["path"] = "AGENTS.md"
+		artifact["primitive"] = 1
+		artifact["template"] = "AGENTS.md"
+		artifact["checksum"] = "digest"
+		return map[string]any{
+			"schema_version": version, "installed_at": "2026-12-16T00:00:00Z",
+			"gsd_version": "1.6.0", "profile_hash": "digest",
+			"primitives_installed": []any{1},
+			"artifacts":            []any{artifact},
+		}
+	}
+	for _, tc := range []struct {
+		name     string
+		artifact map[string]any
+		valid    bool
+	}{
+		{"custom", map[string]any{"mode": "custom"}, true},
+		{"source", map[string]any{"template_source": "templates/foundation/AGENTS.md.tmpl"}, true},
+		{"source outside templates", map[string]any{"template_source": "schemas/AGENTS.md.tmpl"}, false},
+		{"source wrong type", map[string]any{"template_source": true}, false},
+		{"unsupported mode", map[string]any{"mode": "generated"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			doc := makeDoc("1.3.0", tc.artifact)
+			schema := ResolveContractSchemaPath("manifest", root, doc)
+			if want := filepath.Join(root, "schemas", "harness-manifest", "1.3.0.schema.json"); schema != want {
+				t.Fatalf("resolve schema: got %q, want %q", schema, want)
+			}
+			for _, name := range []string{schema, filepath.Join(root, "schemas", "harness-manifest.schema.json")} {
+				issues, err := jsonschema.ValidateFile(name, doc)
+				if err != nil || (len(issues) == 0) != tc.valid {
+					t.Fatalf("%s: valid=%v, issues=%v, err=%v", name, tc.valid, issues, err)
+				}
+			}
+		})
+	}
+	for _, version := range []string{"1.1.0", "1.2.0"} {
+		doc := makeDoc(version, map[string]any{"mode": "custom"})
+		if issues := CheckVersionGatedContractFeatures("manifest", doc); len(issues) == 0 {
+			t.Errorf("manifest %s unexpectedly accepted render metadata", version)
+		}
+	}
+	doc := makeDoc("1.3.0", map[string]any{"mode": "custom"})
+	doc["capability_packs"] = []any{"testdrive"}
+	if issues := CheckVersionGatedContractFeatures("manifest", doc); len(issues) != 0 {
+		t.Errorf("manifest 1.3.0 rejected supported metadata: %v", issues)
+	}
+}
+
 func TestSchemaContractsSummaryAndMigrations(t *testing.T) {
 	home := version.Home()
 	data := map[string]any{

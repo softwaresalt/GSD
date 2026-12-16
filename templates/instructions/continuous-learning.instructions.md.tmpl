@@ -1,6 +1,6 @@
 ---
 description: "Continuous-learning workflow rules for observation capture, instinct formation, and learned artifact promotion"
-applyTo: '**'
+applyTo: '.gsd/continuous-learning/**,.github/skills/observe/**,.github/skills/learn/**,.github/skills/evolve/**'
 ---
 
 # Continuous Learning Instructions

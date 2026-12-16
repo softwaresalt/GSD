@@ -1,6 +1,6 @@
 ---
 description: "Adversarial-review workflow rules for multi-model dispatch, alternate model provider routing, post-remediation re-review, consensus-weighted findings, and remediation queue assembly"
-applyTo: '**'
+applyTo: 'docs/reviews/**,.github/skills/review/**,.github/skills/plan-review/**,.github/agents/**'
 ---
 
 # Adversarial Review Instructions

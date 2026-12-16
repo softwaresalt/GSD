@@ -1,6 +1,6 @@
 ---
 description: "GitHub-specific PR automation: local-review readiness verification, optional shadow review, and CI check monitoring"
-applyTo: '**'
+applyTo: '.github/skills/pr-lifecycle/**,.github/skills/fix-ci/**,.github/workflows/**,**/.copilot-tracking/pr/**'
 ---
 
 # GitHub PR Automation Instructions

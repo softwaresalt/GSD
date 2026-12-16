@@ -1,6 +1,6 @@
 ---
 description: "Release-observability workflow rules for monitoring plans, pre-deploy audits, post-deploy observation windows, and rollback readiness"
-applyTo: '**'
+applyTo: 'docs/closure/**,.github/skills/operational-closure/**,.github/skills/runtime-verification/**,.github/skills/pr-lifecycle/**'
 ---
 
 # Release Observability Instructions

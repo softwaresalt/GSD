@@ -478,9 +478,7 @@ func IsFoldedCorePack(packID string) bool {
 	return schemacontracts.FoldedCoreCapabilityPacks[packID]
 }
 
-// deriveSourceGlob builds the source glob across every source root declared in the
-// workspace profile structure block, falling back to the single SOURCE_DIR.
-func deriveSourceGlob(profile map[string]any, sourceDir, fileExt string) string {
+func profileSourceRoots(profile map[string]any) []string {
 	structure, _ := profile["structure"].(map[string]any)
 	rawRoots := toStrSlice(structure["source_dirs"])
 	if len(rawRoots) == 0 {
@@ -497,6 +495,13 @@ func deriveSourceGlob(profile map[string]any, sourceDir, fileExt string) string 
 			roots = append(roots, r)
 		}
 	}
+	return roots
+}
+
+// deriveSourceGlob builds the source glob across every source root declared in the
+// workspace profile structure block, falling back to the single SOURCE_DIR.
+func deriveSourceGlob(profile map[string]any, sourceDir, fileExt string) string {
+	roots := profileSourceRoots(profile)
 	ext := fileExt
 	if strings.ToLower(strOr(languagesPrimary(profile), "")) == "typescript" {
 		ext = "{ts,tsx}"
@@ -505,6 +510,23 @@ func deriveSourceGlob(profile map[string]any, sourceDir, fileExt string) string 
 		return "{" + strings.Join(roots, ",") + "}/**/*." + ext
 	}
 	return strings.TrimSuffix(strOr(sourceDir, "src"), "/") + "/**/*." + ext
+}
+
+func deriveCopilotReviewScope(profile map[string]any, sourceDir string) string {
+	roots := profileSourceRoots(profile)
+	if len(roots) == 0 {
+		roots = []string{strings.TrimSuffix(strings.TrimSpace(filepath.ToSlash(sourceDir)), "/")}
+	}
+	const reviewPaths = "docs/reviews/**,.github/skills/review/**,.github/skills/plan-review/**,.github/agents/**"
+	patterns := make([]string, 0, len(roots)+1)
+	for _, root := range roots {
+		if root == "." || !fs.ValidPath(root) || strings.ContainsAny(root, "\\:*?[]{}',\r\n") {
+			// A root-level or unknown layout must retain hosted review coverage.
+			return "**"
+		}
+		patterns = append(patterns, root+"/**")
+	}
+	return strings.Join(append(patterns, reviewPaths), ",")
 }
 
 func languagesPrimary(profile map[string]any) string {
@@ -597,6 +619,7 @@ func deriveTemplateVariablesContext(
 	}
 	// The rendered .env.local kbdb block is empty unless a recorded value supplies it.
 	setDef("KBDB_ENV_BLOCK", "")
+	setDef("BACKLOGIT_WORKSPACE_OVERRIDE", "")
 	setDef("PROJECT_NAME", filepath.Base(workspacePath))
 	setDef("DATE", time.Now().UTC().Format("2006-01-02"))
 	setDef("CIRCUIT_BREAKER_COOLDOWN", "5 minutes")
@@ -902,6 +925,7 @@ func deriveTemplateVariablesContext(
 	setDef("AGENTIC_CONFIG_GLOB", ".github/**,.vscode/**")
 	setDef("FILE_EXT", fileExtForLanguage(strOr(languages["primary"], "")))
 	setDef("SOURCE_GLOB", deriveSourceGlob(profile, vars["SOURCE_DIR"], vars["FILE_EXT"]))
+	setDef("COPILOT_REVIEW_SCOPE", deriveCopilotReviewScope(profile, vars["SOURCE_DIR"]))
 	secRules, secPatterns := securityDefaults(strOr(languages["primary"], ""))
 	setDef("SECURITY_CONFIG_RULES", secRules)
 	setDef("SECURITY_OWASP_PATTERNS", secPatterns)
@@ -1519,6 +1543,12 @@ func unsafeTemplateBlocker(srcPath, artifact string, err error) map[string]any {
 }
 
 func resolveSourceTemplate(gsdHome, workspacePath string, artifact map[string]any, homeBundle *bundle.Bundle) (string, string, string) {
+	if artifact["mode"] == "custom" {
+		return "", "", ""
+	}
+	if source, ok := artifact["template_source"].(string); ok {
+		return filepath.Join(gsdHome, filepath.FromSlash(source)), source, "template"
+	}
 	tmpl := strings.TrimSpace(fmt.Sprintf("%v", artifact["template"]))
 	if artifact["template"] == nil || tmpl == "" {
 		return "", "", ""
@@ -1960,7 +1990,7 @@ func checkCarryForwardConfig(workspacePath, gsdHome string) (map[string]any, []m
 	}}
 }
 
-func checkCopilotCodeReviewInstruction(report map[string]any, workspacePath string, manifest map[string]any, gsdHome string, readers ...installedArtifactReader) {
+func checkCopilotCodeReviewInstruction(report map[string]any, workspacePath, reviewScope string, readers ...installedArtifactReader) {
 	rel := ".github/instructions/copilot-code-review.instructions.md"
 	p := filepath.Join(workspacePath, filepath.FromSlash(rel))
 	raw, missing, err := installedReader(workspacePath, readers)(rel)
@@ -1985,8 +2015,9 @@ func checkCopilotCodeReviewInstruction(report map[string]any, workspacePath stri
 		if fm["excludeAgent"] != "cloud-agent" {
 			errs = append(errs, fmt.Sprintf("excludeAgent must be 'cloud-agent' (got %v)", fm["excludeAgent"]))
 		}
-		if fm["applyTo"] != "**" {
-			errs = append(errs, fmt.Sprintf("applyTo must be '**' (got %v)", fm["applyTo"]))
+		// Existing installed harnesses can still carry the previous global scope.
+		if fm["applyTo"] != reviewScope && fm["applyTo"] != "**" {
+			errs = append(errs, fmt.Sprintf("applyTo must be %q or legacy '**' (got %v)", reviewScope, fm["applyTo"]))
 		}
 	}
 	if unres := findUnresolvedPlaceholders(p, raw); len(unres) > 0 {
@@ -2721,10 +2752,14 @@ func VerifyWorkspaceMapContext(
 
 			srcPath, bundleRel, mode := resolveSourceTemplate(homeAbs, wsAbs, art, homeBundle)
 			if srcPath == "" || mode == "" {
+				reason := "template source could not be resolved deterministically"
+				if art["mode"] == "custom" {
+					reason = "workspace-owned artifact (mode: custom)"
+				}
 				skipped = append(skipped, map[string]any{
 					"path":     relPath,
 					"template": tmplStr,
-					"reason":   "template source could not be resolved deterministically",
+					"reason":   reason,
 				})
 				continue
 			}
@@ -2780,7 +2815,7 @@ func VerifyWorkspaceMapContext(
 			_ = os.MkdirAll(filepath.Dir(stagePath), 0o755)
 			srcContent := string(srcBytes)
 			var renderMode string
-			if strings.HasSuffix(srcPath, ".tmpl") || mode == "template" {
+			if mode == "template" {
 				artVars := composeArtifactVariables(variables, mrBlock, relPath, configAuthoritative, overridesMap)
 				outText, renderErr := RenderTemplateWithToolScopes(srcPath, srcContent, artVars, toolCtx)
 				if renderErr != nil {
@@ -2863,7 +2898,7 @@ func VerifyWorkspaceMapContext(
 	}
 	targetedChecks["adversarial_review_depth_guard"] = checkAdversarialReviewDepthGuard(readInstalled)
 
-	checkCopilotCodeReviewInstruction(report, wsAbs, manifest, homeAbs, readInstalled)
+	checkCopilotCodeReviewInstruction(report, wsAbs, variables["COPILOT_REVIEW_SCOPE"], readInstalled)
 	checkCapabilityPackEnforcement(report, wsAbs, manifest, config, readInstalled)
 	checkAgentSkillReferences(report, wsAbs, homeAbs, manifest, readInstalled)
 	cfCheck, cfWarnings := checkCarryForwardConfig(wsAbs, homeAbs)

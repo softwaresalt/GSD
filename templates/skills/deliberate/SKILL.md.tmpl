@@ -3,7 +3,7 @@ name: deliberate
 description: "Interactively deliberate on a request, feature, or chore — frame the problem, research options, compare trade-offs, and produce a decision artifact that links into the backlog queue"
 ---
 
-## Deliberate
+# Deliberate
 
 Explore WHAT to build and WHY through structured operator dialogue. Produces a
 decision artifact that captures the problem frame, research findings, evaluated
@@ -232,40 +232,40 @@ recommendation rationale.
 
 ### Phase 5: Write the Decision Artifact
 
-Produce the artifact with this structure:
+Produce the artifact with this structure, replacing the angle-bracket examples:
 
 ```markdown
 ---
-title: "{{TITLE}}"
-description: "{{ONE_LINE_DESCRIPTION}}"
-topic: "{{TOPIC}}"
-depth: "{{DEPTH}}"
+title: "<title>"
+description: "<one-line description>"
+topic: "<topic>"
+depth: "<depth>"
 decision_status: "decided|deferred|exploring"
 promoted_to: "plan|queue|both|none"
 linked_artifacts:
-  - "{{LINKED_PLAN_OR_QUEUE_PATH}}"
+  - "<linked plan or queue path>"
 tags:
-  - "{{TAG_1}}"
-  - "{{TAG_2}}"
+  - "<tag 1>"
+  - "<tag 2>"
 ---
 
 ## Problem Frame
 
-{{PROBLEM_DESCRIPTION}}
+<problem description>
 
 ## Research Findings
 
-{{RESEARCH_SUMMARY}}
+<research summary>
 
 ## Options Evaluated
 
-### Option A: {{NAME}}
+### Option A: <name>
 
-{{DESCRIPTION_PROS_CONS}}
+<description, pros, and cons>
 
-### Option B: {{NAME}}
+### Option B: <name>
 
-{{DESCRIPTION_PROS_CONS}}
+<description, pros, and cons>
 
 ## Trade-off Comparison
 
@@ -275,19 +275,19 @@ tags:
 
 ## Decision
 
-{{RECOMMENDATION_AND_RATIONALE}}
+<recommendation and rationale>
 
 ## Rejected Alternatives
 
-{{WHY_OTHER_OPTIONS_WERE_SET_ASIDE}}
+<why other options were set aside>
 
 ## Unresolved Questions
 
-{{ITEMS_NEEDING_FURTHER_INVESTIGATION}}
+<items needing further investigation>
 
 ## Risks and Mitigations
 
-{{KNOWN_RISKS_AND_MITIGATION_STRATEGIES}}
+<known risks and mitigation strategies>
 ```
 
 ## Quality Criteria

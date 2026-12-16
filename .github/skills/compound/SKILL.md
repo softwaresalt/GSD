@@ -50,41 +50,41 @@ Create the learnings file with YAML frontmatter:
 
 ```yaml
 ---
-title: "{{TITLE}}"
-description: "{{ONE_LINE_DESCRIPTION}}"
+title: "<title>"
+description: "<one-line description>"
 source: "docs/compound/{category}/{slug}-{YYYY-MM-DD}.md"
 doc_type: "learning"
-problem_type: "{{TYPE}}"
-category: "{{CATEGORY}}"
-component: "{{AFFECTED_COMPONENT}}"
-root_cause: "{{ROOT_CAUSE}}"
+problem_type: "<type>"
+category: "<category>"
+component: "<affected component>"
+root_cause: "<root cause>"
 resolution_type: "code_fix|config_change|dependency_update|workaround|design_change"
 severity: "critical|high|medium|low"
-message: "{{ERROR_MESSAGE_PATTERN}}"
-file_path: "{{PRIMARY_FILE}}"
+message: "<error message pattern>"
+file_path: "<primary file>"
 citations:
-  - "{{SOURCE_ARTIFACT_1}}"
-  - "{{SOURCE_ARTIFACT_2}}"
+  - "<source artifact 1>"
+  - "<source artifact 2>"
 tags:
-  - "{{TAG_1}}"
-  - "{{TAG_2}}"
+  - "<tag 1>"
+  - "<tag 2>"
 ---
 
 ## Problem
 
-{{PROBLEM_DESCRIPTION}}
+<problem description>
 
 ## Root Cause
 
-{{ROOT_CAUSE_ANALYSIS}}
+<root cause analysis>
 
 ## Resolution
 
-{{RESOLUTION_STEPS}}
+<resolution steps>
 
 ## Prevention
 
-{{HOW_TO_AVOID_IN_FUTURE}}
+<how to avoid this in future>
 ```
 
 `source` is this document's own repo-relative path — the same path the

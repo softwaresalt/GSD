@@ -50,6 +50,9 @@ narration is not required:
 
 ## Workflow
 
+For GitHub-hosted pull requests, open and read
+`.github/instructions/github-pr-automation.instructions.md` before PR or CI work.
+
 ### `74AF1E14` Single-Branch vs Split Dispatch (read first)
 
 Resolve `workflow.pr_mode` before touching the PR:
@@ -70,14 +73,14 @@ otherwise run the same command without `--linux-ci` and retain the profile's
 build/lint checks. Do this for pre-PR creation, after a review or CI repair
 converges, and
 for final hosted-review verification, and never run a redundant standalone
-full `go test ./...` immediately before or after pre-PR. A code change that
-creates a new converged `HEAD` requires one new invocation for that new `HEAD`.
-Targeted package, file, or test-name checks remain allowed while repairing a
-review or CI finding. Until canonical pre-PR implements them, run
-`gsd gate pre-review` and the workspace Markdown lint command as separate
-required gates. A valid unchanged code-relevant-tree reuse must report
-`PRE_PR_RECEIPT_REUSED`; retain that attestation while the command's fast
-non-code hygiene checks continue.
+full `go test ./...` / `go test ./...` immediately before or after pre-PR. A
+code change that creates a new converged `HEAD` requires one new invocation
+for that new `HEAD`. Targeted package, file, or test-name checks remain allowed
+while repairing a review or CI finding. Until canonical pre-PR implements them,
+run `gsd gate pre-review` and the workspace Markdown lint command as separate
+required gates. A valid unchanged code-relevant-tree
+reuse must report `PRE_PR_RECEIPT_REUSED`; retain that attestation while the
+command's fast non-code hygiene checks continue.
 
 For `ZERO_EDGE_FLAKE_RECOVERED`, all host and Linux lanes finish before
 receipt evidence is captured. Use PR review notes, no stash write. For legacy
@@ -161,9 +164,9 @@ Steps 3c and 6b, which remains the complete hosted-review inventory.
    once the repair converges, a successful
    canonical converged-head pre-PR result for the current `HEAD`. Never replace
    that rerun with a
-   redundant standalone full `go test ./...`. Documentation-only/backlog-only
-   fixes may record full-suite non-applicability. Halt on missing or failed
-   evidence.
+   redundant standalone full `go test ./...` / `go test ./...`.
+   Documentation-only/backlog-only fixes may record full-suite
+   non-applicability. Halt on missing or failed evidence.
 7. Keep the PR description and review context aligned with the latest
    branch state.
 8. **Out-of-scope disposition (P-021 C2/C3)**: only a genuine P0/P1

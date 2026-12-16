@@ -69,6 +69,14 @@ not waive containment at the workspace boundary or real worker races.
 
 ## Development Workflow
 
+Edit generated harness instructions and skills in `templates/`, not their
+installed copies. From the repository root, build with
+`go build -o .bin/gsd.exe ./cmd/gsd`, then run
+`.\.bin\gsd.exe render-self --workspace .` to regenerate the installed copies,
+manifest hashes, and asset bundle. Run `render-self --workspace . --check` with
+the same executable to check for drift. Manifest entries marked `mode: custom`
+and entries without a template source are workspace-owned; edit those directly.
+
 1. Identify the template to create or modify
 2. Ensure the template works for at least 3 different technology profiles
 3. Update the variable resolution table in install-harness SKILL.md

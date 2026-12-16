@@ -1,6 +1,6 @@
 ---
 description: "GitHub-specific PR automation: local-review readiness verification, optional shadow review, and CI check monitoring"
-applyTo: '**'
+applyTo: '.github/skills/pr-lifecycle/**,.github/skills/fix-ci/**,.github/workflows/**,**/.copilot-tracking/pr/**'
 ---
 
 # GitHub PR Automation Instructions
@@ -25,11 +25,11 @@ After the End-of-Ship Adversarial Review converges, run
 exactly once for the converged `HEAD` when the resolved stack registers an
 isolated Linux adapter. Otherwise omit `--linux-ci` and retain the profile's
 build/lint checks; never add a redundant standalone full
-`go test ./...` immediately before or after it. Targeted repair checks remain
-allowed; a code change requires fresh review convergence and one canonical run
-for the new `HEAD`. Until canonical pre-PR implements them, run
-`gsd gate pre-review` and the workspace Markdown lint command as separate
-required gates.
+`go test ./...` / `go test ./...` immediately before or after it. Targeted
+repair checks remain allowed; a code change requires fresh review convergence
+and one canonical run for the new `HEAD`. Until canonical pre-PR implements
+them, run `gsd gate pre-review` and the workspace Markdown lint command as
+separate required gates.
 
 Keep `PRE_PR_RECEIPT_REUSED`; fast hygiene checks still execute.
 For `ZERO_EDGE_FLAKE_RECOVERED`, all host and Linux lanes finish before

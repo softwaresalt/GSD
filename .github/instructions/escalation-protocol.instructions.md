@@ -1,6 +1,6 @@
 ---
 description: "Telemetry-driven auto-escalation protocol (P-013.6) — the escalation-payload contract, the config-resolved escalation route, and the single canonical ESCALATION_DEGRADED definition shared by Stage and Ship"
-applyTo: '**'
+applyTo: '.gsd/config.yaml,.github/agents/**,.github/skills/gsd-interview-me/**'
 ---
 
 # Escalation Protocol Instructions
@@ -139,35 +139,22 @@ The escalation route resolves via a role-scoped precedence:
    **never** to the legacy flat route below; an explicit nested override
    never silently defers to the shared legacy route.
 3. **Legacy flat fallback (DEPRECATED)**: when the acting role has no nested
-   `escalation` override, `model_routing.escalation` (the pre-F02FD596 flat,
-   role-agnostic route) resolves instead, with a deprecation notice. This
-   workspace's `.gsd/config.yaml` declares no legacy flat `escalation`, so this
-   fallback is inactive here. Whether it is active for a role in another
-   installed workspace depends on whether a nested override is declared for
-   that role — check `model_routing.<role>.escalation` at session-start reload
-   time (H6) rather than assuming either shape from this static instruction
-   text.
+   `escalation` override, `model_routing.escalation`
+   (`gemini-4-carbon` / `google` / `high`
+   — the pre-F02FD596 flat, role-agnostic route) resolves instead, with a
+   deprecation notice. This is retained, unremoved, for backward
+   compatibility. Whether this fallback is actually active for the acting
+   role in this installed workspace depends on whether a nested override is
+   declared for that role — check `model_routing.<role>.escalation` at
+   session-start reload time (H6) rather than assuming either shape from this
+   static instruction text, which describes the general precedence rule for
+   any workspace, not a fixed installed fact about this one.
 4. **Tier3 fallback**: any field still unresolved after (1)-(3) falls back
-   per-field to `model_routing.tier3`. This workspace's `tier3` is a mapping
-   (`model_family = gemini-4-carbon`, `model_provider = google`,
-   `reasoning_effort = high`, `context_tier = long_context`), so provider and
-   reasoning effort resolve to those values rather than empty via fallback. An
-   unresolved escalation
-   `context_tier` falls back the same way, per field, to
-   `model_routing.tier3.context_tier`, and then to the terminal default
+   per-field to `model_routing.tier3`
+   (`gemini-4-carbon` / `google` / `high`).
+   An unresolved escalation `context_tier` falls back the same way, per field,
+   to `model_routing.tier3.context_tier`, and then to the terminal default
    `default` when `tier3` declares none.
-
-**This workspace's current routes** (`.gsd/config.yaml`, `schema_version:
-"1.5.0"`, no `escalation.chain`): the Stage role route is `gemini-4-carbon` /
-`google` / `medium` / `long_context` with nested `stage.escalation`
-`gpt-6.2-sol` / `openai` / `high` / `long_context`; the Ship role route is
-`mai-code-2` / `microsoft` / `high` / `long_context` with nested
-`ship.escalation` `gpt-6.2-sol` / `openai` / `medium` / `long_context`. Both
-roles therefore resolve a direct nested route (chain-free), each a distinct
-vendor/family from its own role route, so the handoff can provide genuinely
-independent analysis rather than a same-route no-op. A chain-free route has no
-next level to advance to: passing its family via `--unavailable` yields
-`ESCALATION_DEGRADED: chain-exhausted`.
 
 This mirrors the P-013.5 `stage`/`ship` role-route fallback pattern: a
 targeted override, never a parallel tier taxonomy.

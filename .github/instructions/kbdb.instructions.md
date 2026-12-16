@@ -1,6 +1,6 @@
 ---
 description: "KBDB workflow rules for indexed local documentation search, semantic retrieval, and doc-graph traversal"
-applyTo: '**'
+applyTo: '.kbdb/**,.gsd/workspace-profile.yaml,.github/agents/**,.github/skills/**'
 ---
 
 # KBDB Instructions
@@ -87,9 +87,9 @@ Documentation sources are configured at `.kbdb/config/sources.yaml`. This file d
 local paths, Git repositories, and URLs kbdb indexes. Agents should not modify this file
 unless the task is specifically to manage doc sources.
 
-Invoke the workspace-local binary at `.\.bin\kbdb.exe` on Windows or
-`./.bin/kbdb` on POSIX systems. PATH and `.kbdb/bin/` lookup are legacy
-compatibility paths, not the recommended dependency contract.
+Invoke the workspace-local executable at `.bin/kbdb.exe` (normally
+`.bin/kbdb` or `.bin/kbdb.exe`). A PATH lookup is legacy compatibility, not the
+recommended dependency path.
 
 The local sentence-transformer embedding model used for offline vector search is
 configured via the `KBDB_EMBED_MODEL_DIR` environment variable, set in the

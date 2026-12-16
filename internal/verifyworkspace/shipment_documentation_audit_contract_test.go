@@ -166,8 +166,13 @@ func TestAuditInstructionIsTechnologyAgnostic(t *testing.T) {
 	}
 	for _, rel := range auditInstructionPair.both() {
 		content := auditRequireInstruction(t, rel)
+		// The editor's applyTo routing is not part of the normative audit text.
+		_, body, ok := strings.Cut(content, "\n---\n")
+		if !ok {
+			t.Fatalf("A6: %s has no frontmatter boundary", rel)
+		}
 		for _, re := range forbidden {
-			if loc := re.FindString(content); loc != "" {
+			if loc := re.FindString(body); loc != "" {
 				t.Errorf("A6: %s carries stack/IDE/provider token %q", rel, loc)
 			}
 		}

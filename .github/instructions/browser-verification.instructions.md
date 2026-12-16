@@ -1,6 +1,6 @@
 ---
 description: "Browser-verification workflow rules for server readiness, route selection, headed/headless choice, and human checkpoints"
-applyTo: '**'
+applyTo: 'docs/closure/**,.github/skills/operational-closure/**,.github/skills/runtime-verification/**,.github/skills/pr-lifecycle/**'
 ---
 
 # Browser Verification Instructions

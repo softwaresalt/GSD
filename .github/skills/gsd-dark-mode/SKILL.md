@@ -153,8 +153,8 @@ Enforce the two-speed review and test cadence across Stage and Ship (`workflow.p
      worktree. Workers may edit only their complete `owned_paths` and MUST NOT
      invoke Git or backlog tools, mutate `.gsd/**` or
      `.backlogit/**`, stage, commit, or push. For a Fix-DAG worker,
-     edit-only means read and edit owned paths only: no shell, process execution, test,
-     build, lint, Git, backlog, staging, commit, or push.
+     edit-only means read and edit owned paths only: no shell, process
+     execution, test, build, lint, Git, backlog, staging, commit, or push.
      Before dispatch, Ship captures an attributable pre-wave tracked-and-untracked snapshot
      bound to worker identities, nodes, and
      complete `owned_paths`; it records tracked state and content hashes and
@@ -180,10 +180,10 @@ Enforce the two-speed review and test cadence across Stage and Ship (`workflow.p
      verify-workspace, and line-ending checks. Until canonical pre-PR implements
      them, run `gsd gate pre-review` and the workspace Markdown lint command as
      separate required gates. Never add a redundant
-     standalone full `go test ./...` immediately before or after it; targeted
-     repair checks remain allowed. If a code-changing review fix advances `HEAD`,
-     rerun the End-of-Ship Adversarial Review to convergence and then rerun
-     canonical pre-PR exactly once for the new converged `HEAD`.
+     standalone full `go test ./...` / `go test ./...` immediately before or
+     after it; targeted repair checks remain allowed. If a code-changing review
+     fix advances `HEAD`, rerun the End-of-Ship Adversarial Review to convergence
+     and then rerun canonical pre-PR exactly once for the new converged `HEAD`.
 
 ### Converged-Head Receipt and Recovery Handling
 

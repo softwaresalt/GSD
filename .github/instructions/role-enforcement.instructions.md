@@ -1,6 +1,6 @@
 ---
 description: "Role enforcement protocol — prevents agents from operating outside their declared Role Boundary in the two-agent Stage/Ship workflow model"
-applyTo: '**'
+applyTo: '.github/agents/**,.backlogit/**,.backlog/**'
 ---
 
 # Role Enforcement Instructions

@@ -40,7 +40,7 @@ Report which runtime surface is being verified and the `PASS` / `PASS_WITH_FOLLO
 part of the verification path, state the question and the decision required in the
 session output and STOP until the operator replies; never proceed on an assumed answer.
 
-When verifying browser-visible UI flows, also follow
+When verifying browser-visible UI flows, open and follow
 `.github/instructions/browser-verification.instructions.md`: verify server
 availability first, choose headed vs headless mode intentionally, derive routes
 from changed surfaces, and call out explicit human checkpoints for external
