@@ -269,7 +269,7 @@ if [[ "$AGENT_TEMP_DIR" == "$DEFAULT_AGENT_TEMP_DIR" ]] && command -v find >/dev
 	while IFS= read -r -d '' stale; do
 		find "$stale" -depth -delete || echo "Warning: unable to prune stale runtime temp directory: $stale" >&2
 	done < <(find "$AGENT_TEMP_DIR" -mindepth 1 -maxdepth 1 -type d -mtime +6 \
-		\( -name 'go-build*' -o -name 'gsd-ci-check-*' -o -name 'tmp-*' -o -name 'gocache' -o -name 'golangci-lint' \) -print0)
+		\( -name 'go-build*' -o -name 'gsd-ci-check-*' -o -name 'tmp-*' \) -print0)
 fi
 
 export AGENT_TEMP_DIR

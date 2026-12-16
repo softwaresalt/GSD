@@ -283,13 +283,10 @@ P-011 Carry-forward commit handling and the P-021 capture-only exception remain 
    `PRE_PR_RECEIPT_REUSED` instead of rerunning the full suite; retain its
    attestation while still allowing the fast hygiene checks to execute.
 
-   A `ZERO_EDGE_FLAKE_RECOVERED` event is a post-suite recovery signal: pre-PR
-   must finish every host and Linux lane before any qualifying `P-021 C2` stash
-   entry is created. For genuine out-of-scope P0/P1 product/correctness defects,
-   Ship carries forward and commits that entry plus cited residual-risk evidence
-   before PR readiness. P2/P3/advisory observations stay in PR review notes,
-   with no stash write. Never mutate `.backlogit/` state mid-suite. A required
-   capture failure or omitted carry-forward commit is a hard pre-PR failure.
+   For `ZERO_EDGE_FLAKE_RECOVERED`, all host and Linux lanes finish before
+   recovery evidence is captured in the receipt. Record it in PR review notes
+   without a stash write. For legacy receipts that cite a stash, carry forward
+   and commit the generated stash evidence before reuse.
 
 **Out-of-scope findings do not by themselves block readiness**: apply P-021 C2 capture only to genuine P0/P1 product/correctness defects and cite their IDs in `Follow-ups`. Keep P2/P3/advisory observations in PR review notes without a stash write. Neither disposition clears independent in-scope P0/P1 blockers or machine-readable gate contradictions; absent those blockers, use `READY_WITH_FOLLOWUPS` with explicit review notes or residual-risk handling.
 
@@ -341,9 +338,8 @@ Run this audit **once per shipment**, after all tasks in the derived executable 
    resulting candidate, including adapter-qualified converged pre-PR with
    `--linux-ci` only when an isolated Linux adapter is registered; never
    substitute a standalone full `go test ./...`. A matching receipt may report
-   `PRE_PR_RECEIPT_REUSED`. Carry forward and commit every post-suite
-   `ZERO_EDGE_FLAKE_RECOVERED` stash capture and its cited residual-risk
-   document before PR readiness. Documentation-only and backlog-only PRs may
+   `PRE_PR_RECEIPT_REUSED`. Record post-suite recovery evidence in PR notes
+   before readiness. Documentation-only and backlog-only PRs may
    record full-suite non-applicability instead. Capture the command and
    successful result, or non-applicability rationale, in PR readiness evidence.
 2. **TOPOLOGY_GATE: lifecycle (before PR creation)** — before pushing the branch and invoking `pr-lifecycle` below, run

@@ -47,9 +47,10 @@ current working directory tree.
 
 ### Threat Model & Review Scope
 
-Review blockers must address real workspace-root path escapes from untrusted
-inputs, secret leakage, destructive Git/backlog data loss, concurrency bugs
-between the harness's own workers, or broken CLI/schema contracts. A local
+Real application and harness security, correctness, and data-loss defects can
+block review. Examples include workspace-root escapes from untrusted inputs,
+secret leaks, destructive Git/backlog data loss, real worker races, and broken
+CLI/schema contracts. A local
 attacker racing symlinks, hardlinks, or NTFS reparse points *within* harness
 state, documentation, or backlog directories against the user's own CLI is
 outside this workspace threat model and must not be raised as a review

@@ -287,14 +287,12 @@ the repaired candidate.
 
 When the canonical pre-PR receipt is valid for the unchanged code-relevant tree,
 `gsd workflow pre-pr` may report `PRE_PR_RECEIPT_REUSED`; retain that attestation
-instead of rerunning the full suite. Fast hygiene checks still execute. A
-`ZERO_EDGE_FLAKE_RECOVERED` event is a post-suite recovery signal: pre-PR must
-finish every host and Linux lane before any qualifying `P-021 C2` stash entry is
-created. For genuine out-of-scope P0/P1 product/correctness defects, Ship
-carries forward and commits that entry plus cited residual-risk evidence.
-P2/P3/advisory observations stay in PR review notes with no stash write.
-Never mutate `{{BACKLOG_DIRECTORY}}/` state mid-suite. A required capture
-failure or omitted carry-forward commit is a hard pre-PR failure.
+instead of rerunning the full suite. Fast hygiene checks still execute.
+
+For `ZERO_EDGE_FLAKE_RECOVERED`, all host and Linux lanes finish before
+recovery evidence is captured in the receipt. Record it in PR review notes
+without a stash write. For legacy receipts that cite a stash, carry forward
+and commit the generated stash evidence before reuse.
 
 ### Review-Fix Remediation Handoff (`MaxReviewFixCycles = 2`)
 
@@ -342,9 +340,8 @@ After all tasks in the queue are complete and Step 4.4's canonical pre-PR run
    candidate, including adapter-qualified converged pre-PR with `--linux-ci`
    only when an isolated Linux adapter is registered; do not invoke a standalone
    full `{{TEST_COMMAND}}` / `go test ./...`. A matching receipt may return
-   `PRE_PR_RECEIPT_REUSED`. Carry forward and commit every post-suite
-   `ZERO_EDGE_FLAKE_RECOVERED` stash capture and its cited residual-risk document
-   before PR readiness.
+   `PRE_PR_RECEIPT_REUSED`. Record post-suite recovery evidence in PR notes
+   before readiness.
 1a. **TOPOLOGY_GATE: lifecycle (before pre-PR verification)** — if the `pipeline-topology` gate is installed for this workspace,
     before running the canonical pre-PR command, run
     `gsd gate pipeline-topology --mode agent --shipment {shipment_id} --phase lifecycle --json`. Exit 0 proceeds;

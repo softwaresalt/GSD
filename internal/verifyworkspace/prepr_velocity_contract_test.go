@@ -25,6 +25,7 @@ var (
 	prePRConvergedReviewHeadRE      = regexp.MustCompile(`(?i)\breview\b[^.;\n]{0,120}\bconverg(?:e|es|ed|ing|ence)\b[^.;\n]{0,180}\b(?:that|this)\s+head\b|\b(?:that|this)\s+head\b[^.;\n]{0,180}\breview\b[^.;\n]{0,120}\bconverg(?:e|es|ed|ing|ence)\b`)
 	prePRReceiptReuseRE             = regexp.MustCompile(`\bPRE_PR_RECEIPT_REUSED\b`)
 	prePRZeroEdgeRecoveryRE         = regexp.MustCompile(`\bZERO_EDGE_FLAKE_RECOVERED\b`)
+	prePRRecoveryNotesOnlyRE        = regexp.MustCompile(`(?i)\bPR review notes\b[^.]{0,40}\b(?:no|without a) stash write\b`)
 	prePRCanonicalRunRE             = regexp.MustCompile(`(?i)\b(?:run|rerun|execute|route|routes|must route)\b[^.;\n]{0,180}\b(?:canonical|converged|pre-pr|full[- ]suite|full regression)\b|\b(?:canonical|converged)[^.;\n]{0,180}\b(?:exactly once|pre-pr|full[- ]suite|full regression)\b`)
 	prePRExactlyOnceRE              = regexp.MustCompile(`(?i)\bgsd\s+workflow\s+pre-pr\b[^.;\n]{0,320}\s--linux-ci\b[^.;\n]{0,160}\bexactly once\b|\bexactly once\b[^.;\n]{0,160}\bgsd\s+workflow\s+pre-pr\b[^.;\n]{0,320}\s--linux-ci\b`)
 	prePRRedundantFullRE            = regexp.MustCompile(`(?i)\b(?:redundant|standalone|separate|duplicate)\b[^.;\n]{0,100}\b(?:full[- ](?:suite|test|regression)|configured_test_command|standalone_suite_command)\b`)
@@ -555,6 +556,16 @@ func TestPrePRVelocityTemplateMirrorParity(t *testing.T) {
 				pair.template: rendered,
 				pair.mirror:   string(mirrorRaw),
 			} {
+				notesOnly := false
+				for _, paragraph := range prePRVelocityOperativeParagraphs(raw) {
+					if prePRZeroEdgeRecoveryRE.MatchString(paragraph) && prePRRecoveryNotesOnlyRE.MatchString(paragraph) {
+						notesOnly = true
+						break
+					}
+				}
+				if !notesOnly {
+					t.Errorf("%s must route new zero-edge recoveries to PR review notes without a stash write", surface)
+				}
 				if !prePRAdapterQualificationRE.MatchString(raw) {
 					t.Fatalf("%s contract failed: missing adapter-qualified isolated-Linux selection guard", surface)
 				}

@@ -35,13 +35,15 @@ func TestStartupPrunesOnlyStaleDefaultTempDirectories(t *testing.T) {
 			stale := filepath.Join(tmp, "go-build-stale")
 			recent := filepath.Join(tmp, "go-build-recent")
 			unrelated := filepath.Join(tmp, "operator-data")
-			for _, dir := range []string{stale, recent, unrelated} {
+			goCache := filepath.Join(tmp, "gocache")
+			lintCache := filepath.Join(tmp, "golangci-lint")
+			for _, dir := range []string{stale, recent, unrelated, goCache, lintCache} {
 				if err := os.MkdirAll(dir, 0o700); err != nil {
 					t.Fatal(err)
 				}
 			}
 			aged := time.Now().Add(-9 * 24 * time.Hour)
-			for _, dir := range []string{stale, unrelated} {
+			for _, dir := range []string{stale, unrelated, goCache, lintCache} {
 				if err := os.Chtimes(dir, aged, aged); err != nil {
 					t.Fatal(err)
 				}
@@ -63,7 +65,7 @@ func TestStartupPrunesOnlyStaleDefaultTempDirectories(t *testing.T) {
 			if _, err := os.Stat(stale); !os.IsNotExist(err) {
 				t.Fatalf("stale temp remains: %v", err)
 			}
-			for _, dir := range []string{recent, unrelated} {
+			for _, dir := range []string{recent, unrelated, goCache, lintCache} {
 				if _, err := os.Stat(dir); err != nil {
 					t.Fatalf("non-stale or unrelated temp removed: %s: %v", dir, err)
 				}

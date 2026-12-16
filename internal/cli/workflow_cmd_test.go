@@ -3228,6 +3228,18 @@ func TestWorkflowPrePRTreeSHAReceiptReuseBinding(t *testing.T) {
 	if err != nil || reusable {
 		t.Fatalf("unpersisted recovery disposition reused: reusable=%v err=%v", reusable, err)
 	}
+	receipt.ZeroEdgeRecoveries[0].Disposition = workflowFlakeReviewNotes
+	reusable, err = workflowPrePRReceiptReusable(context.Background(), workspace, receipt, identity)
+	if err != nil || !reusable {
+		t.Fatalf("notes-only recovery required a stash entry: reusable=%v err=%v", reusable, err)
+	}
+	changedIdentity := identity
+	changedIdentity.CodeTreeDigest = strings.Repeat("c", 64)
+	reusable, err = workflowPrePRReceiptReusable(context.Background(), workspace, receipt, changedIdentity)
+	if err != nil || reusable {
+		t.Fatalf("notes-only recovery accepted a changed tree: reusable=%v err=%v", reusable, err)
+	}
+	receipt.ZeroEdgeRecoveries[0].Disposition = ""
 	receipt.DeferredStashID = "A1B2C3D4"
 	receipt.DeferredStashFeature = "249-F"
 	receipt.ResidualRiskCitation = "P-021 C3 residual risk: zero-edge flake recoveries were deferred to stash A1B2C3D4 for Stage deliberation"
@@ -4460,7 +4472,8 @@ func TestWorkflowZeroEdgeFlakeRetry(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if !result.Recovered || result.Telemetry.Event != "ZERO_EDGE_FLAKE_RECOVERED" {
+				if !result.Recovered || result.Telemetry.Event != "ZERO_EDGE_FLAKE_RECOVERED" ||
+					result.Telemetry.Disposition != workflowFlakeReviewNotes || result.Telemetry.StashID != "" {
 					t.Fatalf("recovery result = %#v", result)
 				}
 				if len(runner.specs) != 1 || len(other.specs) != 0 {
@@ -4864,198 +4877,6 @@ func TestWorkflowZeroEdgeFlakeRetry(t *testing.T) {
 		})
 	})
 
-	recovery := workflowZeroEdgeFlakeRecovery{
-		Event: "ZERO_EDGE_FLAKE_RECOVERED", Lane: "wsl",
-		Package: "./internal/untouched", RedactedExcerpt: "flake recovered",
-	}
-	captureRequest := func(t *testing.T, marker string) workflowDeferredFlakeCaptureRequest {
-		t.Helper()
-		return workflowDeferredFlakeCaptureRequest{
-			Marker: marker, Workspace: t.TempDir(), ShipmentID: "255-S",
-			FeatureID: "247-F", TaskIDs: []string{"255.001-T"},
-			PRNumber: "N/A", ReviewThreadID: "N/A",
-			Head: "head", MergeBase: "base", AllLanesComplete: true,
-			Recoveries: []workflowZeroEdgeFlakeRecovery{recovery},
-		}
-	}
-
-	t.Run("DeferredCaptureWaitsForAllLanes", func(t *testing.T) {
-		marker := "R11-ZERO-EDGE:DeferredCaptureWaitsForAllLanes"
-		req := captureRequest(t, marker)
-		req.AllLanesComplete = false
-		resolved := false
-		req.ResolveBacklogit = func(string) (shipmentclose.ResolvedBinary, error) {
-			resolved = true
-			return shipmentclose.ResolvedBinary{}, nil
-		}
-		requireWorkflowProductionStubPanic(t, marker, func() {
-			if _, err := captureWorkflowDeferredFlake(context.Background(), req); err == nil {
-				t.Fatal("capture ran before all lanes completed")
-			}
-			if resolved {
-				t.Fatal("backlogit was resolved before all lanes completed")
-			}
-		})
-	})
-
-	t.Run("DeferredCapturePayloadAndCitation", func(t *testing.T) {
-		marker := "R11-ZERO-EDGE:DeferredCapturePayloadAndCitation"
-		req := captureRequest(t, marker)
-		resolvedWorkspace := ""
-		var executed ops.ExecSpec
-		source := filepath.Join(req.Workspace, ".bin", "backlogit.exe")
-		resolved := createWorkflowFakeBacklogit(t, source, "fake-backlogit")
-		req.ResolveBacklogit = func(workspace string) (shipmentclose.ResolvedBinary, error) {
-			resolvedWorkspace = workspace
-			return resolved, nil
-		}
-		req.ExecuteBacklogit = func(_ context.Context, spec ops.ExecSpec) (ops.ExecResult, error) {
-			executed = spec
-			pinned, err := os.ReadFile(spec.Argv[0])
-			if err != nil {
-				t.Fatalf("pinned backlogit did not exist during execution: %v", err)
-			}
-			if string(pinned) != "fake-backlogit" {
-				t.Fatalf("pinned backlogit bytes = %q", pinned)
-			}
-			if err := os.WriteFile(source, []byte("replaced-after-pin"), 0o700); err != nil {
-				t.Fatal(err)
-			}
-			line := []byte(`{"id":"A1B2C3D4","priority":"high","kind":"bug","text":` +
-				strconv.Quote(executed.Argv[len(executed.Argv)-1]) + "}")
-			writeWorkflowHarnessFile(
-				t, req.Workspace, ".backlogit/stash.jsonl", string(line)+"\n",
-			)
-			return ops.ExecResult{Stdout: []byte(`{"stash_id":"A1B2C3D4"}`)}, nil
-		}
-		requireWorkflowProductionStubPanic(t, marker, func() {
-			result, err := captureWorkflowDeferredFlake(context.Background(), req)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if resolvedWorkspace != req.Workspace || result.StashID == "" {
-				t.Fatalf("workspace resolution or capture failed: workspace=%q result=%#v", resolvedWorkspace, result)
-			}
-			argv := strings.Join(executed.Argv, " ")
-			for _, want := range []string{
-				"stash add --", "DEFERRED SCOPE EXPANSION", "P-021 C1",
-				"P-021 C1 rationale:", "expansion statement:", "source refs:",
-				"feature 247-F", "task 255.001-T", "PR N/A", "review-thread N/A",
-				"requires deliberation: true", "kind: bug", "provisional priority: high",
-				"255-S", "./internal/untouched", "bounded redacted failure excerpt:",
-			} {
-				if !strings.Contains(argv, want) {
-					t.Fatalf("capture argv missing %q: %q", want, argv)
-				}
-			}
-			if !strings.Contains(result.ResidualRiskCitation, "P-021 C3") ||
-				!strings.Contains(result.ResidualRiskCitation, result.StashID) {
-				t.Fatalf("residual-risk citation = %q", result.ResidualRiskCitation)
-			}
-			if result.FeatureID != req.FeatureID {
-				t.Fatalf("captured feature ID = %q", result.FeatureID)
-			}
-			sum := sha256.Sum256([]byte(
-				`{"id":"A1B2C3D4","priority":"high","kind":"bug","text":` +
-					strconv.Quote(executed.Argv[len(executed.Argv)-1]) + "}",
-			))
-			if result.StashLineSHA256 != fmt.Sprintf("%x", sum[:]) {
-				t.Fatalf("stash line digest = %q", result.StashLineSHA256)
-			}
-			if executed.Argv[0] == source ||
-				!strings.Contains(executed.Argv[0], filepath.Join(".gsd", "runtime", "tmp")) {
-				t.Fatalf("backlogit was not executed from a private pinned copy: %q", executed.Argv[0])
-			}
-			if _, err := os.Lstat(executed.Argv[0]); !os.IsNotExist(err) {
-				t.Fatalf("pinned backlogit was not cleaned: %v", err)
-			}
-		})
-	})
-
-	t.Run("DeferredCaptureErrorFailsClosed", func(t *testing.T) {
-		marker := "R11-ZERO-EDGE:DeferredCaptureErrorFailsClosed"
-		req := captureRequest(t, marker)
-		resolved := createWorkflowFakeBacklogit(
-			t, filepath.Join(req.Workspace, ".bin", "backlogit.exe"), "fake-backlogit-error",
-		)
-		req.ResolveBacklogit = func(workspace string) (shipmentclose.ResolvedBinary, error) {
-			return resolved, nil
-		}
-		req.ExecuteBacklogit = func(context.Context, ops.ExecSpec) (ops.ExecResult, error) {
-			return ops.ExecResult{ExitCode: 1, Stderr: []byte("capture failed")}, nil
-		}
-		requireWorkflowProductionStubPanic(t, marker, func() {
-			if _, err := captureWorkflowDeferredFlake(context.Background(), req); err == nil {
-				t.Fatal("stash capture failure was not fatal")
-			}
-		})
-	})
-}
-
-func TestWorkflowDeferredBacklogitResolverIsWorkspaceLocalAndRegular(t *testing.T) {
-	workspace := t.TempDir()
-	local := filepath.Join(workspace, ".bin", "backlogit.exe")
-	resolved := createWorkflowFakeBacklogit(t, local, "local")
-	t.Setenv("GSD_BACKLOGIT_BIN", local)
-	got, err := workflowResolveBacklogitForDeferredCapture(workspace)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got != resolved {
-		t.Fatalf("resolved = %#v, want %#v", got, resolved)
-	}
-
-	external := filepath.Join(t.TempDir(), "backlogit.exe")
-	createWorkflowFakeBacklogit(t, external, "external")
-	t.Setenv("GSD_BACKLOGIT_BIN", external)
-	if _, err := workflowResolveBacklogitForDeferredCapture(workspace); err == nil {
-		t.Fatal("workspace-external backlogit was resolved")
-	}
-
-	link := filepath.Join(workspace, "backlogit-link.exe")
-	if err := os.Symlink(local, link); err != nil {
-		t.Skipf("symlink creation unavailable: %v", err)
-	}
-	t.Setenv("GSD_BACKLOGIT_BIN", link)
-	if _, err := workflowResolveBacklogitForDeferredCapture(workspace); err == nil {
-		t.Fatal("link backlogit was resolved")
-	}
-}
-
-func TestWorkflowDeferredBacklogitPinRejectsLinkedTempRoot(t *testing.T) {
-	workspace := t.TempDir()
-	source := filepath.Join(workspace, ".bin", "backlogit.exe")
-	resolved := createWorkflowFakeBacklogit(t, source, "backlogit")
-	runtimeRoot := filepath.Join(workspace, ".gsd", "runtime")
-	if err := os.MkdirAll(runtimeRoot, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	outside := t.TempDir()
-	tmp := filepath.Join(runtimeRoot, "tmp")
-	linkErr := os.Symlink(outside, tmp)
-	if linkErr != nil && runtime.GOOS == "windows" {
-		output, junctionErr := exec.Command("cmd", "/c", "mklink", "/J", tmp, outside).CombinedOutput()
-		if junctionErr != nil {
-			t.Skipf("directory symlink and junction unavailable: symlink=%v junction=%v: %s", linkErr, junctionErr, output)
-		}
-	} else if linkErr != nil {
-		t.Skipf("directory symlink unavailable: %v", linkErr)
-	}
-
-	pinned, cleanup, err := workflowPinBacklogitForDeferredCapture(workspace, resolved)
-	if err == nil {
-		if cleanup != nil {
-			_ = cleanup()
-		}
-		t.Fatalf("pin succeeded through linked temp root: %q", pinned)
-	}
-	entries, readErr := os.ReadDir(outside)
-	if readErr != nil {
-		t.Fatal(readErr)
-	}
-	if len(entries) != 0 {
-		t.Fatalf("pin wrote outside the workspace: %v", entries)
-	}
 }
 
 func TestWorkflowZeroEdgeHarnessStructure(t *testing.T) {
@@ -5071,9 +4892,6 @@ func TestWorkflowZeroEdgeHarnessStructure(t *testing.T) {
 		"R11-ZERO-EDGE:ChangedPackageFailsClosed",
 		"R11-ZERO-EDGE:RetryFailureFailsClosed",
 		"R11-ZERO-EDGE:RecoveryTelemetryRedactedAndBounded",
-		"R11-ZERO-EDGE:DeferredCaptureWaitsForAllLanes",
-		"R11-ZERO-EDGE:DeferredCapturePayloadAndCitation",
-		"R11-ZERO-EDGE:DeferredCaptureErrorFailsClosed",
 	}
 	seen := make(map[string]bool, len(markers))
 	for _, marker := range markers {
@@ -5163,21 +4981,6 @@ func TestWorkflowPrePRPostLaneMutationInvalidatesFreshRun(t *testing.T) {
 		!strings.Contains(err.Error(), "owned.go") {
 		t.Fatalf("post-lane mutation was accepted: %v", err)
 	}
-}
-
-func createWorkflowFakeBacklogit(
-	t *testing.T, path, content string,
-) shipmentclose.ResolvedBinary {
-	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	raw := []byte(content)
-	if err := os.WriteFile(path, raw, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	sum := sha256.Sum256(raw)
-	return shipmentclose.ResolvedBinary{Path: path, SHA256: fmt.Sprintf("%x", sum[:])}
 }
 
 func TestWorkflowPrePRSelectiveAndDaemonWiring(t *testing.T) {

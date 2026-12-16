@@ -79,11 +79,9 @@ required gates. A valid unchanged code-relevant-tree reuse must report
 `PRE_PR_RECEIPT_REUSED`; retain that attestation while the command's fast
 non-code hygiene checks continue.
 
-Treat `ZERO_EDGE_FLAKE_RECOVERED` as a post-suite recovery signal, never a
-mid-suite backlog mutation. After every host and Linux lane finishes, carry
-forward and commit the generated `P-021 C2` stash entry plus any cited companion
-residual-risk document on the feature branch before the next PR readiness claim.
-Fail closed if the capture or carry-forward commit is missing.
+For `ZERO_EDGE_FLAKE_RECOVERED`, all host and Linux lanes finish before
+receipt evidence is captured. Use PR review notes, no stash write. For legacy
+receipts, carry forward and commit the generated stash evidence before reuse.
 
 ### Step 1: Prepare the branch
 

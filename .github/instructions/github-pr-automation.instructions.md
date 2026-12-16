@@ -31,10 +31,10 @@ for the new `HEAD`. Until canonical pre-PR implements them, run
 `gsd gate pre-review` and the workspace Markdown lint command as separate
 required gates.
 
-Keep `PRE_PR_RECEIPT_REUSED`; fast hygiene checks still execute. When
-`ZERO_EDGE_FLAKE_RECOVERED` appears, all host/Linux lanes finish before capture;
-then carry forward and commit generated stash artifacts and cited residual-risk
-documents before readiness. Missing evidence fails closed.
+Keep `PRE_PR_RECEIPT_REUSED`; fast hygiene checks still execute.
+For `ZERO_EDGE_FLAKE_RECOVERED`, all host and Linux lanes finish before
+receipt evidence is captured. Use PR review notes, no stash write. For legacy
+receipts, carry forward and commit generated stash evidence before reuse.
 
 ---
 

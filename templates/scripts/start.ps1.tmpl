@@ -438,7 +438,7 @@ if ($env:AGENT_TEMP_DIR -eq $DefaultAgentTempDir) {
     $cutoff = [DateTime]::UtcNow.AddDays(-7)
     foreach ($candidate in @(Get-ChildItem -LiteralPath $DefaultAgentTempDir -Directory -Force -ErrorAction SilentlyContinue)) {
         if ($candidate.LastWriteTimeUtc -ge $cutoff -or
-            ($candidate.Name -notmatch '^(go-build|gsd-ci-check-|tmp-)' -and $candidate.Name -notin @('gocache', 'golangci-lint')) -or
+            $candidate.Name -notmatch '^(go-build|gsd-ci-check-|tmp-)' -or
             (($candidate.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0)) { continue }
         try {
             $links = @(Get-ChildItem -LiteralPath $candidate.FullName -Recurse -Force -ErrorAction Stop |

@@ -17,9 +17,10 @@ be visible before merge or deployment.
 
 ## Threat Model & Review Scope
 
-Block on real workspace-root path escapes from untrusted inputs, secret leaks,
-destructive Git/backlog data loss, concurrency bugs between the harness's own
-workers, and broken CLI/schema contracts. Do not raise a blocking finding
+Real application and harness security, correctness, and data-loss defects can
+block review. Examples include workspace-root escapes from untrusted inputs,
+secret leaks, destructive Git/backlog data loss, real worker races, and broken
+CLI/schema contracts. Do not raise a blocking finding
 for a local attacker racing symlinks, hardlinks, or NTFS reparse points inside
 harness state, documentation, or backlog directories against the user's own
 CLI, or for hypothetical NUL/FIFO injection into repo-internal metadata.

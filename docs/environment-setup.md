@@ -159,8 +159,8 @@ valid workspace-contained relative or absolute override from the inherited
 environment or `.env.local`, then export the resolved value as
 `AGENT_TEMP_DIR`, `TEMP`, `TMP`, and `TMPDIR`.
 When using the default temp root, startup prunes only known stale temporary
-directories (`go-build*`, `gsd-ci-check-*`, `tmp-*`, `gocache`, and
-`golangci-lint`) older than seven days. Explicit contained overrides and
+directories (`go-build*`, `gsd-ci-check-*`, and `tmp-*`) older than seven days.
+Persistent Go and golangci-lint caches, explicit contained overrides, and
 unrelated directories are not pruned. Pre-PR snapshot creation likewise
 prunes abandoned `gsd-ci-check-*` snapshots older than seven days; cleanup
 errors are warnings rather than startup or CI blockers.
