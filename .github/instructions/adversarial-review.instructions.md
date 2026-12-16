@@ -94,9 +94,8 @@ breaking a related invariant.
 Ship executes `fix_dag.json` in the one active worktree with no more than three
 file-disjoint edit-only workers per wave. Each worker edits only its complete
 node `owned_paths` and MUST NOT run Git or backlog tools, mutate `.gsd/**` or
-`.backlogit/**`, stage, commit, or push. For these workers, edit-only means read and edit owned paths only:
-no shell, process execution, test, build, lint,
-Git, backlog, staging, commit, or push. Before dispatch, Ship records
+`.backlogit/**`, stage, commit, or push. For these workers, edit-only means read and edit owned paths only: no shell, process execution, test, build,
+lint, Git, backlog, staging, commit, or push. Before dispatch, Ship records
 an attributable pre-wave tracked-and-untracked snapshot bound to worker
 identities, node IDs, and complete `owned_paths`: capture tracked status and
 content hashes, and enumerate untracked paths with

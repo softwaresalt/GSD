@@ -1210,31 +1210,44 @@ type BuildResult struct {
 // BuildZip packages GSD's templates, schemas, agents, skills, instructions, prompts,
 // policies, and scripts from sourceRoot into a deterministic zip archive at outputZipPath.
 func BuildZip(sourceRoot, outputZipPath string) (BuildResult, error) {
-	srcAbs, err := filepath.Abs(sourceRoot)
+	outAbs, err := filepath.Abs(outputZipPath)
 	if err != nil {
 		return BuildResult{}, err
 	}
-	outAbs, err := filepath.Abs(outputZipPath)
+	zipBytes, result, err := BuildZipBytes(sourceRoot, nil)
 	if err != nil {
 		return BuildResult{}, err
 	}
 	if err := os.MkdirAll(filepath.Dir(outAbs), 0o755); err != nil {
 		return BuildResult{}, err
 	}
+	if err := os.WriteFile(outAbs, zipBytes, 0o644); err != nil {
+		return BuildResult{}, err
+	}
+	result.OutputPath = outAbs
+	return result, nil
+}
 
+// BuildZipBytes packages the source tree without writing it to disk. Replacements
+// supply pending generated files at slash-separated bundle paths.
+func BuildZipBytes(sourceRoot string, replacements map[string][]byte) ([]byte, BuildResult, error) {
+	srcAbs, err := filepath.Abs(sourceRoot)
+	if err != nil {
+		return nil, BuildResult{}, err
+	}
 	var relFiles []string
 	seen := make(map[string]bool)
 	for _, rootEntry := range BundledRoots {
 		full := filepath.Join(srcAbs, filepath.FromSlash(rootEntry))
 		info, sErr := lstatBundledRoot(srcAbs, rootEntry)
 		if sErr != nil {
-			return BuildResult{}, sErr
+			return nil, BuildResult{}, sErr
 		}
 		if info == nil {
 			continue
 		}
 		if info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
-			return BuildResult{}, fmt.Errorf("bundle: refusing symlink bundled root %s", rootEntry)
+			return nil, BuildResult{}, fmt.Errorf("bundle: refusing symlink bundled root %s", rootEntry)
 		}
 		if info.Mode().IsRegular() {
 			rel := normalizeRel(rootEntry)
@@ -1267,11 +1280,25 @@ func BuildZip(sourceRoot, outputZipPath string) (BuildResult, error) {
 				return nil
 			})
 			if walkErr != nil {
-				return BuildResult{}, walkErr
+				return nil, BuildResult{}, walkErr
 			}
 			continue
 		}
-		return BuildResult{}, fmt.Errorf("bundle: refusing non-regular bundled root %s (%s)", rootEntry, info.Mode().Type())
+		return nil, BuildResult{}, fmt.Errorf("bundle: refusing non-regular bundled root %s (%s)", rootEntry, info.Mode().Type())
+	}
+	for rel := range replacements {
+		if !fs.ValidPath(rel) || strings.Contains(rel, `\`) {
+			return nil, BuildResult{}, fmt.Errorf("bundle: invalid replacement path %q", rel)
+		}
+		if seen[rel] {
+			continue
+		}
+		for _, root := range BundledRoots {
+			if rel == root || strings.HasPrefix(rel, root+"/") {
+				relFiles = append(relFiles, rel)
+				break
+			}
+		}
 	}
 	sort.Strings(relFiles)
 
@@ -1281,11 +1308,16 @@ func BuildZip(sourceRoot, outputZipPath string) (BuildResult, error) {
 	var totalBytes int64
 
 	for _, rel := range relFiles {
-		fullPath := filepath.Join(srcAbs, filepath.FromSlash(rel))
-		raw, rErr := readBundledFile(fullPath, rel)
-		if rErr != nil {
-			_ = zw.Close()
-			return BuildResult{}, rErr
+		raw, replaced := replacements[rel]
+		if !replaced {
+			fullPath := filepath.Join(srcAbs, filepath.FromSlash(rel))
+			var readErr error
+			raw, readErr = readBundledFile(fullPath, rel)
+			if readErr != nil {
+				return nil, BuildResult{}, readErr
+			}
+		} else if int64(len(raw)) > DefaultMaxBundleFileBytes {
+			return nil, BuildResult{}, fmt.Errorf("%w: %s (> %d)", ErrEntryTooLarge, rel, DefaultMaxBundleFileBytes)
 		}
 		hdr := &zip.FileHeader{
 			Name:     rel,
@@ -1294,26 +1326,20 @@ func BuildZip(sourceRoot, outputZipPath string) (BuildResult, error) {
 		}
 		w, cErr := zw.CreateHeader(hdr)
 		if cErr != nil {
-			_ = zw.Close()
-			return BuildResult{}, cErr
+			return nil, BuildResult{}, cErr
 		}
 		if _, wErr := w.Write(raw); wErr != nil {
-			_ = zw.Close()
-			return BuildResult{}, wErr
+			return nil, BuildResult{}, wErr
 		}
 		totalBytes += int64(len(raw))
 	}
 	if err := zw.Close(); err != nil {
-		return BuildResult{}, err
+		return nil, BuildResult{}, err
 	}
 
 	zipBytes := buf.Bytes()
-	if err := os.WriteFile(outAbs, zipBytes, 0o644); err != nil {
-		return BuildResult{}, err
-	}
 	sum := sha256.Sum256(zipBytes)
-	return BuildResult{
-		OutputPath: outAbs,
+	return zipBytes, BuildResult{
 		FileCount:  len(relFiles),
 		TotalBytes: totalBytes,
 		SHA256:     hex.EncodeToString(sum[:]),

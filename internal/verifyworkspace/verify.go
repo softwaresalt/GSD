@@ -597,6 +597,7 @@ func deriveTemplateVariablesContext(
 	}
 	// The rendered .env.local kbdb block is empty unless a recorded value supplies it.
 	setDef("KBDB_ENV_BLOCK", "")
+	setDef("BACKLOGIT_WORKSPACE_OVERRIDE", "")
 	setDef("PROJECT_NAME", filepath.Base(workspacePath))
 	setDef("DATE", time.Now().UTC().Format("2006-01-02"))
 	setDef("CIRCUIT_BREAKER_COOLDOWN", "5 minutes")
@@ -1519,6 +1520,12 @@ func unsafeTemplateBlocker(srcPath, artifact string, err error) map[string]any {
 }
 
 func resolveSourceTemplate(gsdHome, workspacePath string, artifact map[string]any, homeBundle *bundle.Bundle) (string, string, string) {
+	if artifact["mode"] == "custom" {
+		return "", "", ""
+	}
+	if source, ok := artifact["template_source"].(string); ok {
+		return filepath.Join(gsdHome, filepath.FromSlash(source)), source, "template"
+	}
 	tmpl := strings.TrimSpace(fmt.Sprintf("%v", artifact["template"]))
 	if artifact["template"] == nil || tmpl == "" {
 		return "", "", ""
@@ -2721,10 +2728,14 @@ func VerifyWorkspaceMapContext(
 
 			srcPath, bundleRel, mode := resolveSourceTemplate(homeAbs, wsAbs, art, homeBundle)
 			if srcPath == "" || mode == "" {
+				reason := "template source could not be resolved deterministically"
+				if art["mode"] == "custom" {
+					reason = "workspace-owned artifact (mode: custom)"
+				}
 				skipped = append(skipped, map[string]any{
 					"path":     relPath,
 					"template": tmplStr,
-					"reason":   "template source could not be resolved deterministically",
+					"reason":   reason,
 				})
 				continue
 			}
@@ -2780,7 +2791,7 @@ func VerifyWorkspaceMapContext(
 			_ = os.MkdirAll(filepath.Dir(stagePath), 0o755)
 			srcContent := string(srcBytes)
 			var renderMode string
-			if strings.HasSuffix(srcPath, ".tmpl") || mode == "template" {
+			if mode == "template" {
 				artVars := composeArtifactVariables(variables, mrBlock, relPath, configAuthoritative, overridesMap)
 				outText, renderErr := RenderTemplateWithToolScopes(srcPath, srcContent, artVars, toolCtx)
 				if renderErr != nil {

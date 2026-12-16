@@ -57,6 +57,7 @@ Usage:
   gsd install           Bootstrap .bin; register workspace/vscode/copilot-cli/claude/codex; --offline and --skip-pack-binaries
   gsd update            Install/update the two-file runtime in .bin; supports --offline and workspace registration
   gsd verify-workspace  Deterministically verify an installed workspace harness
+  gsd render-self       Materialize or check the dogfood harness from this checkout
   gsd test-graph        Build, select, or run shipment-scoped dependency-graph selective tests
   gsd gate check        Run deterministic validation gates on modified files
   gsd gate pre-review   Run detector-based pre-review analysis on the current diff
@@ -456,6 +457,8 @@ func RunWith(argv []string, stdin io.Reader, stdout, stderr io.Writer, reg *ops.
 		return runUpdate(rest, stdout, stderr)
 	case "verify-workspace":
 		return runVerifyWorkspace(rest, stdout, stderr)
+	case "render-self":
+		return runRenderSelf(rest, stdout, stderr)
 	case "test-graph":
 		return runTestGraphWithFormat(rest, stdout, stderr)
 	case "gate":
@@ -706,11 +709,12 @@ func runVerifyWorkspace(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 
-	report, err := verifyworkspace.VerifyWorkspaceMap(workspacePath, gsdHome, stagingDir)
+	result, err := verifyworkspace.VerifyWorkspace(workspacePath, gsdHome, stagingDir)
 	if err != nil {
 		writeln(stderr, err)
 		return 2
 	}
+	report := result.Raw
 	if emitJSON {
 		b, _ := json.MarshalIndent(report, "", "  ")
 		writeln(stdout, string(b))
@@ -728,6 +732,7 @@ func runVerifyWorkspace(args []string, stdout, stderr io.Writer) int {
 		unres, _ := report["unresolved"].([]map[string]any)
 		rend, _ := report["rendered"].([]map[string]any)
 		skip, _ := report["skipped"].([]map[string]any)
+		writef(stdout, "Status: %s\nFailed checks: %d\n", result.Status, result.Summary.Failed)
 		writef(stdout, "Strict schema blockers: %d\n", len(ssb))
 		writef(stdout, "Blockers: %d\n", len(blk))
 		writef(stdout, "Warnings: %d\n", len(warns))
@@ -737,7 +742,7 @@ func runVerifyWorkspace(args []string, stdout, stderr io.Writer) int {
 		writef(stdout, "Rendered artifacts: %d\n", len(rend))
 		writef(stdout, "Skipped artifacts: %d\n", len(skip))
 	}
-	if verifyworkspace.ReportHasFailures(report) {
+	if result.Status != "PASS" {
 		return 1
 	}
 	return 0

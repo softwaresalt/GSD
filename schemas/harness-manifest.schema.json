@@ -199,6 +199,16 @@
             "type": "string",
             "description": "Name of the template used to generate this artifact"
           },
+          "template_source": {
+            "type": "string",
+            "pattern": "^templates/",
+            "description": "Explicit checkout-relative source for rendering, overriding the legacy template name"
+          },
+          "mode": {
+            "type": "string",
+            "enum": ["custom"],
+            "description": "Workspace-owned artifact: keep its bytes and refresh its checksum only"
+          },
           "checksum": {
             "type": "string",
             "description": "SHA-256 of the installed file content"

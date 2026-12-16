@@ -50,7 +50,7 @@ defects:
 
 * Markdown formatting and markdownlint heading hierarchy (MD001/MD025/MD041, P-008)
 * Workflow policies P-001 through P-021 and constitutional principle sequencing
-* Test-first red-green gate mechanics (P-002, P-004) and the `unittest` suite run
+* Test-first red-green gate mechanics (P-002, P-004) and the `go test ./...` suite run
 * Merge-commit-only discipline (P-009, Principle XI) — squash and rebase are forbidden
 * Role-boundary enforcement (P-010) and single-worktree topology (P-016)
 * Backlog and shipment bookkeeping conventions (backlogit)

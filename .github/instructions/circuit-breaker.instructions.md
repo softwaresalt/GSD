@@ -221,8 +221,8 @@ A review-fix cycle is one complete iteration of: (1) invoke review skill →
 After `MaxReviewFixCycles = 2`: only a genuine P0/P1 product/correctness
 defect that FAILS the P-021 C1 same-contract-surface test (below) qualifies
 for P-021 C2 `DEFERRED SCOPE EXPANSION` stash capture before the task is
-committed and moved to `done`. Out-of-scope P2/P3/advisory observations stay
-in PR review notes with zero stash writes. A finding that PASSES C1 and
+committed and moved to `done`. Out-of-scope P2/P3/advisory
+observations stay in PR review notes with zero stash writes. A finding that PASSES C1 and
 remains unresolved SOLELY because this 2-cycle budget is exhausted is
 different: per the Symmetric guard below, it is never captured as a deferred
 scope expansion (it was never out of scope) and it MUST NOT be silently closed

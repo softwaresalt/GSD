@@ -118,11 +118,11 @@ The `{YYYY-MM-DD}` date in every compacted, decided-plan, and closure-summary fi
 
 Summarize in the session output:
 
-* Files compacted: {count}
-* Space recovered: {size_reduction}
-* Active task checkpoints preserved: {count}
-* Plans consolidated into decided-plans: {count}
-* Closure records compacted: {count}
+* Files compacted: {{count}}
+* Space recovered: {{size_reduction}}
+* Active task checkpoints preserved: {{count}}
+* Plans consolidated into decided-plans: {{count}}
+* Closure records compacted: {{count}}
 
 ## Behavioral Constraints
 
