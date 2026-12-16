@@ -286,7 +286,7 @@ func gitReadValidatePath(name string) error {
 			return errors.New("control byte in repository path")
 		}
 	}
-	return rejectUnsafeNames(name)
+	return RejectUnsafePathNames(name)
 }
 
 func gitReadDiffPaths(params map[string]any) ([]string, *OperationResult) {

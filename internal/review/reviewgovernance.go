@@ -1,4 +1,4 @@
-package ops
+package review
 
 import (
 	"bytes"
@@ -9,17 +9,17 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/softwaresalt/GSD/internal/ops"
 )
 
 // ReviewGovernanceSchemaVersion identifies the review-governance contract.
@@ -1490,7 +1490,7 @@ func reviewGovReadSnapshotFiles(
 		}
 		var raw []byte
 		if deletedSet[name] {
-			resolved, err := ResolveContainedPath(workspaceRoot, filepath.FromSlash(name))
+			resolved, err := ops.ResolveContainedPath(workspaceRoot, filepath.FromSlash(name))
 			if err != nil {
 				return nil, fmt.Errorf("review payload: resolve deleted path %q: %w", name, err)
 			}
@@ -1505,7 +1505,7 @@ func reviewGovReadSnapshotFiles(
 		} else {
 			remaining := maxReviewPayloadBytes - totalBytes
 			var err error
-			raw, _, err = ReadContainedReviewFile(workspaceRoot, name, int64(remaining)+1)
+			raw, _, err = ops.ReadContainedReviewFile(workspaceRoot, name, int64(remaining)+1)
 			if err != nil {
 				return nil, fmt.Errorf("review payload: read %q: %w", name, err)
 			}
@@ -1531,7 +1531,7 @@ func reviewGovReadGitCandidateFiles(
 		if err := ctx.Err(); err != nil {
 			return nil, fmt.Errorf("review payload: context expired while binding %q: %w", name, err)
 		}
-		if _, err := ResolveContainedPath(source.workspaceRoot, filepath.FromSlash(name)); err != nil {
+		if _, err := ops.ResolveContainedPath(source.workspaceRoot, filepath.FromSlash(name)); err != nil {
 			return nil, fmt.Errorf("review payload: candidate path %q escapes workspace: %w", name, err)
 		}
 		if strings.ContainsAny(name, "\r\n") {
@@ -1629,9 +1629,9 @@ func reviewGovDecodeGitCandidateBatch(
 	return actual, nil
 }
 
-func reviewGovRunGit(ctx context.Context, root string, args []string, maxOutputBytes int64) (ExecResult, error) {
+func reviewGovRunGit(ctx context.Context, root string, args []string, maxOutputBytes int64) (ops.ExecResult, error) {
 	argv := append([]string{"git", "--no-replace-objects", "--no-optional-locks"}, args...)
-	return ExecFixedArgv(ctx, ExecSpec{
+	return ops.ExecFixedArgv(ctx, ops.ExecSpec{
 		Allowlist:      []string{"git"},
 		Argv:           argv,
 		Dir:            root,
@@ -1651,49 +1651,19 @@ func reviewGovRunGitBatch(
 	if mode != "--batch" {
 		return nil, fmt.Errorf("review payload: unsupported Git batch mode %q", mode)
 	}
-	gitPath, err := exec.LookPath("git")
+	result, err := ops.ExecFixedArgv(ctx, ops.ExecSpec{
+		Argv:      []string{"git", "--no-replace-objects", "--no-optional-locks", "cat-file", mode},
+		Allowlist: []string{"git"},
+		Dir:       root, WorkspaceRoot: root, Env: reviewGovSanitizedGitEnv(),
+		Stdin: bytes.NewReader(input), MaxOutputBytes: maxOutputBytes,
+	})
 	if err != nil {
-		return nil, fmt.Errorf("resolve git executable: %w", err)
+		return nil, fmt.Errorf("git cat-file %s: %w", mode, err)
 	}
-	if !filepath.IsAbs(gitPath) {
-		return nil, fmt.Errorf("resolve git executable: non-absolute path %q", gitPath)
+	if result.ExitCode != 0 {
+		return nil, fmt.Errorf("git cat-file %s: %s", mode, reviewGovGitDiagnostic(result.Stderr))
 	}
-	if err := rejectScriptExecutable(gitPath, root); err != nil {
-		return nil, err
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	runCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	var overflow atomic.Bool
-	stdout := &boundedBuffer{limit: maxOutputBytes, overflow: &overflow, cancel: cancel}
-	stderr := &boundedBuffer{limit: 64 << 10, overflow: &overflow, cancel: cancel}
-	cmd := exec.CommandContext(
-		runCtx,
-		gitPath,
-		"--no-replace-objects",
-		"--no-optional-locks",
-		"cat-file",
-		mode,
-	)
-	cmd.Dir = root
-	cmd.Env = reviewGovSanitizedGitEnv()
-	cmd.Stdin = bytes.NewReader(input)
-	cmd.Stdout = stdout
-	cmd.Stderr = stderr
-	cmd.WaitDelay = 500 * time.Millisecond
-	err = cmd.Run()
-	if overflow.Load() {
-		return nil, fmt.Errorf("%w: Git output exceeded %d bytes", ErrExecOutputTooLarge, maxOutputBytes)
-	}
-	if err != nil {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		return nil, fmt.Errorf("git cat-file %s: %s", mode, reviewGovGitDiagnostic(stderr.Bytes()))
-	}
-	return stdout.Bytes(), nil
+	return result.Stdout, nil
 }
 
 func reviewGovSanitizedGitEnv() []string {
@@ -1806,7 +1776,7 @@ func reviewGovValidatePrefix(workspaceRoot, raw string) (string, error) {
 	if !ok || clean == "." {
 		return "", fmt.Errorf("%q is not a clean workspace-relative path", raw)
 	}
-	if _, err := ResolveContainedPath(workspaceRoot, filepath.FromSlash(clean)); err != nil {
+	if _, err := ops.ResolveContainedPath(workspaceRoot, filepath.FromSlash(clean)); err != nil {
 		return "", fmt.Errorf("%q is not contained in the workspace: %w", raw, err)
 	}
 	return clean, nil

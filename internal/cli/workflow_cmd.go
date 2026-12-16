@@ -29,6 +29,7 @@ import (
 	"github.com/softwaresalt/GSD/internal/ops"
 	"github.com/softwaresalt/GSD/internal/outputshape"
 	"github.com/softwaresalt/GSD/internal/preprci"
+	"github.com/softwaresalt/GSD/internal/review"
 	"github.com/softwaresalt/GSD/internal/session"
 	"github.com/softwaresalt/GSD/internal/shipmentclose"
 	"github.com/softwaresalt/GSD/internal/testgraph"
@@ -142,7 +143,7 @@ type workflowHistoricalVerificationBatch struct {
 	lineages        map[string][]string
 	parents         map[string][]string
 	changed         map[string][]string
-	reviewReceipt   ops.ReviewCycleReceipt
+	reviewReceipt   review.ReviewCycleReceipt
 	reviewReceiptOK bool
 	metadataEntries int
 	metadataBytes   int
@@ -192,11 +193,11 @@ func newWorkflowHistoricalVerificationBatch(
 	}
 	if statErr == nil {
 		rel := filepath.Join(".gsd", "runtime", "receipts", "review", shipmentID+".json")
-		var storedReviewReceipt ops.ReviewCycleReceipt
+		var storedReviewReceipt review.ReviewCycleReceipt
 		if err := readWorkflowBoundedReceiptJSON(workspace, rel, &storedReviewReceipt); err != nil {
 			return nil, fmt.Errorf("load review-cycle receipt %s: %w", shipmentID, err)
 		}
-		validatedReviewReceipt, err := ops.ReadReviewCycleReceipt(ctx, workspace, shipmentID)
+		validatedReviewReceipt, err := review.ReadReviewCycleReceipt(ctx, workspace, shipmentID)
 		if err != nil {
 			return nil, fmt.Errorf("load review-cycle receipt %s: %w", shipmentID, err)
 		}
@@ -988,7 +989,7 @@ func writeWorkflowReviewReceipt(
 	if err := validateWorkflowReviewReceiptRequest(ctx, request); err != nil {
 		return err
 	}
-	receipt, err := ops.ReadReviewCycleReceipt(ctx, request.Workspace, request.ShipmentID)
+	receipt, err := review.ReadReviewCycleReceipt(ctx, request.Workspace, request.ShipmentID)
 	if err != nil {
 		return fmt.Errorf("load durable review receipt: %w", err)
 	}
@@ -998,7 +999,7 @@ func writeWorkflowReviewReceipt(
 		}
 	}
 	receipt.FixCommits = append(receipt.FixCommits, request.FixCommitSHA)
-	if _, err := ops.WriteReviewCycleReceipt(ctx, request.Workspace, request.ShipmentID, receipt); err != nil {
+	if _, err := review.WriteReviewCycleReceipt(ctx, request.Workspace, request.ShipmentID, receipt); err != nil {
 		return fmt.Errorf("atomically append closure fix commit: %w", err)
 	}
 	return nil
@@ -1084,7 +1085,7 @@ func precheckInBranchWorkflowReviewReceipt(
 	if err != nil {
 		return "", fmt.Errorf("derive post-anchor carry-forward delta: %w", err)
 	}
-	roots, err := ops.ResolveReviewProseRoots(workspace)
+	roots, err := review.ResolveReviewProseRoots(workspace)
 	if err != nil {
 		return "", fmt.Errorf("resolve carry-forward prose roots: %w", err)
 	}
@@ -2044,7 +2045,7 @@ type workflowPrePRSelectiveWiringOptions struct {
 
 type workflowPrePRSelectiveWiringResult struct {
 	Partition preprci.CheckRequest
-	Impact    ops.ImpactNeighborhood
+	Impact    review.ImpactNeighborhood
 }
 
 type workflowZeroEdgeFlakeLane struct {
@@ -3453,7 +3454,7 @@ func verifyWorkflowLineageCommit(
 	if verified {
 		return nil
 	}
-	receipt := ops.ReviewCycleReceipt{}
+	receipt := review.ReviewCycleReceipt{}
 	if request.Batch != nil {
 		if !request.Batch.reviewReceiptOK {
 			return errors.New("commit is not sibling-attested and durable review receipt is unavailable")
@@ -3461,7 +3462,7 @@ func verifyWorkflowLineageCommit(
 		receipt = request.Batch.reviewReceipt
 	} else {
 		var err error
-		receipt, err = ops.ReadReviewCycleReceipt(ctx, request.Workspace, request.ShipmentID)
+		receipt, err = review.ReadReviewCycleReceipt(ctx, request.Workspace, request.ShipmentID)
 		if err != nil {
 			return fmt.Errorf("commit is not sibling-attested and durable review receipt is unavailable: %w", err)
 		}
@@ -4662,7 +4663,7 @@ func computeCodeRelevantTreeDigest(ctx context.Context, workspace, head string) 
 	if err != nil {
 		return "", fmt.Errorf("resolve code-relevant tree head: %w", err)
 	}
-	roots, err := ops.ResolveReviewProseRoots(workspace)
+	roots, err := review.ResolveReviewProseRoots(workspace)
 	if err != nil {
 		return "", fmt.Errorf("resolve code-relevant prose roots: %w", err)
 	}
@@ -4905,7 +4906,7 @@ func validateWorkflowPrePRReusePrerequisites(
 	if err != nil {
 		return fmt.Errorf("check ignored untracked working tree: %w", err)
 	}
-	roots, err := ops.ResolveReviewProseRoots(workspace)
+	roots, err := review.ResolveReviewProseRoots(workspace)
 	if err != nil {
 		return fmt.Errorf("resolve code-relevant prose roots: %w", err)
 	}
@@ -5407,7 +5408,7 @@ func workflowPrePRReceiptReusable(
 				filepath.ToSlash(filepath.Join(relBacklog, "stash.jsonl")),
 				filepath.ToSlash(filepath.Join(relBacklog, "archive", "stash.jsonl")),
 			}
-			roots, err := ops.ResolveReviewProseRoots(workspace)
+			roots, err := review.ResolveReviewProseRoots(workspace)
 			if err != nil {
 				return false, err
 			}
@@ -5456,7 +5457,7 @@ func workflowPrePRReceiptReusable(
 }
 
 func workflowCompanionPathPureProseOnExistingSides(
-	roots ops.ReviewProseRootConfig,
+	roots review.ReviewProseRootConfig,
 	rel string,
 	oldTree, candidateTree workflowGitTreeSnapshot,
 ) bool {
@@ -5859,7 +5860,7 @@ func runWorkflowVerifyWorkspaceContext(
 	return 0
 }
 
-func isWorkflowPureProsePath(roots ops.ReviewProseRootConfig, rel, mode string) bool {
+func isWorkflowPureProsePath(roots review.ReviewProseRootConfig, rel, mode string) bool {
 	if mode != "100644" {
 		return false
 	}
@@ -5878,13 +5879,13 @@ func isWorkflowPureProsePath(roots ops.ReviewProseRootConfig, rel, mode string) 
 	if ext != ".md" {
 		return false
 	}
-	return ops.ClassifyReviewFindingTier(
-		roots, ops.ReviewFindingInput{Path: rel},
-	) == ops.ReviewTierSemantic
+	return review.ClassifyReviewFindingTier(
+		roots, review.ReviewFindingInput{Path: rel},
+	) == review.ReviewTierSemantic
 }
 
 func isWorkflowCodeTreeExcludedPathWithRuntime(
-	roots ops.ReviewProseRootConfig, rel, mode string, ignoredUntracked bool,
+	roots review.ReviewProseRootConfig, rel, mode string, ignoredUntracked bool,
 ) bool {
 	if ignoredUntracked && isWorkflowIgnoredRuntimePath(rel) {
 		return true

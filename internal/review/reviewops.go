@@ -1,4 +1,4 @@
-package ops
+package review
 
 import (
 	"context"
@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/softwaresalt/GSD/internal/ops"
 )
 
 // Review operation outcome tokens.
@@ -26,23 +28,10 @@ func validDispatchMode(mode string) bool { return slices.Contains(dispatchModes,
 
 const bodyFileREDMarker = "224.004-T:TestReviewOperations_BodyFileReadSourceAllowList"
 
-// AcquireOSLockFileInRoot acquires an OS-backed lock within dirRoot.
-func AcquireOSLockFileInRoot(ctx context.Context, dirRoot *os.Root, lockLeaf string) (func(), error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
+func init() {
+	if err := RegisterReviewOperations(ops.DefaultRegistry()); err != nil {
+		panic(fmt.Errorf("register review operations: %w", err))
 	}
-	release, err := acquireOSLockFileInRoot(dirRoot, lockLeaf)
-	if err != nil {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return nil, ctxErr
-		}
-		return nil, err
-	}
-	if err := ctx.Err(); err != nil {
-		release()
-		return nil, err
-	}
-	return release, nil
 }
 
 // ReadAllowedArtifactBodyFile validates bodyFile against the workspace docs/scratch
@@ -53,7 +42,7 @@ func ReadAllowedArtifactBodyFile(root, bodyFile, planPath, manifestPath, artifac
 	if err != nil {
 		return nil, err
 	}
-	data, _, err := ReadContainedReviewFile(root, lexRel, maxConsumerFileBytes)
+	data, _, err := ops.ReadContainedReviewFile(root, lexRel, maxConsumerFileBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -65,14 +54,14 @@ func resolveBodyFile(root, bodyFile, planPath, manifestPath, artifactPath string
 	if err != nil {
 		return "", err
 	}
-	_, segs, err := resolveContainedRelSegments(root, bodyFile)
+	_, segs, err := ops.ResolveContainedRelSegments(root, bodyFile)
 	if err != nil {
-		return "", fmt.Errorf("%w: resolve artifact_body_file: %v", ErrPathEscape, err)
+		return "", fmt.Errorf("%w: resolve artifact_body_file: %v", ops.ErrPathEscape, err)
 	}
 	lexRel := strings.Join(segs, "/")
 	abs, rel, err := containedRel(realRoot, root, bodyFile)
 	if err != nil {
-		return "", fmt.Errorf("%w: resolve artifact_body_file: %v", ErrPathEscape, err)
+		return "", fmt.Errorf("%w: resolve artifact_body_file: %v", ops.ErrPathEscape, err)
 	}
 
 	// Check the original leaf before using the symlink-resolved path.
@@ -84,16 +73,16 @@ func resolveBodyFile(root, bodyFile, planPath, manifestPath, artifactPath string
 		info, statErr := os.Lstat(name)
 		if statErr != nil {
 			if !errors.Is(statErr, os.ErrNotExist) {
-				return "", fmt.Errorf("%w: inspect artifact_body_file: %v", ErrPathEscape, statErr)
+				return "", fmt.Errorf("%w: inspect artifact_body_file: %v", ops.ErrPathEscape, statErr)
 			}
 		} else if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-			return "", fmt.Errorf("%w: artifact_body_file must be a regular file", ErrPathEscape)
+			return "", fmt.Errorf("%w: artifact_body_file must be a regular file", ops.ErrPathEscape)
 		}
 	}
 
 	ext := strings.ToLower(path.Ext(lexRel))
 	if (ext != ".md" && ext != ".txt") || len(path.Base(lexRel)) <= len(ext) {
-		return "", fmt.Errorf("%w: artifact_body_file must have a .md or .txt extension", ErrPathEscape)
+		return "", fmt.Errorf("%w: artifact_body_file must have a .md or .txt extension", ops.ErrPathEscape)
 	}
 	docsRoot, err := resolveAllowedDocsRoot(realRoot)
 	if err != nil {
@@ -103,31 +92,31 @@ func resolveBodyFile(root, bodyFile, planPath, manifestPath, artifactPath string
 	inScratch := (strings.HasPrefix(lexRel, ".gsd/scratch/") || strings.HasPrefix(lexRel, ".gsd/review-scratch/")) &&
 		rejectDotComponents(strings.TrimPrefix(lexRel, ".gsd/")) == nil
 	if !inDocs && !inScratch {
-		return "", fmt.Errorf("%w: artifact_body_file is outside allowed directories", ErrPathEscape)
+		return "", fmt.Errorf("%w: artifact_body_file is outside allowed directories", ops.ErrPathEscape)
 	}
 
 	for _, target := range []string{planPath, manifestPath, artifactPath} {
 		if strings.TrimSpace(target) == "" {
 			continue
 		}
-		_, tSegs, tLexErr := resolveContainedRelSegments(root, target)
+		_, tSegs, tLexErr := ops.ResolveContainedRelSegments(root, target)
 		targetLexRel := strings.Join(tSegs, "/")
 		targetAbs, targetRel, targetErr := containedRel(realRoot, root, target)
 		if (tLexErr == nil && strings.EqualFold(lexRel, targetLexRel)) ||
 			(targetErr == nil && (strings.EqualFold(rel, targetRel) || sameFileAt(abs, targetAbs))) {
-			return "", fmt.Errorf("%w: artifact_body_file collides with a recording target", ErrPathEscape)
+			return "", fmt.Errorf("%w: artifact_body_file collides with a recording target", ops.ErrPathEscape)
 		}
 	}
 	return lexRel, nil
 }
 
-func reviewRefusal(code, msg string) OperationResult {
-	return OperationResult{Outcome: OutcomeReviewRefused, OK: false, Code: code, Message: msg}
+func reviewRefusal(code, msg string) ops.OperationResult {
+	return ops.OperationResult{Outcome: OutcomeReviewRefused, OK: false, Code: code, Message: msg}
 }
 
 // reviewWorkspaceRoot returns the workspace (the process working directory), or
 // the refusal to report when it cannot be determined.
-func reviewWorkspaceRoot() (string, *OperationResult) {
+func reviewWorkspaceRoot() (string, *ops.OperationResult) {
 	root, err := os.Getwd()
 	if err != nil {
 		res := reviewRefusal("WORKSPACE_UNAVAILABLE", "working directory could not be determined")
@@ -136,10 +125,10 @@ func reviewWorkspaceRoot() (string, *OperationResult) {
 	return root, nil
 }
 
-func reviewErrorResult(err error) OperationResult {
+func reviewErrorResult(err error) ops.OperationResult {
 	code := "RECORDING_FAILED"
 	switch {
-	case errors.Is(err, ErrPathEscape):
+	case errors.Is(err, ops.ErrPathEscape):
 		code = "PATH_REJECTED"
 	case errors.Is(err, ErrArtifactExists):
 		code = "ARTIFACT_EXISTS"
@@ -153,7 +142,7 @@ func reviewErrorResult(err error) OperationResult {
 		code = "MANIFEST_NOT_RECORDABLE"
 	case errors.Is(err, ErrRecordingPending):
 		code = "RECORDING_PENDING"
-	case errors.Is(err, ErrRecordingActive):
+	case errors.Is(err, ops.ErrRecordingActive):
 		code = "RECORDING_ACTIVE"
 	case errors.Is(err, ErrPlanReviewPassCapReached):
 		code = "PLAN_REVIEW_PASS_CAP_REACHED"
@@ -163,27 +152,27 @@ func reviewErrorResult(err error) OperationResult {
 
 // ReviewRecordResultSpec declares `review record-result`. Paths are
 // workspace-relative; the workspace is the process working directory.
-func ReviewRecordResultSpec() OperationSpec {
-	return OperationSpec{
+func ReviewRecordResultSpec() ops.OperationSpec {
+	return ops.OperationSpec{
 		Namespace:   "review",
 		Name:        "record-result",
 		Description: "Record one plan-review attempt (immutable artifact, manifest roster entry, plan review reference) atomically with crash recovery.",
-		Params: []ParamSpec{
-			{Name: "plan_path", Type: ParamString, Required: true, Description: "Workspace-relative path of the reviewed plan."},
-			{Name: "manifest_path", Type: ParamString, Required: true, Description: "Workspace-relative path of the review manifest."},
-			{Name: "artifact_path", Type: ParamString, Description: "Workspace-relative path of the new immutable review artifact; omitted in in-place mode."},
-			{Name: "in_place", Type: ParamBool, Description: "Update the plan and review manifest in place."},
-			{Name: "artifact_body", Type: ParamString, Description: "Artifact content (mutually exclusive with artifact_body_file)."},
-			{Name: "artifact_body_file", Type: ParamString, Description: "Markdown or text file under the configured docs root or review scratch directory (mutually exclusive with artifact_body)."},
-			{Name: "attempt", Type: ParamInt, Required: true, Description: "Attempt number; must be the next attempt."},
-			{Name: "verdict", Type: ParamString, Required: true, Description: "Review verdict."},
-			{Name: "plan_revision", Type: ParamInt, Required: true, Description: "Plan revision that was reviewed."},
-			{Name: "dispatch_mode", Type: ParamString, Required: true, Description: "Review dispatch mode: " + dispatchModeList + "."},
-			{Name: "p0_open", Type: ParamInt, Description: "Current open P0 count for in-place review."},
-			{Name: "p1_open", Type: ParamInt, Description: "Current open P1 count for in-place review."},
+		Params: []ops.ParamSpec{
+			{Name: "plan_path", Type: ops.ParamString, Required: true, Description: "Workspace-relative path of the reviewed plan."},
+			{Name: "manifest_path", Type: ops.ParamString, Required: true, Description: "Workspace-relative path of the review manifest."},
+			{Name: "artifact_path", Type: ops.ParamString, Description: "Workspace-relative path of the new immutable review artifact; omitted in in-place mode."},
+			{Name: "in_place", Type: ops.ParamBool, Description: "Update the plan and review manifest in place."},
+			{Name: "artifact_body", Type: ops.ParamString, Description: "Artifact content (mutually exclusive with artifact_body_file)."},
+			{Name: "artifact_body_file", Type: ops.ParamString, Description: "Markdown or text file under the configured docs root or review scratch directory (mutually exclusive with artifact_body)."},
+			{Name: "attempt", Type: ops.ParamInt, Required: true, Description: "Attempt number; must be the next attempt."},
+			{Name: "verdict", Type: ops.ParamString, Required: true, Description: "Review verdict."},
+			{Name: "plan_revision", Type: ops.ParamInt, Required: true, Description: "Plan revision that was reviewed."},
+			{Name: "dispatch_mode", Type: ops.ParamString, Required: true, Description: "Review dispatch mode: " + dispatchModeList + "."},
+			{Name: "p0_open", Type: ops.ParamInt, Description: "Current open P0 count for in-place review."},
+			{Name: "p1_open", Type: ops.ParamInt, Description: "Current open P1 count for in-place review."},
 		},
 		MCP: true,
-		Handler: func(_ context.Context, p map[string]any) (OperationResult, error) {
+		Handler: func(_ context.Context, p map[string]any) (ops.OperationResult, error) {
 			root, refusal := reviewWorkspaceRoot()
 			if refusal != nil {
 				return *refusal, nil
@@ -217,7 +206,7 @@ func ReviewRecordResultSpec() OperationSpec {
 				var err error
 				content, err = ReadAllowedArtifactBodyFile(root, bodyFile, str("plan_path"), str("manifest_path"), str("artifact_path"))
 				if err != nil {
-					if errors.Is(err, ErrPathEscape) {
+					if errors.Is(err, ops.ErrPathEscape) {
 						return reviewRefusal("PATH_REJECTED", "artifact_body_file is not an allowed workspace-contained file"), nil
 					}
 					return reviewRefusal("ARTIFACT_BODY_UNREADABLE", "artifact_body_file could not be read"), nil
@@ -241,22 +230,22 @@ func ReviewRecordResultSpec() OperationSpec {
 			if err != nil {
 				return reviewErrorResult(err), nil
 			}
-			return OperationResult{Outcome: OutcomeReviewRecorded, OK: true, Message: "review result recorded"}, nil
+			return ops.OperationResult{Outcome: OutcomeReviewRecorded, OK: true, Message: "review result recorded"}, nil
 		},
 	}
 }
 
 // ReviewRecoverRecordingSpec declares `review recover-recording`.
-func ReviewRecoverRecordingSpec() OperationSpec {
-	return OperationSpec{
+func ReviewRecoverRecordingSpec() ops.OperationSpec {
+	return ops.OperationSpec{
 		Namespace:   "review",
 		Name:        "recover-recording",
 		Description: "Resolve a review recording interrupted by a crash (roll forward or back); idempotent.",
-		Params: []ParamSpec{
-			{Name: "manifest_path", Type: ParamString, Required: true, Description: "Workspace-relative path of the review manifest."},
+		Params: []ops.ParamSpec{
+			{Name: "manifest_path", Type: ops.ParamString, Required: true, Description: "Workspace-relative path of the review manifest."},
 		},
 		MCP: true,
-		Handler: func(_ context.Context, p map[string]any) (OperationResult, error) {
+		Handler: func(_ context.Context, p map[string]any) (ops.OperationResult, error) {
 			root, refusal := reviewWorkspaceRoot()
 			if refusal != nil {
 				return *refusal, nil
@@ -266,14 +255,14 @@ func ReviewRecoverRecordingSpec() OperationSpec {
 			if err != nil {
 				return reviewErrorResult(err), nil
 			}
-			return OperationResult{Outcome: string(out), OK: true, Message: strings.ReplaceAll(string(out), "_", " ")}, nil
+			return ops.OperationResult{Outcome: string(out), OK: true, Message: strings.ReplaceAll(string(out), "_", " ")}, nil
 		},
 	}
 }
 
 // RegisterReviewOperations idempotently registers the review operations on reg.
-func RegisterReviewOperations(reg *Registry) error {
-	for _, spec := range []OperationSpec{ReviewRecordResultSpec(), ReviewRecoverRecordingSpec()} {
+func RegisterReviewOperations(reg *ops.Registry) error {
+	for _, spec := range []ops.OperationSpec{ReviewRecordResultSpec(), ReviewRecoverRecordingSpec()} {
 		if _, ok := reg.Get(spec.Namespace, spec.Name); ok {
 			continue
 		}

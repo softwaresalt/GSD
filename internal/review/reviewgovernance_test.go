@@ -1,4 +1,4 @@
-package ops
+package review
 
 import (
 	"context"
@@ -709,6 +709,14 @@ func TestReviewGovResolveCandidateSourceFailsClosedOnInvalidGitfile(t *testing.T
 	}
 }
 
+func TestMain(m *testing.M) {
+	if os.Getenv("GSD_TEST_GIT_NOT_REPOSITORY") == "1" {
+		_, _ = os.Stderr.WriteString("fatal: not a git repository (or any of the parent directories): .git\n")
+		os.Exit(128)
+	}
+	os.Exit(m.Run())
+}
+
 func reviewGovNonGitFixture(t *testing.T) string {
 	t.Helper()
 	root := t.TempDir()
@@ -732,8 +740,7 @@ func reviewGovNonGitFixture(t *testing.T) string {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin)
-	t.Setenv("GSD_OPS_EXEC_HELPER", "1")
-	t.Setenv("GSD_OPS_EXEC_GIT_NOT_REPOSITORY", "1")
+	t.Setenv("GSD_TEST_GIT_NOT_REPOSITORY", "1")
 	return root
 }
 

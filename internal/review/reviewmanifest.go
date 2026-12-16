@@ -1,4 +1,4 @@
-package ops
+package review
 
 import (
 	"bytes"
@@ -9,6 +9,8 @@ import (
 	"unicode/utf8"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/softwaresalt/GSD/internal/ops"
 )
 
 // NormalizerVersion identifies the normalization contract. It is stamped onto
@@ -18,8 +20,8 @@ const NormalizerVersion = "1"
 
 // Additional quarantine reasons used by the review-manifest normalizer.
 const (
-	QuarantineUnrecognized QuarantineReason = "unrecognized"
-	QuarantineWrongType    QuarantineReason = "wrong_type"
+	QuarantineUnrecognized ops.QuarantineReason = "unrecognized"
+	QuarantineWrongType    ops.QuarantineReason = "wrong_type"
 )
 
 // ManifestFamily names the historical shape a manifest was recognized as.
@@ -68,38 +70,38 @@ type CanonicalReviewManifest struct {
 }
 
 // maxManifestBytes bounds untrusted manifest input.
-const maxManifestBytes = DefaultMaxBytes
+const maxManifestBytes = ops.DefaultMaxBytes
 
 // NormalizeReviewManifest maps a raw historical or newly authored manifest
 // (markdown with YAML frontmatter, pure YAML, or JSON) to its canonical form.
 // It is total: it never panics and never returns an error; every input that
 // cannot be normalized yields a typed QuarantineRecord carrying the reason and
 // the untouched input bytes. Exactly one of the two results is meaningful.
-func NormalizeReviewManifest(raw []byte) (m CanonicalReviewManifest, q *QuarantineRecord) {
+func NormalizeReviewManifest(raw []byte) (m CanonicalReviewManifest, q *ops.QuarantineRecord) {
 	defer func() {
 		if r := recover(); r != nil {
-			m, q = CanonicalReviewManifest{}, newManifestQuarantine(QuarantineMalformed, raw, fmt.Sprintf("normalizer panic: %v", r))
+			m, q = CanonicalReviewManifest{}, newManifestQuarantine(ops.QuarantineMalformed, raw, fmt.Sprintf("normalizer panic: %v", r))
 		}
 	}()
 	return normalizeReviewManifest(raw)
 }
 
-func newManifestQuarantine(reason QuarantineReason, raw []byte, detail string) *QuarantineRecord {
-	return &QuarantineRecord{Reason: reason, ByteLen: int64(len(raw)), Detail: detail, Raw: append([]byte(nil), raw...)}
+func newManifestQuarantine(reason ops.QuarantineReason, raw []byte, detail string) *ops.QuarantineRecord {
+	return &ops.QuarantineRecord{Reason: reason, ByteLen: int64(len(raw)), Detail: detail, Raw: append([]byte(nil), raw...)}
 }
 
-func normalizeReviewManifest(raw []byte) (CanonicalReviewManifest, *QuarantineRecord) {
-	fail := func(reason QuarantineReason, format string, args ...any) (CanonicalReviewManifest, *QuarantineRecord) {
+func normalizeReviewManifest(raw []byte) (CanonicalReviewManifest, *ops.QuarantineRecord) {
+	fail := func(reason ops.QuarantineReason, format string, args ...any) (CanonicalReviewManifest, *ops.QuarantineRecord) {
 		return CanonicalReviewManifest{}, newManifestQuarantine(reason, raw, fmt.Sprintf(format, args...))
 	}
 	if int64(len(raw)) > maxManifestBytes {
-		return fail(QuarantineOversized, "size %d exceeds max %d", len(raw), maxManifestBytes)
+		return fail(ops.QuarantineOversized, "size %d exceeds max %d", len(raw), maxManifestBytes)
 	}
 	if len(bytes.TrimSpace(raw)) == 0 {
-		return fail(QuarantineEmpty, "no content")
+		return fail(ops.QuarantineEmpty, "no content")
 	}
 	if !utf8.Valid(raw) {
-		return fail(QuarantineMalformed, "invalid UTF-8 in input")
+		return fail(ops.QuarantineMalformed, "invalid UTF-8 in input")
 	}
 	text := strings.ReplaceAll(strings.TrimPrefix(string(raw), "\uFEFF"), "\r\n", "\n")
 
@@ -107,9 +109,9 @@ func normalizeReviewManifest(raw []byte) (CanonicalReviewManifest, *QuarantineRe
 	var doc any
 	if err := yaml.Unmarshal([]byte(yamlText), &doc); err != nil {
 		if framed && !closed {
-			return fail(QuarantineTruncated, "frontmatter is not closed and its content does not parse: %v", err)
+			return fail(ops.QuarantineTruncated, "frontmatter is not closed and its content does not parse: %v", err)
 		}
-		return fail(QuarantineMalformed, "yaml: %v", err)
+		return fail(ops.QuarantineMalformed, "yaml: %v", err)
 	}
 	top, ok := doc.(map[string]any)
 	if !ok {

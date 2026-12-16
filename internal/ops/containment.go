@@ -74,7 +74,7 @@ func ResolveContainedPath(root, candidate string) (string, error) {
 	// Name rules apply on every OS so a path accepted on one platform is never a
 	// stream or device reference on another. The trusted root prefix of an
 	// absolute candidate is not judged, only what lies below it.
-	if err := rejectUnsafeNames(untrustedSuffix(absRoot, realRoot, candidate, rest)); err != nil {
+	if err := RejectUnsafePathNames(untrustedSuffix(absRoot, realRoot, candidate, rest)); err != nil {
 		return "", fmt.Errorf("%w: %q: %v", ErrPathEscape, candidate, err)
 	}
 	resolved, err := walkResolve(start, rest)
@@ -129,7 +129,8 @@ func untrustedSuffix(absRoot, realRoot, candidate, rest string) string {
 // data stream, a reserved device, or a name Windows silently rewrites. The
 // rules apply on every OS (see ResolveContainedPath) so a relative path that is
 // valid in a POSIX checkout is never a stream or device on Windows.
-func rejectUnsafeNames(rest string) error {
+// RejectUnsafePathNames rejects unsafe components in a relative path suffix.
+func RejectUnsafePathNames(rest string) error {
 	for _, comp := range strings.FieldsFunc(rest, func(r rune) bool { return r == filepath.Separator || r == '/' || r == '\\' }) {
 		if comp == "." || comp == ".." {
 			continue

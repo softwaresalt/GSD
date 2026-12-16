@@ -1,4 +1,4 @@
-package ops
+package review
 
 import (
 	"bytes"
@@ -10,11 +10,14 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"syscall"
 	"time"
 	"unicode/utf8"
+
+	"github.com/softwaresalt/GSD/internal/ops"
 )
 
 // ReviewPacketSchemaVersion identifies the packet and roster contract.
@@ -125,6 +128,8 @@ type reviewPacketFileEntry struct {
 }
 
 var reviewPacketRename = os.Rename
+var concreteWindowsErrnoEnabled = runtime.GOOS == "windows"
+var windowsRenameBackoffs = ops.WindowsFileRetryDelays()
 
 func isReviewPacketTransientWindowsRenameError(err error) bool {
 	var errno syscall.Errno
@@ -568,7 +573,7 @@ func reviewPacketWorkspaceRoot(workspace string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("review packet: resolve workspace: %w", err)
 	}
-	resolved, err := ResolveContainedPath(abs, ".")
+	resolved, err := ops.ResolveContainedPath(abs, ".")
 	if err != nil {
 		return "", fmt.Errorf("review packet: workspace is not contained: %w", err)
 	}
@@ -632,7 +637,7 @@ func reviewPacketValidateLexicalPOSIXPath(value string) error {
 			return fmt.Errorf("unsafe control byte in repository path %q", value)
 		}
 	}
-	if err := rejectUnsafeNames(value); err != nil {
+	if err := ops.RejectUnsafePathNames(value); err != nil {
 		return fmt.Errorf("unsafe repository path %q: %w", value, err)
 	}
 	return nil
@@ -661,9 +666,9 @@ func reviewPacketGitEnv() []string {
 	)
 }
 
-func reviewPacketRunGit(ctx context.Context, root string, maxBytes int64, args ...string) (ExecResult, error) {
+func reviewPacketRunGit(ctx context.Context, root string, maxBytes int64, args ...string) (ops.ExecResult, error) {
 	argv := append([]string{"git", "--no-optional-locks"}, args...)
-	result, err := ExecFixedArgv(ctx, ExecSpec{
+	result, err := ops.ExecFixedArgv(ctx, ops.ExecSpec{
 		Allowlist:      []string{"git"},
 		Argv:           argv,
 		Dir:            root,
@@ -734,7 +739,7 @@ func reviewPacketMergeBase(ctx context.Context, root, baseOID, headOID string) (
 }
 
 func reviewPacketRequireAncestor(ctx context.Context, root, ancestorOID, descendantOID string) error {
-	result, err := ExecFixedArgv(ctx, ExecSpec{
+	result, err := ops.ExecFixedArgv(ctx, ops.ExecSpec{
 		Allowlist:      []string{"git"},
 		Argv:           []string{"git", "--no-optional-locks", "merge-base", "--is-ancestor", ancestorOID, descendantOID},
 		Dir:            root,
@@ -990,7 +995,7 @@ func reviewPacketInstalledLanguageReviewers(workspace string) map[string]bool {
 	for _, candidate := range candidates {
 		for _, name := range candidate.files {
 			rel := filepath.Join(".github", "agents", "subagents", name)
-			resolved, err := ResolveContainedPath(workspace, rel)
+			resolved, err := ops.ResolveContainedPath(workspace, rel)
 			if err != nil {
 				continue
 			}
@@ -1309,7 +1314,7 @@ func openReviewPacketDirectory(workspace, relative string) (*os.Root, error) {
 	relativeSoFar := ""
 	for _, component := range relativeParts {
 		relativeSoFar = path.Join(relativeSoFar, component)
-		contained, resolveErr := ResolveContainedPath(workspace, filepath.FromSlash(relativeSoFar))
+		contained, resolveErr := ops.ResolveContainedPath(workspace, filepath.FromSlash(relativeSoFar))
 		if resolveErr != nil {
 			_ = current.Close()
 			return nil, fmt.Errorf("review packet: packet component %q is not contained: %w", relativeSoFar, resolveErr)
@@ -1351,7 +1356,7 @@ func publishReviewPacket(
 		return "", err
 	}
 	defer func() { _ = parentRoot.Close() }()
-	parentPath, err := ResolveContainedPath(workspace, filepath.FromSlash(parentRel))
+	parentPath, err := ops.ResolveContainedPath(workspace, filepath.FromSlash(parentRel))
 	if err != nil {
 		return "", fmt.Errorf("review packet: resolve packet parent: %w", err)
 	}
@@ -1388,13 +1393,13 @@ func publishReviewPacket(
 	}
 	stageClosed = true
 	lockLeaf := ".review-packet-" + sha256ReviewFix(strings.ToLower(packetRel))[:16] + ".lock"
-	release, err := acquireOSLockFileInRoot(parentRoot, lockLeaf)
+	release, err := ops.AcquireRootedFileLock(parentRoot, lockLeaf)
 	if err != nil {
 		return "", fmt.Errorf("review packet: acquire publication lock: %w", err)
 	}
 	defer release()
 
-	finalPath, err := ResolveContainedPath(workspace, filepath.FromSlash(packetRel))
+	finalPath, err := ops.ResolveContainedPath(workspace, filepath.FromSlash(packetRel))
 	if err != nil {
 		return "", fmt.Errorf("review packet: resolve destination: %w", err)
 	}

@@ -44,16 +44,16 @@ func TestAcquireOSLockFileInRootContentionAndIdempotentRelease(t *testing.T) {
 		defer func() { _ = dirRoot.Close() }()
 
 		const lockLeaf = ".test-rooted.recover"
-		release, err := acquireOSLockFileInRoot(dirRoot, lockLeaf)
+		release, err := AcquireRootedFileLock(dirRoot, lockLeaf)
 		if err != nil {
 			t.Fatalf("%s: rooted acquire: %v", marker, err)
 		}
-		if _, err := acquireOSLockFileInRoot(dirRoot, lockLeaf); !errors.Is(err, ErrRecordingActive) {
+		if _, err := AcquireRootedFileLock(dirRoot, lockLeaf); !errors.Is(err, ErrRecordingActive) {
 			t.Fatalf("%s: contention err=%v, want ErrRecordingActive", marker, err)
 		}
 		release()
 
-		replacement, err := acquireOSLockFileInRoot(dirRoot, lockLeaf)
+		replacement, err := AcquireRootedFileLock(dirRoot, lockLeaf)
 		if err != nil {
 			t.Fatalf("%s: replacement acquire: %v", marker, err)
 		}
@@ -79,7 +79,7 @@ func TestAcquireOSLockFileInRootContentionAndIdempotentRelease(t *testing.T) {
 		const symlinkLeaf = "symlink.lock"
 		if err := os.Symlink(filepath.Join(rootPath, targetLeaf), filepath.Join(rootPath, symlinkLeaf)); err != nil {
 			t.Logf("%s: symlink setup unavailable: %v", marker, err)
-		} else if _, err := acquireOSLockFileInRoot(dirRoot, symlinkLeaf); !errors.Is(err, ErrPathEscape) {
+		} else if _, err := AcquireRootedFileLock(dirRoot, symlinkLeaf); !errors.Is(err, ErrPathEscape) {
 			t.Fatalf("%s: symlink acquire err=%v, want ErrPathEscape", marker, err)
 		}
 
@@ -91,19 +91,19 @@ func TestAcquireOSLockFileInRootContentionAndIdempotentRelease(t *testing.T) {
 		if err := os.Link(filepath.Join(rootPath, linkedLeaf), filepath.Join(rootPath, linkedTwin)); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := acquireOSLockFileInRoot(dirRoot, linkedLeaf); !errors.Is(err, ErrPathEscape) {
+		if _, err := AcquireRootedFileLock(dirRoot, linkedLeaf); !errors.Is(err, ErrPathEscape) {
 			t.Fatalf("%s: multiply-linked acquire err=%v, want ErrPathEscape", marker, err)
 		}
 	})
 
 	t.Run("legacy release remains idempotent across holder replacement", func(t *testing.T) {
 		lockAbs := filepath.Join(t.TempDir(), "review.lock")
-		first, err := acquireOSLockFile(lockAbs)
+		first, err := AcquireFileLock(lockAbs)
 		if err != nil {
 			t.Fatalf("%s: first acquire: %v", marker, err)
 		}
 		first()
-		second, err := acquireOSLockFile(lockAbs)
+		second, err := AcquireFileLock(lockAbs)
 		if err != nil {
 			t.Fatalf("%s: second acquire: %v", marker, err)
 		}

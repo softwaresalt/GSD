@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/review"
 )
 
 func TestRemediationInterviewGovernanceSurfaceParity(t *testing.T) {
@@ -171,7 +171,7 @@ func TestRemediationInterviewConstitutionAndAutoDeferralContract(t *testing.T) {
 	}
 
 	yes, no := true, false
-	decision, err := ops.EvaluateReviewFixCycleBudget(ops.ReviewFixCycleInput{
+	decision, err := review.EvaluateReviewFixCycleBudget(review.ReviewFixCycleInput{
 		ShipmentID:                 "254-S",
 		SubjectID:                  "247.005-T",
 		HeadOID:                    "head",
@@ -183,7 +183,7 @@ func TestRemediationInterviewConstitutionAndAutoDeferralContract(t *testing.T) {
 		OpenP0P1:                   1,
 		OwnedPaths:                 []string{"internal/ops/reviewgovernance.go"},
 		BranchDiffPaths:            []string{"internal/ops/reviewgovernance.go"},
-		Findings: []ops.ReviewFixCycleFinding{{
+		Findings: []review.ReviewFixCycleFinding{{
 			ID:        "P1-out-of-scope",
 			Severity:  "P1",
 			C1InScope: &no,
@@ -200,7 +200,7 @@ func TestRemediationInterviewConstitutionAndAutoDeferralContract(t *testing.T) {
 			t.Fatalf("AUTO_DEFER_C2 unexpectedly requested remediation: %#v", decision)
 		}
 	}
-	decision, err = ops.EvaluateReviewFixCycleBudget(ops.ReviewFixCycleInput{
+	decision, err = review.EvaluateReviewFixCycleBudget(review.ReviewFixCycleInput{
 		ShipmentID:         "254-S",
 		SubjectID:          "247.005-T",
 		HeadOID:            "head",
@@ -208,7 +208,7 @@ func TestRemediationInterviewConstitutionAndAutoDeferralContract(t *testing.T) {
 		ReviewPass:         3,
 		OpenP0P1:           1,
 		FixCyclesCompleted: 2,
-		Findings: []ops.ReviewFixCycleFinding{{
+		Findings: []review.ReviewFixCycleFinding{{
 			ID:        "P1-in-scope",
 			Severity:  "P1",
 			C1InScope: &yes,

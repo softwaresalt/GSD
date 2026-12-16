@@ -1,4 +1,4 @@
-package ops
+package review
 
 import (
 	"errors"
@@ -6,6 +6,8 @@ import (
 	"io/fs"
 	"path"
 	"strings"
+
+	"github.com/softwaresalt/GSD/internal/ops"
 )
 
 // Validation errors. A raw record is never validated: only canonical output of
@@ -136,7 +138,7 @@ const (
 // refused.
 type ReviewManifestResult struct {
 	Manifest   CanonicalReviewManifest
-	Quarantine *QuarantineRecord
+	Quarantine *ops.QuarantineRecord
 	Absent     bool
 }
 
@@ -149,14 +151,14 @@ func ReadReviewManifest(root, rel string) ReviewManifestResult {
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		return ReviewManifestResult{Absent: true}
-	case errors.Is(err, ErrReadContainedOversized):
+	case errors.Is(err, ops.ErrReadContainedOversized):
 		var byteLen int64
 		if st != nil {
 			byteLen = st.Size()
 		}
-		return ReviewManifestResult{Quarantine: &QuarantineRecord{Reason: QuarantineOversized, Path: rel, ByteLen: byteLen, Detail: "manifest exceeds size bound"}}
+		return ReviewManifestResult{Quarantine: &ops.QuarantineRecord{Reason: ops.QuarantineOversized, Path: rel, ByteLen: byteLen, Detail: "manifest exceeds size bound"}}
 	case err != nil:
-		return ReviewManifestResult{Quarantine: &QuarantineRecord{Reason: QuarantineReadError, Path: rel, Detail: err.Error()}}
+		return ReviewManifestResult{Quarantine: &ops.QuarantineRecord{Reason: ops.QuarantineReadError, Path: rel, Detail: err.Error()}}
 	}
 	m, q := NormalizeReviewManifest(data)
 	if q != nil {

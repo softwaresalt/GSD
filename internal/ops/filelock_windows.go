@@ -35,11 +35,13 @@ const (
 // createLockFileFunc is an injectable seam for testing Windows CreateFile lock acquisition.
 var createLockFileFunc = syscall.CreateFile
 
-func acquireOSLockFileInRoot(dirRoot *os.Root, lockLeaf string) (func(), error) {
+// AcquireRootedFileLock acquires a lock and removes its file on release.
+func AcquireRootedFileLock(dirRoot *os.Root, lockLeaf string) (func(), error) {
 	return acquireOSLockFileInRootMode(dirRoot, lockLeaf, true)
 }
 
-func acquirePersistentOSLockFileInRoot(dirRoot *os.Root, lockLeaf string) (func(), error) {
+// AcquirePersistentRootedFileLock acquires a lock without unlinking on release.
+func AcquirePersistentRootedFileLock(dirRoot *os.Root, lockLeaf string) (func(), error) {
 	return acquireOSLockFileInRootMode(dirRoot, lockLeaf, false)
 }
 
@@ -304,7 +306,8 @@ var (
 // removes the leaf, and a contender opening in between sees ERROR_ACCESS_DENIED
 // (delete pending): that is retried briefly and, if it persists on an existing
 // regular leaf, reported as an active recording rather than a failure.
-func acquireOSLockFile(lockAbs string) (func(), error) {
+// AcquireFileLock takes a non-blocking exclusive lock on lockAbs.
+func AcquireFileLock(lockAbs string) (func(), error) {
 	name, err := syscall.UTF16PtrFromString(lockAbs)
 	if err != nil {
 		return nil, fmt.Errorf("record review: lock path: %w", err)
@@ -474,7 +477,9 @@ func openContainedLeafReadOnly(root *os.Root, leaf string) (*os.File, error) {
 	return root.Open(leaf)
 }
 
-func resolveContainedRelSegments(workspaceRoot, candidatePath string) (string, []string, error) {
+// ResolveContainedRelSegments resolves the workspace root and validates the
+// candidate's workspace-relative components without opening its leaf.
+func ResolveContainedRelSegments(workspaceRoot, candidatePath string) (string, []string, error) {
 	if workspaceRoot == "" {
 		return "", nil, fmt.Errorf("%w: empty workspace root", ErrPathEscape)
 	}
@@ -510,7 +515,7 @@ func resolveContainedRelSegments(workspaceRoot, candidatePath string) (string, [
 			return "", nil, fmt.Errorf("%w: %q", ErrPathEscape, candidatePath)
 		}
 	}
-	if err := rejectUnsafeNames(rawRel); err != nil {
+	if err := RejectUnsafePathNames(rawRel); err != nil {
 		return "", nil, fmt.Errorf("%w: %q: %v", ErrPathEscape, candidatePath, err)
 	}
 	var segments []string
@@ -533,7 +538,7 @@ func resolveContainedRelSegments(workspaceRoot, candidatePath string) (string, [
 // workspaceRoot using directory-handle-confined os.Root operations and reads
 // up to maxBytes from the verified single-link regular file handle.
 func ReadContainedReviewFile(workspaceRoot, candidatePath string, maxBytes int64) ([]byte, os.FileInfo, error) {
-	resolvedWorkspaceRoot, segments, err := resolveContainedRelSegments(workspaceRoot, candidatePath)
+	resolvedWorkspaceRoot, segments, err := ResolveContainedRelSegments(workspaceRoot, candidatePath)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -635,7 +640,7 @@ func ReadContainedReviewFile(workspaceRoot, candidatePath string, maxBytes int64
 		return nil, nil, fmt.Errorf("%w: %w: leaf identity mismatch on %s", ErrPathEscape, ErrLeafReplaced, leaf)
 	}
 	if maxBytes <= 0 {
-		maxBytes = maxConsumerFileBytes
+		maxBytes = defaultContainedFileLimit
 	}
 	if fdStat.Size() > maxBytes {
 		return nil, fdStat, fmt.Errorf("%w: file exceeds %d bytes", ErrReadContainedOversized, maxBytes)

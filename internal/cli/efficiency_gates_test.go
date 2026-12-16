@@ -18,6 +18,7 @@ import (
 
 	"github.com/softwaresalt/GSD/internal/gates"
 	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/review"
 )
 
 func TestEfficiencyGatesCLI(t *testing.T) {
@@ -799,7 +800,7 @@ review_manifest: docs/reviews/cli-cadence-review.md
 		}
 		contextPath := writeInput(t, root, "context.json", ReviewAuthorityContext{
 			SubjectID: "subject", CandidateHeadOrTreeOID: trustedCandidateOID, Cycle: 1, ExpectedReviewID: "review",
-			ModelRoutes: []ops.ReviewModelRoute{
+			ModelRoutes: []review.ReviewModelRoute{
 				{RouteID: "a", ModelFamily: "family-a", ModelProvider: "provider-a", ReasoningEffort: "high"},
 				{RouteID: "b", ModelFamily: "family-b", ModelProvider: "provider-b", ReasoningEffort: "high"},
 				{RouteID: "c", ModelFamily: "family-c", ModelProvider: "provider-c", ReasoningEffort: "high"},
@@ -818,7 +819,7 @@ review_manifest: docs/reviews/cli-cadence-review.md
 			SubjectID: "subject-docs", CandidateHeadOrTreeOID: trustedCandidateOID, Cycle: 1,
 			ExpectedReviewID: "review-docs", DocsOnlyTierB: true,
 			ChangedFiles: []string{"docs/guide.md"},
-			ModelRoutes: []ops.ReviewModelRoute{
+			ModelRoutes: []review.ReviewModelRoute{
 				{RouteID: "a", ModelFamily: "family-a", ModelProvider: "provider-a", ReasoningEffort: "high"},
 				{RouteID: "b", ModelFamily: "family-b", ModelProvider: "provider-b", ReasoningEffort: "high"},
 			},
@@ -836,11 +837,11 @@ review_manifest: docs/reviews/cli-cadence-review.md
 			SubjectID: "subject-proof", CandidateHeadOrTreeOID: trustedCandidateOID, Cycle: 2,
 			ExpectedReviewID: "review-proof",
 			ChangedFiles:     []string{"internal/a.go"}, NeighborFiles: []string{"internal/a_test.go"},
-			ModelRoutes: []ops.ReviewModelRoute{
+			ModelRoutes: []review.ReviewModelRoute{
 				{RouteID: "a", ModelFamily: "family-a", ModelProvider: "provider-a", ReasoningEffort: "high"},
 				{RouteID: "b", ModelFamily: "family-b", ModelProvider: "provider-b", ReasoningEffort: "high"},
 			},
-			Cycle1Proof: &ops.ReviewCycle1Proof{
+			Cycle1Proof: &review.ReviewCycle1Proof{
 				SubjectID: "subject-proof", BaseOID: strings.Repeat("a", 40),
 				Cycle1HeadOID: strings.Repeat("b", 40), CandidateHeadOID: trustedCandidateOID,
 				DistinctModelRoutes: 3, Verdict: "PASS", Cycle1IsAncestor: true,
@@ -903,12 +904,12 @@ review_manifest: docs/reviews/cli-cadence-review.md
 		})
 		code, payload, stderr = runJSON([]string{"gate", "review-governance", "--workspace", root,
 			"--mode", "tier-precedence", "--context-file", contextPath, "--input", immutableTier})
-		if code != 1 || payload["blocking_tier"] != string(ops.ReviewTierBehavioral) ||
+		if code != 1 || payload["blocking_tier"] != string(review.ReviewTierBehavioral) ||
 			payload["open_tier_a_p0_p1"] != float64(2) {
 			t.Fatalf("candidate config weakened immutable Tier A roots: code=%d payload=%v stderr=%q", code, payload, stderr)
 		}
 		const deletedPath = "internal/deleted.go"
-		deletedFingerprint, err := ops.ReviewSourceFingerprint(
+		deletedFingerprint, err := review.ReviewSourceFingerprint(
 			[]string{deletedPath},
 			map[string][]byte{deletedPath: []byte(`{"deleted":true}`)},
 		)
@@ -924,12 +925,12 @@ review_manifest: docs/reviews/cli-cadence-review.md
 			DeletedPaths:           []string{deletedPath},
 			AllowedScopePaths:      []string{deletedPath},
 		})
-		deletedPayload := writeInput(t, root, "payload-deleted.json", ops.ReviewerPayload{
+		deletedPayload := writeInput(t, root, "payload-deleted.json", review.ReviewerPayload{
 			ReviewID:               "review-deleted",
 			SubjectID:              "subject-deleted",
 			CandidateHeadOrTreeOID: trustedCandidateOID,
 			ReadPaths:              []string{deletedPath},
-			Files: []ops.ReviewerPayloadFile{{
+			Files: []review.ReviewerPayloadFile{{
 				Path: deletedPath, Deleted: true,
 			}},
 			LeafDepth:         1,
@@ -971,7 +972,7 @@ func TestReviewCandidateDocsOnlyTierBRejectsHiddenImmutableTreeChanges(t *testin
 		}
 		mustReviewWorkflowGit(t, workspace, "add", ".")
 		treeOID := mustReviewWorkflowGit(t, workspace, "write-tree")
-		roots, err := ops.ConservativeReviewProseRoots(workspace)
+		roots, err := review.ConservativeReviewProseRoots(workspace)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1010,7 +1011,7 @@ func TestReviewCandidateDocsOnlyTierBRejectsHiddenImmutableTreeChanges(t *testin
 		}
 		mustReviewWorkflowGit(t, workspace, "add", "docs/closure.md")
 		treeOID := mustReviewWorkflowGit(t, workspace, "write-tree")
-		roots, err := ops.ConservativeReviewProseRoots(workspace)
+		roots, err := review.ConservativeReviewProseRoots(workspace)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1100,9 +1101,9 @@ func TestReviewGovernanceTrustedBootstrap(t *testing.T) {
 			SubjectID: "no-origin", CandidateHeadOrTreeOID: runGit("rev-parse", "HEAD"),
 			Cycle: 1, ExpectedReviewID: "review-no-origin",
 		})
-		input := writeJSON(t, root, "input.json", ops.TieredReviewEvaluationInput{
+		input := writeJSON(t, root, "input.json", review.TieredReviewEvaluationInput{
 			SubjectID: "no-origin", TierABehavioralGatesVerified: true,
-			Findings: []ops.ReviewFindingInput{{
+			Findings: []review.ReviewFindingInput{{
 				Path: "trusted-docs/guide.md", Severity: "P1", Summary: "wording",
 			}},
 		})
@@ -1115,14 +1116,14 @@ func TestReviewGovernanceTrustedBootstrap(t *testing.T) {
 		}
 
 		code, payload, stderr := runJSON(t, append(args, "--trusted-bootstrap")...)
-		if code != 1 || payload["blocking_tier"] != string(ops.ReviewTierSemantic) {
+		if code != 1 || payload["blocking_tier"] != string(review.ReviewTierSemantic) {
 			t.Fatalf("explicit base roots: code=%d payload=%v stderr=%q", code, payload, stderr)
 		}
 
 		treeArgs := append([]string(nil), args...)
 		treeArgs[len(treeArgs)-1] = runGit("rev-parse", baseOID+"^{tree}")
 		code, payload, stderr = runJSON(t, append(treeArgs, "--trusted-bootstrap")...)
-		if code != 1 || payload["blocking_tier"] != string(ops.ReviewTierSemantic) {
+		if code != 1 || payload["blocking_tier"] != string(review.ReviewTierSemantic) {
 			t.Fatalf("explicit base tree roots: code=%d payload=%v stderr=%q", code, payload, stderr)
 		}
 	})
@@ -1143,9 +1144,9 @@ func TestReviewGovernanceTrustedBootstrap(t *testing.T) {
 			SubjectID: "first-harness", CandidateHeadOrTreeOID: runGit("rev-parse", "HEAD"),
 			Cycle: 1, ExpectedReviewID: "review-first-harness",
 		})
-		input := writeJSON(t, root, "input.json", ops.TieredReviewEvaluationInput{
+		input := writeJSON(t, root, "input.json", review.TieredReviewEvaluationInput{
 			SubjectID: "first-harness", TierABehavioralGatesVerified: true,
-			Findings: []ops.ReviewFindingInput{{
+			Findings: []review.ReviewFindingInput{{
 				Path: "docs/guide.md", Severity: "P1", Summary: "wording",
 			}},
 		})
@@ -1157,7 +1158,7 @@ func TestReviewGovernanceTrustedBootstrap(t *testing.T) {
 		}
 
 		code, payload, stderr := runJSON(t, append(args, "--trusted-bootstrap")...)
-		if code != 1 || payload["blocking_tier"] != string(ops.ReviewTierSemantic) {
+		if code != 1 || payload["blocking_tier"] != string(review.ReviewTierSemantic) {
 			t.Fatalf("first-harness conservative roots: code=%d payload=%v stderr=%q", code, payload, stderr)
 		}
 	})
@@ -1169,9 +1170,9 @@ func TestReviewGovernanceTrustedBootstrap(t *testing.T) {
 			SubjectID: "non-git", CandidateHeadOrTreeOID: "snapshot-tree",
 			Cycle: 1, ExpectedReviewID: "review-non-git",
 		})
-		candidateInput := writeJSON(t, root, "candidate-input.json", ops.TieredReviewEvaluationInput{
+		candidateInput := writeJSON(t, root, "candidate-input.json", review.TieredReviewEvaluationInput{
 			SubjectID: "non-git", TierABehavioralGatesVerified: true,
-			Findings: []ops.ReviewFindingInput{{
+			Findings: []review.ReviewFindingInput{{
 				Path: "candidate-docs/guide.md", Severity: "P1", Summary: "wording",
 			}},
 		})
@@ -1183,20 +1184,20 @@ func TestReviewGovernanceTrustedBootstrap(t *testing.T) {
 		}
 
 		code, payload, stderr := runJSON(t, append(args, "--trusted-bootstrap")...)
-		if code != 1 || payload["blocking_tier"] != string(ops.ReviewTierBehavioral) ||
+		if code != 1 || payload["blocking_tier"] != string(review.ReviewTierBehavioral) ||
 			payload["open_tier_a_p0_p1"] != float64(1) {
 			t.Fatalf("candidate config was trusted: code=%d payload=%v stderr=%q", code, payload, stderr)
 		}
 
-		standardInput := writeJSON(t, root, "standard-input.json", ops.TieredReviewEvaluationInput{
+		standardInput := writeJSON(t, root, "standard-input.json", review.TieredReviewEvaluationInput{
 			SubjectID: "non-git", TierABehavioralGatesVerified: true,
-			Findings: []ops.ReviewFindingInput{{
+			Findings: []review.ReviewFindingInput{{
 				Path: "docs/guide.md", Severity: "P1", Summary: "wording",
 			}},
 		})
 		standardArgs := append(args[:len(args)-1:len(args)-1], standardInput)
 		code, payload, stderr = runJSON(t, append(standardArgs, "--trusted-bootstrap")...)
-		if code != 1 || payload["blocking_tier"] != string(ops.ReviewTierSemantic) {
+		if code != 1 || payload["blocking_tier"] != string(review.ReviewTierSemantic) {
 			t.Fatalf("conservative standard docs roots missing: code=%d payload=%v stderr=%q", code, payload, stderr)
 		}
 	})

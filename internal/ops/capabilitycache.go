@@ -269,7 +269,7 @@ func (cache *PhaseCapabilityCache) probeCapabilityGeneration(ctx context.Context
 	var release func()
 	var err error
 	for attempt := 1; ; attempt++ {
-		release, err = acquireOSLockFileInRoot(runtimeRoot, capabilityProbeLockLeaf)
+		release, err = AcquireRootedFileLock(runtimeRoot, capabilityProbeLockLeaf)
 		if err == nil {
 			break
 		}
@@ -293,7 +293,7 @@ func (cache *PhaseCapabilityCache) probeCapabilityGeneration(ctx context.Context
 			}
 			return reusedProjection, nil
 		}
-		if sleepErr := casSleep(lockCtx, CASBackoffConfig{}, attempt); sleepErr != nil {
+		if sleepErr := WaitCASRetry(lockCtx, CASBackoffConfig{}, attempt); sleepErr != nil {
 			return CompactSurfaceProjection{}, fmt.Errorf("capability cache: lock contention: %w", sleepErr)
 		}
 	}

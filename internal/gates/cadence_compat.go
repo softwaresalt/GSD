@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/review"
 	"gopkg.in/yaml.v3"
 )
 
@@ -367,12 +368,12 @@ func ReconcileHarvestedCadenceGraph(planGraph CadenceSimulationInput, recomputed
 	if len(bytes.TrimSpace(manifestRaw)) == 0 {
 		manifestRaw = attestation.ReviewManifestRaw
 	}
-	manifest, quarantine := ops.NormalizeReviewManifest(manifestRaw)
+	manifest, quarantine := review.NormalizeReviewManifest(manifestRaw)
 	if quarantine != nil {
 		err := cadenceViolationError("CADENCE_APPROVAL_DIGEST_MISSING", fmt.Sprintf("review manifest cannot be normalized: %s", quarantine.Detail))
 		return failedCadenceResult(planGraph, err), err
 	}
-	if err := ops.ValidateCanonicalReviewManifest(manifest); err != nil {
+	if err := review.ValidateCanonicalReviewManifest(manifest); err != nil {
 		err = cadenceViolationError("CADENCE_APPROVAL_DIGEST_MISSING", fmt.Sprintf("review manifest is invalid: %v", err))
 		return failedCadenceResult(planGraph, err), err
 	}

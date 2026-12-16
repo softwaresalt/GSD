@@ -659,7 +659,7 @@ func (p *managedWritePin) close() {
 }
 
 func commitManagedTextOutput(p *managedWritePin, normalized []byte) (err error) {
-	return commitManagedTextOutputAs(p, normalized, p.leafStat, casFilePerm(p.leafMode()), nil)
+	return commitManagedTextOutputAs(p, normalized, p.leafStat, CASFilePerm(p.leafMode()), nil)
 }
 
 func (p *managedWritePin) leafMode() fs.FileMode {
@@ -817,7 +817,7 @@ func acquireManagedWriteCommitLock(p *managedWritePin) (func(), error) {
 	}
 	lockLeaf := "." + p.leafName + ".managed-write.lock"
 	for attempt := 0; attempt < 8; attempt++ {
-		release, err := acquireOSLockFileInRoot(p.parent, lockLeaf)
+		release, err := AcquireRootedFileLock(p.parent, lockLeaf)
 		if err == nil {
 			return release, nil
 		}

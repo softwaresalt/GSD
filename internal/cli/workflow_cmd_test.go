@@ -23,6 +23,7 @@ import (
 	"github.com/softwaresalt/GSD/internal/gates"
 	"github.com/softwaresalt/GSD/internal/ops"
 	"github.com/softwaresalt/GSD/internal/preprci"
+	reviewdomain "github.com/softwaresalt/GSD/internal/review"
 	"github.com/softwaresalt/GSD/internal/session"
 	"github.com/softwaresalt/GSD/internal/shipmentclose"
 )
@@ -68,7 +69,7 @@ func TestWorkflowSharedFileReceiptLineage(t *testing.T) {
 			workspace string,
 			opts session.MarkInBranchClosedOptions,
 		) (*session.Lease, error) {
-			review, err := ops.ReadReviewCycleReceipt(ctx, workspace, opts.ShipmentID)
+			review, err := reviewdomain.ReadReviewCycleReceipt(ctx, workspace, opts.ShipmentID)
 			if err != nil {
 				t.Fatalf("MarkInBranchClosed ran before the durable review receipt: %v", err)
 			}
@@ -101,7 +102,7 @@ func TestWorkflowSharedFileReceiptLineage(t *testing.T) {
 			t.Fatalf("close-bundle failed: rc=%d stdout=%q stderr=%q", rc, stdout.String(), stderr.String())
 		}
 		closureHead := mustWorkflowGit(t, f.workspace, "rev-parse", "HEAD")
-		review, err := ops.ReadReviewCycleReceipt(context.Background(), f.workspace, f.shipment)
+		review, err := reviewdomain.ReadReviewCycleReceipt(context.Background(), f.workspace, f.shipment)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -168,7 +169,7 @@ func TestWorkflowSharedFileReceiptLineage(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "outside the shipment File Budget") {
 			t.Fatalf("unrelated-only commit was attested: %v", err)
 		}
-		receipt, err := ops.ReadReviewCycleReceipt(context.Background(), f.workspace, f.shipment)
+		receipt, err := reviewdomain.ReadReviewCycleReceipt(context.Background(), f.workspace, f.shipment)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -183,12 +184,12 @@ func TestWorkflowSharedFileReceiptLineage(t *testing.T) {
 		mustWorkflowGit(t, f.workspace, "add", "internal/shared/owned.go", "unrelated.txt")
 		mustWorkflowGit(t, f.workspace, "commit", "-qm", "fix: mixed scope")
 		head := mustWorkflowGit(t, f.workspace, "rev-parse", "HEAD")
-		receipt, err := ops.ReadReviewCycleReceipt(context.Background(), f.workspace, f.shipment)
+		receipt, err := reviewdomain.ReadReviewCycleReceipt(context.Background(), f.workspace, f.shipment)
 		if err != nil {
 			t.Fatal(err)
 		}
 		receipt.FixCommits = append(receipt.FixCommits, head)
-		if _, err := ops.WriteReviewCycleReceipt(context.Background(), f.workspace, f.shipment, receipt); err != nil {
+		if _, err := reviewdomain.WriteReviewCycleReceipt(context.Background(), f.workspace, f.shipment, receipt); err != nil {
 			t.Fatal(err)
 		}
 		request := f.lineageRequest("248.001-T", f.firstHead, head)
@@ -315,13 +316,13 @@ custom_fields:
 	mustWorkflowGit(t, workspace, "add", ownedPath, outside)
 	mustWorkflowGit(t, workspace, "commit", "-qm", "fix: mixed owned and outside")
 	fixHead := mustWorkflowGit(t, workspace, "rev-parse", "HEAD")
-	review := ops.ReviewCycleReceipt{
-		SchemaVersion: ops.ReviewCycleReceiptSchemaVersion,
+	review := reviewdomain.ReviewCycleReceipt{
+		SchemaVersion: reviewdomain.ReviewCycleReceiptSchemaVersion,
 		ShipmentID:    "248-S", SubjectID: "248-F", BaseOID: receiptHead,
-		Cycle1HeadOID: receiptHead, DistinctModelRoutes: ops.MinAdversarialDistinctModels,
+		Cycle1HeadOID: receiptHead, DistinctModelRoutes: reviewdomain.MinAdversarialDistinctModels,
 		FixCommits: []string{fixHead},
 	}
-	if _, err := ops.WriteReviewCycleReceipt(
+	if _, err := reviewdomain.WriteReviewCycleReceipt(
 		context.Background(), workspace, review.ShipmentID, review,
 	); err != nil {
 		t.Fatal(err)
@@ -428,33 +429,33 @@ func TestWorkflowHistoricalReceiptBatchRejectsInvalidReceiptJSON(t *testing.T) {
 
 func TestWorkflowHistoricalReceiptBatchRejectsInvalidReviewSemantics(t *testing.T) {
 	f := newWorkflowReceiptLineageFixture(t)
-	receipt, err := ops.ReadReviewCycleReceipt(context.Background(), f.workspace, f.shipment)
+	receipt, err := reviewdomain.ReadReviewCycleReceipt(context.Background(), f.workspace, f.shipment)
 	if err != nil {
 		t.Fatal(err)
 	}
 	tests := []struct {
 		name   string
-		mutate func(*ops.ReviewCycleReceipt)
+		mutate func(*reviewdomain.ReviewCycleReceipt)
 		want   string
 	}{
 		{
 			name: "schema",
-			mutate: func(receipt *ops.ReviewCycleReceipt) {
+			mutate: func(receipt *reviewdomain.ReviewCycleReceipt) {
 				receipt.SchemaVersion = "9.9.9"
 			},
 			want: "schema_version",
 		},
 		{
 			name: "shipment identity",
-			mutate: func(receipt *ops.ReviewCycleReceipt) {
+			mutate: func(receipt *reviewdomain.ReviewCycleReceipt) {
 				receipt.ShipmentID = "999-S"
 			},
 			want: "shipment_id",
 		},
 		{
 			name: "model routes",
-			mutate: func(receipt *ops.ReviewCycleReceipt) {
-				receipt.DistinctModelRoutes = ops.MinAdversarialDistinctModels - 1
+			mutate: func(receipt *reviewdomain.ReviewCycleReceipt) {
+				receipt.DistinctModelRoutes = reviewdomain.MinAdversarialDistinctModels - 1
 			},
 			want: "distinct model routes",
 		},
@@ -686,17 +687,17 @@ custom_fields:
 		fixCommits[ownedPath] = mustWorkflowGit(t, workspace, "rev-parse", "HEAD")
 	}
 	candidateHead := mustWorkflowGit(t, workspace, "rev-parse", "HEAD")
-	review := ops.ReviewCycleReceipt{
-		SchemaVersion: ops.ReviewCycleReceiptSchemaVersion,
+	review := reviewdomain.ReviewCycleReceipt{
+		SchemaVersion: reviewdomain.ReviewCycleReceiptSchemaVersion,
 		ShipmentID:    "248-S", SubjectID: "248-F", BaseOID: receiptHead,
 		Cycle1HeadOID:       receiptHead,
-		DistinctModelRoutes: ops.MinAdversarialDistinctModels,
+		DistinctModelRoutes: reviewdomain.MinAdversarialDistinctModels,
 		FixCommits:          make([]string, 0, len(fixCommits)),
 	}
 	for _, taskID := range taskIDs {
 		review.FixCommits = append(review.FixCommits, fixCommits[ownedByTask[taskID][0]])
 	}
-	if _, err := ops.WriteReviewCycleReceipt(
+	if _, err := reviewdomain.WriteReviewCycleReceipt(
 		context.Background(), workspace, review.ShipmentID, review,
 	); err != nil {
 		t.Fatal(err)
@@ -930,12 +931,12 @@ custom_fields:
 	mustWorkflowGit(t, workspace, "commit", "-qm", "lineage fixture")
 	base := mustWorkflowGit(t, workspace, "rev-parse", "HEAD")
 	mustWorkflowGit(t, workspace, "branch", "main", base)
-	review := ops.ReviewCycleReceipt{
-		SchemaVersion: ops.ReviewCycleReceiptSchemaVersion,
+	review := reviewdomain.ReviewCycleReceipt{
+		SchemaVersion: reviewdomain.ReviewCycleReceiptSchemaVersion,
 		ShipmentID:    "248-S", SubjectID: "248-F", BaseOID: base, Cycle1HeadOID: base,
-		DistinctModelRoutes: ops.MinAdversarialDistinctModels,
+		DistinctModelRoutes: reviewdomain.MinAdversarialDistinctModels,
 	}
-	if _, err := ops.WriteReviewCycleReceipt(context.Background(), workspace, review.ShipmentID, review); err != nil {
+	if _, err := reviewdomain.WriteReviewCycleReceipt(context.Background(), workspace, review.ShipmentID, review); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1465,7 +1466,7 @@ type workflowImpactCall struct {
 }
 
 type workflowImpactRecorder struct {
-	impact ops.ImpactNeighborhood
+	impact reviewdomain.ImpactNeighborhood
 	err    error
 	calls  []workflowImpactCall
 }
@@ -1474,7 +1475,7 @@ func (r *workflowImpactRecorder) ResolveImpact(
 	_ context.Context,
 	workspace, baseOID, headOID string,
 	paths []string,
-) (ops.ImpactNeighborhood, error) {
+) (reviewdomain.ImpactNeighborhood, error) {
 	r.calls = append(r.calls, workflowImpactCall{
 		workspace: workspace,
 		baseOID:   baseOID,
@@ -1806,12 +1807,12 @@ status: active
 	mustWorkflowGit(t, workspace, "add", ".")
 	mustWorkflowGit(t, workspace, "commit", "-qm", "base")
 	previousAnchor := mustWorkflowGit(t, workspace, "rev-parse", "HEAD")
-	review := ops.ReviewCycleReceipt{
-		SchemaVersion: ops.ReviewCycleReceiptSchemaVersion, ShipmentID: "249-S",
+	review := reviewdomain.ReviewCycleReceipt{
+		SchemaVersion: reviewdomain.ReviewCycleReceiptSchemaVersion, ShipmentID: "249-S",
 		SubjectID: "242-F", BaseOID: previousAnchor, Cycle1HeadOID: previousAnchor,
-		DistinctModelRoutes: ops.MinAdversarialDistinctModels,
+		DistinctModelRoutes: reviewdomain.MinAdversarialDistinctModels,
 	}
-	if _, err := ops.WriteReviewCycleReceipt(context.Background(), workspace, review.ShipmentID, review); err != nil {
+	if _, err := reviewdomain.WriteReviewCycleReceipt(context.Background(), workspace, review.ShipmentID, review); err != nil {
 		t.Fatal(err)
 	}
 	writeWorkflowHarnessFile(t, workspace, "fix.txt", "review fix\n")
@@ -1865,7 +1866,7 @@ status: active
 		workspace string,
 		opts session.MarkInBranchClosedOptions,
 	) (*session.Lease, error) {
-		review, err := ops.ReadReviewCycleReceipt(ctx, workspace, opts.ShipmentID)
+		review, err := reviewdomain.ReadReviewCycleReceipt(ctx, workspace, opts.ShipmentID)
 		if err != nil {
 			t.Fatalf("reanchor MarkInBranchClosed ran before the durable review receipt: %v", err)
 		}
@@ -1915,7 +1916,7 @@ status: active
 	if lease.AnchorSHA != newAnchor || lease.BaseSHA != base || lease.InBranchClosedAtUTC != closedAt {
 		t.Fatalf("CLI reanchor did not preserve session transition semantics: %+v", lease)
 	}
-	review, err = ops.ReadReviewCycleReceipt(context.Background(), workspace, "249-S")
+	review, err = reviewdomain.ReadReviewCycleReceipt(context.Background(), workspace, "249-S")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -3494,7 +3495,7 @@ func TestWorkflowPrePRReceiptReuseRejectsUnrelatedStashDelta(t *testing.T) {
 }
 
 func TestWorkflowCompanionPathRequiresPureProseOnEveryExistingSide(t *testing.T) {
-	roots := ops.ReviewProseRootConfig{
+	roots := reviewdomain.ReviewProseRootConfig{
 		DocsRoot:            "docs",
 		DocsClosureRoot:     "docs/closure",
 		ClosureEvidenceRoot: "docs/closure/evidence",
@@ -3980,7 +3981,7 @@ status: active
 
 	previousImpactProvider := newWorkflowPrePRImpactProvider
 	impactCalls := 0
-	newWorkflowPrePRImpactProvider = func() ops.ImpactProvider {
+	newWorkflowPrePRImpactProvider = func() reviewdomain.ImpactProvider {
 		impactCalls++
 		return &workflowImpactRecorder{}
 	}
@@ -5022,7 +5023,7 @@ func TestWorkflowPrePRSelectiveAndDaemonWiring(t *testing.T) {
 		".mcp.json",
 		".gsd/config.yaml",
 	}
-	impact := ops.ImpactNeighborhood{
+	impact := reviewdomain.ImpactNeighborhood{
 		Source:        "engram",
 		ChangedPaths:  append([]string(nil), changedPaths...),
 		DeltaPaths:    append([]string(nil), changedPaths...),
@@ -5056,7 +5057,7 @@ func TestWorkflowPrePRSelectiveAndDaemonWiring(t *testing.T) {
 	requireWorkflowProductionStubPanic(t, marker, func() {
 		provider := &workflowImpactRecorder{impact: impact}
 		factoryCalls := 0
-		newWorkflowPrePRImpactProvider = func() ops.ImpactProvider {
+		newWorkflowPrePRImpactProvider = func() reviewdomain.ImpactProvider {
 			factoryCalls++
 			return provider
 		}
@@ -5149,7 +5150,7 @@ func TestWorkflowPrePRSelectiveAndDaemonWiring(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				fullProvider := &workflowImpactRecorder{impact: impact}
-				newWorkflowPrePRImpactProvider = func() ops.ImpactProvider {
+				newWorkflowPrePRImpactProvider = func() reviewdomain.ImpactProvider {
 					return fullProvider
 				}
 				fullHost := &workflowGuestRecorder{}
@@ -5174,14 +5175,14 @@ func TestWorkflowPrePRSelectiveAndDaemonWiring(t *testing.T) {
 			})
 		}
 
-		fallbackProvider := &workflowImpactRecorder{impact: ops.ImpactNeighborhood{
+		fallbackProvider := &workflowImpactRecorder{impact: reviewdomain.ImpactNeighborhood{
 			Source:        "engram",
 			ChangedPaths:  []string{".gsd/gates.yaml"},
 			DeltaPaths:    []string{".gsd/gates.yaml"},
 			AffectedFiles: []string{".gsd/gates.yaml"},
 		}}
 		fallbackFactoryCalls := 0
-		newWorkflowPrePRImpactProvider = func() ops.ImpactProvider {
+		newWorkflowPrePRImpactProvider = func() reviewdomain.ImpactProvider {
 			fallbackFactoryCalls++
 			return fallbackProvider
 		}
@@ -5213,7 +5214,7 @@ func TestWorkflowPrePRSelectiveAndDaemonWiring(t *testing.T) {
 
 		nonGoProvider := &workflowImpactRecorder{impact: impact}
 		nonGoFactoryCalls := 0
-		newWorkflowPrePRImpactProvider = func() ops.ImpactProvider {
+		newWorkflowPrePRImpactProvider = func() reviewdomain.ImpactProvider {
 			nonGoFactoryCalls++
 			return nonGoProvider
 		}

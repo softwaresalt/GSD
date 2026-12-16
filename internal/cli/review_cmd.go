@@ -21,6 +21,7 @@ import (
 	"github.com/softwaresalt/GSD/internal/docsonlycheck"
 	"github.com/softwaresalt/GSD/internal/gates"
 	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/review"
 	"github.com/softwaresalt/GSD/internal/reviewescape"
 	"github.com/softwaresalt/GSD/internal/testgraph"
 	"gopkg.in/yaml.v3"
@@ -135,7 +136,7 @@ func runReviewPreparePacket(args []string, stdout, stderr io.Writer) int {
 		writeln(stderr, "review prepare-packet review pass 2+ requires --last-reviewed-head")
 		return 2
 	}
-	var cycle2Attestations []ops.ReviewCycleAttestation
+	var cycle2Attestations []review.ReviewCycleAttestation
 	if reviewPass >= 2 {
 		if values["--shipment"] == "" || values["--subject"] == "" {
 			writeln(stderr, "review prepare-packet review pass 2+ requires --shipment and --subject")
@@ -183,7 +184,7 @@ func runReviewPreparePacket(args []string, stdout, stderr io.Writer) int {
 		// The packet builder receives these through the caller-authenticated
 		// path rather than re-reading mutable reviewer JSON.
 		values["--cycle1-package-paths"] = strings.Join(packagePaths, ",")
-		receipt, receiptErr := ops.ReadReviewCycleReceipt(
+		receipt, receiptErr := review.ReadReviewCycleReceipt(
 			context.Background(),
 			workspace,
 			values["--shipment"],
@@ -192,7 +193,7 @@ func runReviewPreparePacket(args []string, stdout, stderr io.Writer) int {
 			writef(stderr, "load cycle-2 dispatch receipt: %v\n", receiptErr)
 			return 1
 		}
-		cycle2Attestations = append([]ops.ReviewCycleAttestation(nil), receipt.Attestations...)
+		cycle2Attestations = append([]review.ReviewCycleAttestation(nil), receipt.Attestations...)
 	}
 	docsOnlyTierB, err := reviewDocsOnlyTierB(
 		workspace,
@@ -207,7 +208,7 @@ func runReviewPreparePacket(args []string, stdout, stderr io.Writer) int {
 		context.Background(),
 		workspace,
 		testgraph.NewEngramFirstImpactProvider(),
-		ops.ReviewPacketOptions{
+		review.ReviewPacketOptions{
 			BaseRef:            values["--base"],
 			HeadRef:            reviewHeadRef(values),
 			LastReviewedHead:   values["--last-reviewed-head"],
@@ -255,7 +256,7 @@ func runReviewValidateVerdict(args []string, stdout, stderr io.Writer) int {
 		writeln(stderr, "--fix-cycles-completed must be zero or greater")
 		return 2
 	}
-	verdicts, err := reviewValidateVerdictCommand(context.Background(), workspace, raw, ops.ReviewerExpectation{
+	verdicts, err := reviewValidateVerdictCommand(context.Background(), workspace, raw, review.ReviewerExpectation{
 		ReviewID:               values["--review-id"],
 		SubjectID:              values["--subject"],
 		CandidateHeadOrTreeOID: values["--candidate-head"],
@@ -290,7 +291,7 @@ func runReviewRecordCycle(args []string, stdout, stderr io.Writer) int {
 		writef(stderr, "read review cycle receipt: %v\n", err)
 		return 1
 	}
-	var receipt ops.ReviewCycleReceipt
+	var receipt review.ReviewCycleReceipt
 	if err := reviewDecodeStrictJSON(raw, &receipt); err != nil {
 		writef(stderr, "decode review cycle receipt: %v\n", err)
 		return 1
@@ -325,7 +326,7 @@ func runReviewRecordCycle(args []string, stdout, stderr io.Writer) int {
 			}
 			budgetInput.ExtensionGrant = grant
 		}
-		transitionPath, _, err := ops.RecordReviewCycleBudgetTransition(
+		transitionPath, _, err := review.RecordReviewCycleBudgetTransition(
 			context.Background(),
 			workspace,
 			values["--shipment"],
@@ -337,7 +338,7 @@ func runReviewRecordCycle(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 		path = transitionPath
-		receipt, err = ops.ReadReviewCycleReceipt(
+		receipt, err = review.ReadReviewCycleReceipt(
 			context.Background(), workspace, values["--shipment"],
 		)
 		if err != nil {
@@ -381,12 +382,12 @@ func runReviewPlanFixes(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	var input struct {
-		ShipmentID  string                 `json:"shipment_id"`
-		SubjectID   string                 `json:"subject_id"`
-		HeadOID     string                 `json:"head_oid"`
-		ReviewPass  int                    `json:"review_pass"`
-		Findings    []ops.ReviewFixFinding `json:"findings"`
-		ImpactEdges []ops.ImpactEdge       `json:"impact_edges,omitempty"`
+		ShipmentID  string                    `json:"shipment_id"`
+		SubjectID   string                    `json:"subject_id"`
+		HeadOID     string                    `json:"head_oid"`
+		ReviewPass  int                       `json:"review_pass"`
+		Findings    []review.ReviewFixFinding `json:"findings"`
+		ImpactEdges []review.ImpactEdge       `json:"impact_edges,omitempty"`
 	}
 	if err := reviewDecodeStrictJSON(raw, &input); err != nil {
 		writef(stderr, "decode review fix input: %v\n", err)
@@ -408,7 +409,7 @@ func runReviewPlanFixes(args []string, stdout, stderr io.Writer) int {
 		input.Findings,
 		input.ImpactEdges,
 		maxWorkers,
-		ops.ReviewFixPlanBinding{
+		review.ReviewFixPlanBinding{
 			ShipmentID: input.ShipmentID,
 			SubjectID:  input.SubjectID,
 			HeadOID:    input.HeadOID,
@@ -435,7 +436,7 @@ const maxReviewExtensionGrantBytes int64 = 64 << 10
 
 func readReviewExtensionGrant(
 	workspace, shipmentID, candidate string,
-) (*ops.ReviewFixCycleExtensionGrant, error) {
+) (*review.ReviewFixCycleExtensionGrant, error) {
 	root, err := ops.ResolveContainedPath(workspace, ".")
 	if err != nil {
 		return nil, fmt.Errorf("resolve workspace root: %w", err)
@@ -481,7 +482,7 @@ func readReviewExtensionGrant(
 	if int64(len(raw)) > maxReviewExtensionGrantBytes {
 		return nil, fmt.Errorf("grant exceeds %d bytes", maxReviewExtensionGrantBytes)
 	}
-	var grant ops.ReviewFixCycleExtensionGrant
+	var grant review.ReviewFixCycleExtensionGrant
 	if err := reviewDecodeStrictJSON(raw, &grant); err != nil {
 		return nil, fmt.Errorf("decode grant: %w", err)
 	}
@@ -520,37 +521,37 @@ func reviewReadInput(workspace, input string) ([]byte, error) {
 func reviewPreparePacketCommand(
 	ctx context.Context,
 	workspace string,
-	provider ops.ImpactProvider,
-	opts ops.ReviewPacketOptions,
-) (ops.ReviewPacketResult, error) {
-	return ops.PrepareReviewPacket(ctx, workspace, provider, opts)
+	provider review.ImpactProvider,
+	opts review.ReviewPacketOptions,
+) (review.ReviewPacketResult, error) {
+	return review.PrepareReviewPacket(ctx, workspace, provider, opts)
 }
 
 func reviewValidateVerdictCommand(
 	ctx context.Context,
 	workspace string,
 	raw []byte,
-	expected ops.ReviewerExpectation,
-) ([]ops.ReviewerVerdict, error) {
-	return ops.ValidateReviewerVerdict(ctx, workspace, raw, expected)
+	expected review.ReviewerExpectation,
+) ([]review.ReviewerVerdict, error) {
+	return review.ValidateReviewerVerdict(ctx, workspace, raw, expected)
 }
 
 func reviewRecordCycleCommand(
 	ctx context.Context,
 	workspace, shipmentID string,
-	receipt ops.ReviewCycleReceipt,
+	receipt review.ReviewCycleReceipt,
 ) (string, error) {
-	return ops.WriteReviewCycleReceipt(ctx, workspace, shipmentID, receipt)
+	return review.WriteReviewCycleReceipt(ctx, workspace, shipmentID, receipt)
 }
 
 func reviewPlanFixesCommand(
-	findings []ops.ReviewFixFinding,
-	impactEdges []ops.ImpactEdge,
+	findings []review.ReviewFixFinding,
+	impactEdges []review.ImpactEdge,
 	maxWorkers int,
-	binding ops.ReviewFixPlanBinding,
+	binding review.ReviewFixPlanBinding,
 	workspaceRoots ...string,
-) (ops.ReviewFixDAG, error) {
-	return ops.PlanReviewFixesWithBinding(
+) (review.ReviewFixDAG, error) {
+	return review.PlanReviewFixesWithBinding(
 		findings,
 		impactEdges,
 		maxWorkers,
@@ -562,8 +563,8 @@ func reviewPlanFixesCommand(
 func reviewCycle1Proof(
 	ctx context.Context,
 	workspace, shipmentID, subjectID, candidateHead string,
-) (*ops.ReviewCycle1Proof, error) {
-	receipt, err := ops.ReadReviewCycleReceipt(ctx, workspace, shipmentID)
+) (*review.ReviewCycle1Proof, error) {
+	receipt, err := review.ReadReviewCycleReceipt(ctx, workspace, shipmentID)
 	if err != nil {
 		return nil, err
 	}
@@ -629,7 +630,7 @@ func reviewCycle1Proof(
 			return nil, fmt.Errorf("review cycle-1 proof: pass-1 attestation %d for %q is not PASS", attestationIndex, persona)
 		}
 	}
-	return &ops.ReviewCycle1Proof{
+	return &review.ReviewCycle1Proof{
 		SubjectID:           receipt.SubjectID,
 		BaseOID:             receipt.BaseOID,
 		Cycle1HeadOID:       receipt.Cycle1HeadOID,
@@ -666,11 +667,11 @@ func reviewDocsOnlyTierB(workspace, baseOID, headOID string) (bool, error) {
 		return false, nil
 	}
 	for _, change := range changes {
-		tier := ops.ClassifyReviewFindingTier(
+		tier := review.ClassifyReviewFindingTier(
 			roots,
-			ops.ReviewFindingInput{Path: change.Path},
+			review.ReviewFindingInput{Path: change.Path},
 		)
-		if change.Mode != "100644" || !ops.IsReviewProsePath(change.Path) || tier != ops.ReviewTierSemantic {
+		if change.Mode != "100644" || !review.IsReviewProsePath(change.Path) || tier != review.ReviewTierSemantic {
 			return false, nil
 		}
 		raw, regular, err := reviewCommittedBlob(ctx, workspace, head, change.Path)
@@ -748,17 +749,17 @@ func reviewCandidateDiffPaths(ctx context.Context, workspace, baseOID, candidate
 	return paths, nil
 }
 
-func loadReviewProseRootsAtCommit(workspace, commitOID string) (ops.ReviewProseRootConfig, error) {
+func loadReviewProseRootsAtCommit(workspace, commitOID string) (review.ReviewProseRootConfig, error) {
 	root, err := efficiencyGitWorkspaceRoot(workspace)
 	if err != nil {
-		return ops.ReviewProseRootConfig{}, err
+		return review.ReviewProseRootConfig{}, err
 	}
 	raw, exists, err := readReviewBaseConfig(root, commitOID)
 	if err != nil {
-		return ops.ReviewProseRootConfig{}, err
+		return review.ReviewProseRootConfig{}, err
 	}
 	if !exists {
-		return ops.ConservativeReviewProseRoots(root)
+		return review.ConservativeReviewProseRoots(root)
 	}
 	return parseImmutableReviewProseRoots(root, raw)
 }
@@ -767,7 +768,7 @@ func reviewCandidateDocsOnlyTierB(
 	ctx context.Context,
 	workspace, baseOID, candidateOID string,
 	changedFiles []string,
-	roots ops.ReviewProseRootConfig,
+	roots review.ReviewProseRootConfig,
 ) (bool, error) {
 	if !workflowHex40.MatchString(baseOID) {
 		return false, errors.New("docs-only Tier B base OID must be a full lowercase commit OID")
@@ -822,8 +823,8 @@ func reviewCandidateDocsOnlyTierB(
 		return false, errors.New("docs-only Tier B changed files do not match the bound candidate diff")
 	}
 	for _, normalized := range actualChanges {
-		if !ops.IsReviewProsePath(normalized) ||
-			ops.ClassifyReviewFindingTier(roots, ops.ReviewFindingInput{Path: normalized}) != ops.ReviewTierSemantic {
+		if !review.IsReviewProsePath(normalized) ||
+			review.ClassifyReviewFindingTier(roots, review.ReviewFindingInput{Path: normalized}) != review.ReviewTierSemantic {
 			return false, nil
 		}
 		baseRaw, baseExists, baseRegular, err := reviewCommittedBlobState(
@@ -1004,7 +1005,7 @@ func reviewCommittedPackagePaths(
 func reviewCommittedChanges(
 	ctx context.Context,
 	workspace, baseOID, headOID string,
-) ([]ops.ReviewPathChange, error) {
+) ([]review.ReviewPathChange, error) {
 	result, err := ops.ExecFixedArgv(ctx, ops.ExecSpec{
 		Allowlist: []string{"git"},
 		Argv: []string{
@@ -1028,7 +1029,7 @@ func reviewCommittedChanges(
 		)
 	}
 	records := bytes.Split(result.Stdout, []byte{0})
-	changes := make([]ops.ReviewPathChange, 0, len(records)/2)
+	changes := make([]review.ReviewPathChange, 0, len(records)/2)
 	for index := 0; index+1 < len(records); index += 2 {
 		metadata := bytes.Fields(records[index])
 		repoPath := string(records[index+1])
@@ -1040,7 +1041,7 @@ func reviewCommittedChanges(
 			strings.HasPrefix(name, "-") || strings.Contains(name, "\\") || strings.ContainsRune(name, 0) {
 			return nil, fmt.Errorf("read committed review changes: unsafe path %q", repoPath)
 		}
-		changes = append(changes, ops.ReviewPathChange{
+		changes = append(changes, review.ReviewPathChange{
 			Path:   name,
 			Status: string(metadata[4][:1]),
 			Mode:   string(metadata[1]),

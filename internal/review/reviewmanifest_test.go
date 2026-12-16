@@ -1,4 +1,4 @@
-package ops
+package review
 
 import (
 	"bytes"
@@ -13,6 +13,8 @@ import (
 	"testing"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/softwaresalt/GSD/internal/ops"
 )
 
 const manifestFixtureDir = "testdata/manifests"
@@ -226,17 +228,17 @@ func TestNormalizeReviewManifest_QuarantineCases(t *testing.T) {
 	cases := []struct {
 		name   string
 		in     string
-		reason QuarantineReason
+		reason ops.QuarantineReason
 	}{
-		{"empty", "", QuarantineEmpty},
-		{"whitespace", " \n\t\n", QuarantineEmpty},
-		{"binary garbage", "\x00\xff\xfe\x01", QuarantineMalformed},
+		{"empty", "", ops.QuarantineEmpty},
+		{"whitespace", " \n\t\n", ops.QuarantineEmpty},
+		{"binary garbage", "\x00\xff\xfe\x01", ops.QuarantineMalformed},
 		{"yaml scalar", "just some text", QuarantineWrongType},
 		{"yaml list", "- a\n- b\n", QuarantineWrongType},
 		{"unrecognized map", "foo: bar\nbaz: 1\n", QuarantineUnrecognized},
-		{"truncated frontmatter", "---\nplan_id: x\nlatest_att", QuarantineTruncated},
-		{"unclosed frontmatter with map", "---\ntitle: x\nbody text: [\n", QuarantineTruncated},
-		{"broken yaml", "plan_id: [unterminated\nverdict: PASS\n", QuarantineMalformed},
+		{"truncated frontmatter", "---\nplan_id: x\nlatest_att", ops.QuarantineTruncated},
+		{"unclosed frontmatter with map", "---\ntitle: x\nbody text: [\n", ops.QuarantineTruncated},
+		{"broken yaml", "plan_id: [unterminated\nverdict: PASS\n", ops.QuarantineMalformed},
 		{"attempt wrong type", "plan_id: x\nlatest_attempt: [1]\nverdict: PASS\nattempts: []\n", QuarantineWrongType},
 		{"attempt negative", "plan_id: x\nlatest_attempt: -3\nverdict: PASS\nattempts: []\n", QuarantineWrongType},
 		{"attempts not list", "plan_id: x\nlatest_attempt: 1\nverdict: PASS\nattempts: nope\n", QuarantineWrongType},

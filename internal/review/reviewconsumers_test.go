@@ -1,4 +1,4 @@
-package ops
+package review
 
 import (
 	"errors"
@@ -8,6 +8,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/softwaresalt/GSD/internal/ops"
 )
 
 var fourReviewVerdictConsumers = []string{
@@ -131,7 +133,7 @@ func TestDiscoverReviewVerdictConsumers_RejectsEscapingSymlink(t *testing.T) {
 			t.Fatalf("git %v: %v\n%s", args, err, out)
 		}
 	}
-	if _, err := DiscoverReviewVerdictConsumers(root); !errors.Is(err, ErrPathEscape) {
+	if _, err := DiscoverReviewVerdictConsumers(root); !errors.Is(err, ops.ErrPathEscape) {
 		t.Errorf("err = %v, want ErrPathEscape", err)
 	}
 }
@@ -253,7 +255,7 @@ func TestDiscoverReviewVerdictConsumers_AggregatesEscapeAndReadFailures(t *testi
 		}
 	}
 	_, err := DiscoverReviewVerdictConsumers(root)
-	if !errors.Is(err, ErrPathEscape) {
+	if !errors.Is(err, ops.ErrPathEscape) {
 		t.Fatalf("err = %v, want ErrPathEscape in the aggregate", err)
 	}
 	for _, rel := range []string{".github/skills/a/SKILL.md", ".github/agents/b.agent.md"} {

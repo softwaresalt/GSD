@@ -20,6 +20,7 @@ import (
 	"strings"
 
 	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/review"
 )
 
 const (
@@ -33,7 +34,7 @@ var engramImpactExec = ops.ExecFixedArgv
 type engramFirstImpactProvider struct{}
 
 // NewEngramFirstImpactProvider returns the Engram-first review impact provider.
-func NewEngramFirstImpactProvider() ops.ImpactProvider {
+func NewEngramFirstImpactProvider() review.ImpactProvider {
 	return engramFirstImpactProvider{}
 }
 
@@ -43,16 +44,16 @@ func (engramFirstImpactProvider) ResolveImpact(
 	baseOID string,
 	headOID string,
 	deltaPaths []string,
-) (ops.ImpactNeighborhood, error) {
+) (review.ImpactNeighborhood, error) {
 	if ctx == nil {
-		return ops.ImpactNeighborhood{}, errors.New("engram impact: nil context")
+		return review.ImpactNeighborhood{}, errors.New("engram impact: nil context")
 	}
 	root, paths, err := prepareEngramImpactInputs(workspace, baseOID, headOID, deltaPaths)
 	if err != nil {
-		return ops.ImpactNeighborhood{}, err
+		return review.ImpactNeighborhood{}, err
 	}
 
-	fallback := func() (ops.ImpactNeighborhood, error) {
+	fallback := func() (review.ImpactNeighborhood, error) {
 		return resolveTestgraphFallback(root, baseOID, paths)
 	}
 	if err := requireCommittedEngramHead(ctx, root, headOID); err != nil {
@@ -79,7 +80,7 @@ func (engramFirstImpactProvider) ResolveImpact(
 	if exportedChange {
 		depth = 3
 	}
-	impact := ops.ImpactNeighborhood{
+	impact := review.ImpactNeighborhood{
 		Source:            "engram",
 		SymbolLevelProven: true,
 		ChangedPaths:      append([]string(nil), paths...),
@@ -557,18 +558,18 @@ type engramImpactNode struct {
 	To       string `json:"to"`
 }
 
-func mergeEngramMappedImpact(impact *ops.ImpactNeighborhood, raw json.RawMessage) {
+func mergeEngramMappedImpact(impact *review.ImpactNeighborhood, raw json.RawMessage) {
 	var result struct {
-		Source            string             `json:"source"`
-		SymbolLevelProven bool               `json:"symbol_level_proven"`
-		DirectCallers     []string           `json:"direct_callers"`
-		Importers         []string           `json:"importers"`
-		AffectedFiles     []string           `json:"affected_files"`
-		Edges             []ops.ImpactEdge   `json:"edges"`
-		Root              engramImpactNode   `json:"root"`
-		Neighbors         []engramImpactNode `json:"neighbors"`
-		CodeNeighborhood  []engramImpactNode `json:"code_neighborhood"`
-		Symbol            engramImpactNode   `json:"symbol"`
+		Source            string              `json:"source"`
+		SymbolLevelProven bool                `json:"symbol_level_proven"`
+		DirectCallers     []string            `json:"direct_callers"`
+		Importers         []string            `json:"importers"`
+		AffectedFiles     []string            `json:"affected_files"`
+		Edges             []review.ImpactEdge `json:"edges"`
+		Root              engramImpactNode    `json:"root"`
+		Neighbors         []engramImpactNode  `json:"neighbors"`
+		CodeNeighborhood  []engramImpactNode  `json:"code_neighborhood"`
+		Symbol            engramImpactNode    `json:"symbol"`
 	}
 	if json.Unmarshal(raw, &result) != nil {
 		return
@@ -582,7 +583,7 @@ func mergeEngramMappedImpact(impact *ops.ImpactNeighborhood, raw json.RawMessage
 	)...)
 }
 
-func mergeEngramGraphImpact(impact *ops.ImpactNeighborhood, raw json.RawMessage, direct bool) bool {
+func mergeEngramGraphImpact(impact *review.ImpactNeighborhood, raw json.RawMessage, direct bool) bool {
 	var result struct {
 		Nodes *[]engramImpactNode `json:"nodes"`
 		Edges *[]struct {
@@ -601,7 +602,7 @@ func mergeEngramGraphImpact(impact *ops.ImpactNeighborhood, raw json.RawMessage,
 	impact.Importers = append(impact.Importers, paths...)
 	impact.AffectedFiles = append(impact.AffectedFiles, paths...)
 	for _, edge := range *result.Edges {
-		impact.Edges = append(impact.Edges, ops.ImpactEdge{
+		impact.Edges = append(impact.Edges, review.ImpactEdge{
 			From: edge.From,
 			To:   edge.To,
 			Kind: edge.Type,
@@ -656,7 +657,7 @@ func engramNodePaths(nodes []engramImpactNode) []string {
 	return out
 }
 
-func normalizeEngramImpact(impact ops.ImpactNeighborhood) ops.ImpactNeighborhood {
+func normalizeEngramImpact(impact review.ImpactNeighborhood) review.ImpactNeighborhood {
 	impact.ChangedPaths = safeEngramImpactPaths(impact.ChangedPaths)
 	impact.DeltaPaths = safeEngramImpactPaths(impact.DeltaPaths)
 	impact.DirectCallers = safeEngramImpactPaths(impact.DirectCallers)
@@ -677,21 +678,21 @@ func safeEngramImpactPaths(values []string) []string {
 	return uniqueSorted(out)
 }
 
-func uniqueEngramEdges(edges []ops.ImpactEdge) []ops.ImpactEdge {
+func uniqueEngramEdges(edges []review.ImpactEdge) []review.ImpactEdge {
 	sort.Slice(edges, func(i, j int) bool {
 		left := edges[i].From + "\x00" + edges[i].To + "\x00" + edges[i].Kind
 		right := edges[j].From + "\x00" + edges[j].To + "\x00" + edges[j].Kind
 		return left < right
 	})
-	return slices.CompactFunc(edges, func(left, right ops.ImpactEdge) bool {
+	return slices.CompactFunc(edges, func(left, right review.ImpactEdge) bool {
 		return left == right
 	})
 }
 
-func resolveTestgraphFallback(root, baseOID string, paths []string) (ops.ImpactNeighborhood, error) {
+func resolveTestgraphFallback(root, baseOID string, paths []string) (review.ImpactNeighborhood, error) {
 	graph, err := Build(root, "impact-provider-fallback", baseOID)
 	if err != nil {
-		return ops.ImpactNeighborhood{}, fmt.Errorf("engram impact fallback: build testgraph: %w", err)
+		return review.ImpactNeighborhood{}, fmt.Errorf("engram impact fallback: build testgraph: %w", err)
 	}
 	selection := SelectImpacted(graph, paths, false, "")
 	affected := append([]string(nil), paths...)
@@ -721,7 +722,7 @@ func resolveTestgraphFallback(root, baseOID string, paths []string) (ops.ImpactN
 			}
 		}
 	}
-	return normalizeEngramImpact(ops.ImpactNeighborhood{
+	return normalizeEngramImpact(review.ImpactNeighborhood{
 		Source:            "testgraph_fallback",
 		SymbolLevelProven: false,
 		ChangedPaths:      append([]string(nil), paths...),
@@ -743,4 +744,4 @@ func validGitOID(value string) bool {
 	return true
 }
 
-var _ ops.ImpactProvider = engramFirstImpactProvider{}
+var _ review.ImpactProvider = engramFirstImpactProvider{}

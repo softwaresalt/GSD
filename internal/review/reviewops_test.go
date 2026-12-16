@@ -1,4 +1,4 @@
-package ops
+package review
 
 import (
 	"context"
@@ -9,10 +9,12 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/softwaresalt/GSD/internal/ops"
 )
 
 func TestRegisterReviewOperations_RegistersMCPProjectedAndIdempotent(t *testing.T) {
-	reg := NewRegistry()
+	reg := ops.NewRegistry()
 	for i := 0; i < 2; i++ {
 		if err := RegisterReviewOperations(reg); err != nil {
 			t.Fatalf("call %d: %v", i+1, err)
@@ -126,7 +128,7 @@ func TestReviewOperations_BodyFileReadSourceAllowList(t *testing.T) {
 			if err != nil || got == "" {
 				t.Fatalf("%s: resolve = %q, %v; want allowed", tc.name, got, err)
 			}
-		} else if !errors.Is(err, ErrPathEscape) {
+		} else if !errors.Is(err, ops.ErrPathEscape) {
 			t.Fatalf("%s: resolve = %q, %v; want ErrPathEscape", tc.name, got, err)
 		}
 
@@ -154,7 +156,7 @@ func TestReviewOperations_REDMarkersAreDistinct(t *testing.T) {
 }
 
 func TestRegisterReviewOperations_VerifyProjection(t *testing.T) {
-	reg := NewRegistry()
+	reg := ops.NewRegistry()
 	if err := RegisterReviewOperations(reg); err != nil {
 		t.Fatal(err)
 	}
@@ -170,7 +172,7 @@ func TestRegisterReviewOperations_VerifyProjection(t *testing.T) {
 		t.Errorf("allowlist = %v", got)
 	}
 	for _, canonical := range want {
-		if _, ok := DefaultRegistry().LookupCanonical(canonical); !ok {
+		if _, ok := ops.DefaultRegistry().LookupCanonical(canonical); !ok {
 			t.Errorf("%s missing from DefaultRegistry", canonical)
 		}
 	}
@@ -178,11 +180,11 @@ func TestRegisterReviewOperations_VerifyProjection(t *testing.T) {
 
 func TestReviewOperations_RefuseOutOfSurfacePaths(t *testing.T) {
 	// Each case gets its own workspace so an unexpected success cannot leak state into the next.
-	setup := func(t *testing.T) (string, *Registry, []string) {
+	setup := func(t *testing.T) (string, *ops.Registry, []string) {
 		t.Helper()
 		root := newRecorderWorkspace(t, "")
 		t.Chdir(root)
-		reg := NewRegistry()
+		reg := ops.NewRegistry()
 		if err := RegisterReviewOperations(reg); err != nil {
 			t.Fatal(err)
 		}
@@ -247,7 +249,7 @@ func TestReviewOperations_RefuseOutOfSurfacePaths(t *testing.T) {
 func TestReviewRecordResultOperation_RecordsRecoversAndRefuses(t *testing.T) {
 	root := newRecorderWorkspace(t, "")
 	t.Chdir(root)
-	reg := NewRegistry()
+	reg := ops.NewRegistry()
 	if err := RegisterReviewOperations(reg); err != nil {
 		t.Fatal(err)
 	}
@@ -335,7 +337,7 @@ func TestReviewRecordResult_RejectsHardLinkedArtifactBodyFile(t *testing.T) {
 		if err := os.Link(secret, bodyAbs); err != nil {
 			t.Skipf("hard link unavailable: %v", err)
 		}
-		if _, err := ReadAllowedArtifactBodyFile(ws, bodyRel, recPlanRel, recManifestRel, recArtifact1); !errors.Is(err, ErrPathEscape) {
+		if _, err := ReadAllowedArtifactBodyFile(ws, bodyRel, recPlanRel, recManifestRel, recArtifact1); !errors.Is(err, ops.ErrPathEscape) {
 			t.Fatalf("ReadAllowedArtifactBodyFile(hardlink) = %v, want ErrPathEscape", err)
 		}
 		t.Chdir(ws)
@@ -364,7 +366,7 @@ func TestReviewRecordResult_RejectsHardLinkedArtifactBodyFile(t *testing.T) {
 				t.Skipf("cannot create symlink or junction: %v", err)
 			}
 		}
-		if _, err := ReadAllowedArtifactBodyFile(ws, "private/review.txt", recPlanRel, recManifestRel, recArtifact1); !errors.Is(err, ErrPathEscape) {
+		if _, err := ReadAllowedArtifactBodyFile(ws, "private/review.txt", recPlanRel, recManifestRel, recArtifact1); !errors.Is(err, ops.ErrPathEscape) {
 			t.Fatalf("disallowed lexical prefix private/review.txt (with private->docs/reviews) err = %v, want ErrPathEscape", err)
 		}
 		_ = os.Remove(privateDir)
@@ -374,7 +376,7 @@ func TestReviewRecordResult_RejectsHardLinkedArtifactBodyFile(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(privateDir, "review.txt"), []byte("# Private\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := ReadAllowedArtifactBodyFile(ws, "private/review.txt", recPlanRel, recManifestRel, recArtifact1); !errors.Is(err, ErrPathEscape) {
+		if _, err := ReadAllowedArtifactBodyFile(ws, "private/review.txt", recPlanRel, recManifestRel, recArtifact1); !errors.Is(err, ops.ErrPathEscape) {
 			t.Fatalf("disallowed lexical prefix private/review.txt after swap err = %v, want ErrPathEscape", err)
 		}
 	})

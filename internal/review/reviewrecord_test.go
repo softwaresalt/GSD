@@ -1,4 +1,4 @@
-package ops
+package review
 
 import (
 	"bufio"
@@ -18,6 +18,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/softwaresalt/GSD/internal/ops"
 )
 
 const (
@@ -189,7 +191,7 @@ func TestRecordReviewResult_InPlaceUpdatesPlanAndManifestWithoutErrataFiles(t *t
 		t.Fatalf("229.005-T:TestRecordReviewResult_InPlaceUpdatesPlanAndManifestWithoutErrataFiles: first pass: %v", err)
 	}
 	t.Chdir(root)
-	reg := NewRegistry()
+	reg := ops.NewRegistry()
 	if err := reg.Register(ReviewRecordResultSpec()); err != nil {
 		t.Fatal(err)
 	}
@@ -272,14 +274,14 @@ func TestValidatePlanReviewPassBudget_CapsAtTwoPasses(t *testing.T) {
 
 func TestRecordReviewResult_CASBackoffRecoversFromTransientLock(t *testing.T) {
 	root := newRecorderWorkspace(t, "")
-	lock, err := acquireSharedFileLock(absOf(root, recManifestRel))
+	lock, err := ops.AcquireSharedFileLock(absOf(root, recManifestRel))
 	if err != nil {
 		t.Fatal(err)
 	}
 	done := make(chan struct{})
 	go func() {
 		time.Sleep(250 * time.Millisecond)
-		_ = lock.release()
+		_ = lock.Release()
 		close(done)
 	}()
 	defer func() { <-done }()
@@ -294,11 +296,11 @@ func TestInPlaceReviewRecoveryPreservesTransaction(t *testing.T) {
 	for _, mode := range []string{"plan-only", "manifest-only", "both", "foreign-plan"} {
 		t.Run(mode, func(t *testing.T) {
 			root := newRecorderWorkspace(t, "")
-			oldPlan, err := CaptureFilePreState(root, recPlanRel)
+			oldPlan, err := ops.CaptureFilePreState(root, recPlanRel)
 			if err != nil {
 				t.Fatal(err)
 			}
-			oldManifest, err := CaptureFilePreState(root, recManifestRel)
+			oldManifest, err := ops.CaptureFilePreState(root, recManifestRel)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -358,11 +360,11 @@ func TestInPlaceReviewRecoveryPreservesTransaction(t *testing.T) {
 		root := newRecorderWorkspace(t, "")
 		crlfPlan := strings.ReplaceAll(recPlanBody, "\n", "\r\n")
 		writeRel(t, root, recPlanRel, []byte(crlfPlan))
-		oldPlan, err := CaptureFilePreState(root, recPlanRel)
+		oldPlan, err := ops.CaptureFilePreState(root, recPlanRel)
 		if err != nil {
 			t.Fatal(err)
 		}
-		oldManifest, err := CaptureFilePreState(root, recManifestRel)
+		oldManifest, err := ops.CaptureFilePreState(root, recManifestRel)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -381,7 +383,7 @@ func TestInPlaceReviewRecoveryPreservesTransaction(t *testing.T) {
 			t.Fatal(err)
 		}
 		writeRel(t, root, pendingIntentRel(recManifestRel), raw)
-		if err := AtomicWriteNormalizedText(absOf(root, recManifestRel), manifestNew, 0o644); err != nil {
+		if err := ops.AtomicWriteNormalizedText(absOf(root, recManifestRel), manifestNew, 0o644); err != nil {
 			t.Fatal(err)
 		}
 		outcome, err := RecoverReviewRecording(root, recManifestRel)
@@ -608,7 +610,7 @@ func TestRecordReviewResult_PathContainment(t *testing.T) {
 			before := snapshotTree(t, root)
 			r := baseResult(1, "PASS")
 			mut(&r)
-			if err := RecordReviewResult(root, r); !errors.Is(err, ErrPathEscape) {
+			if err := RecordReviewResult(root, r); !errors.Is(err, ops.ErrPathEscape) {
 				t.Fatalf("err = %v, want ErrPathEscape", err)
 			}
 			assertSnapshotEqual(t, snapshotTree(t, root), before)
@@ -764,8 +766,8 @@ func TestRecordReviewResult_ConcurrentRecorderIsRejectedBeforeValidation(t *test
 	// The contender is deliberately invalid (no verdict): it must be rejected
 	// as active, proving the lock is taken before request validation.
 	invalid := baseResult(2, "")
-	if err := RecordReviewResult(root, invalid); !errors.Is(err, ErrRecordingActive) || errors.Is(err, ErrReviewResultInvalid) {
-		t.Fatalf("second recorder err = %v, want ErrRecordingActive (not a validation error)", err)
+	if err := RecordReviewResult(root, invalid); !errors.Is(err, ops.ErrRecordingActive) || errors.Is(err, ErrReviewResultInvalid) {
+		t.Fatalf("second recorder err = %v, want ops.ErrRecordingActive (not a validation error)", err)
 	}
 	if _, ok := readIfExists(t, intentAbs); ok {
 		t.Error("rejected recorder wrote an intent marker")
@@ -806,8 +808,8 @@ func TestRecoverReviewRecording_RefusesWhileRecorderIsActive(t *testing.T) {
 			}
 
 			outcome, err := RecoverReviewRecording(root, recManifestRel)
-			if !errors.Is(err, ErrRecordingActive) || outcome != "" {
-				t.Fatalf("recover = %q, %v; want ErrRecordingActive", outcome, err)
+			if !errors.Is(err, ops.ErrRecordingActive) || outcome != "" {
+				t.Fatalf("recover = %q, %v; want ops.ErrRecordingActive", outcome, err)
 			}
 			intentAfter, ok := readIfExists(t, intentAbs)
 			if !ok || string(intentAfter) != string(intentBefore) {
@@ -846,13 +848,13 @@ func TestReviewRecording_AliasAndTargetShareOneLock(t *testing.T) {
 		intentBefore, _ := readIfExists(t, intentAbs)
 		artifactBefore, _ := readIfExists(t, artifactAbs)
 
-		if _, err := RecoverReviewRecording(root, aliasRel); !errors.Is(err, ErrRecordingActive) {
-			t.Errorf("recover via %s: err = %v, want ErrRecordingActive", aliasRel, err)
+		if _, err := RecoverReviewRecording(root, aliasRel); !errors.Is(err, ops.ErrRecordingActive) {
+			t.Errorf("recover via %s: err = %v, want ops.ErrRecordingActive", aliasRel, err)
 		}
 		rival := baseResult(2, "FAIL")
 		rival.ManifestPath = aliasRel
-		if err := RecordReviewResult(root, rival); !errors.Is(err, ErrRecordingActive) {
-			t.Errorf("record via %s: err = %v, want ErrRecordingActive", aliasRel, err)
+		if err := RecordReviewResult(root, rival); !errors.Is(err, ops.ErrRecordingActive) {
+			t.Errorf("record via %s: err = %v, want ops.ErrRecordingActive", aliasRel, err)
 		}
 		if got, ok := readIfExists(t, intentAbs); !ok || string(got) != string(intentBefore) {
 			t.Error("contender deleted or changed the active writer's intent marker")
@@ -877,7 +879,7 @@ func TestReviewRecording_AliasAndTargetShareOneLock(t *testing.T) {
 		}
 		holder := baseResult(2, "PASS")
 		holder.ManifestPath = aliasRel
-		if err := RecordReviewResult(root, holder); err == nil || (!errors.Is(err, ErrPathEscape) && !errors.Is(err, ErrManifestNotRecordable)) || !strings.Contains(err.Error(), ErrPathEscape.Error()) {
+		if err := RecordReviewResult(root, holder); err == nil || (!errors.Is(err, ops.ErrPathEscape) && !errors.Is(err, ErrManifestNotRecordable)) || !strings.Contains(err.Error(), ops.ErrPathEscape.Error()) {
 			t.Fatalf("symlinked manifest RecordReviewResult = %v, want ErrPathEscape/ErrManifestNotRecordable", err)
 		}
 		assertNoLockFile(t, root, recManifestRel)
@@ -960,8 +962,8 @@ func TestRecoverReviewRecording_AfterKilledRecorderProcess(t *testing.T) {
 	if _, ok := readIfExists(t, intentAbs); !ok {
 		t.Fatal("helper did not leave an intent marker")
 	}
-	if _, err := RecoverReviewRecording(root, recManifestRel); !errors.Is(err, ErrRecordingActive) {
-		t.Fatalf("recover while the child is alive: err = %v, want ErrRecordingActive", err)
+	if _, err := RecoverReviewRecording(root, recManifestRel); !errors.Is(err, ops.ErrRecordingActive) {
+		t.Fatalf("recover while the child is alive: err = %v, want ops.ErrRecordingActive", err)
 	}
 	if _, ok := readIfExists(t, intentAbs); !ok {
 		t.Fatal("recover removed the live child's intent marker")
@@ -1031,7 +1033,7 @@ func TestAcquireManifestLock_TwoReclaimersNeverBothHoldIt(t *testing.T) {
 				case a.err == nil:
 					winners++
 					held = append(held, a.release)
-				case errors.Is(a.err, ErrRecordingActive):
+				case errors.Is(a.err, ops.ErrRecordingActive):
 					losers++
 				default:
 					unexpected = a.err
@@ -1100,7 +1102,7 @@ func TestRecoverReviewRecording_ConcurrentReclaimersRecoverOnce(t *testing.T) {
 				case r.err == nil && r.o == RecoveryRolledBack:
 					rolledBack++
 				case r.err == nil && r.o == RecoveryNothingPending:
-				case errors.Is(r.err, ErrRecordingActive):
+				case errors.Is(r.err, ops.ErrRecordingActive):
 				default:
 					t.Fatalf("iteration %d: unexpected recovery result %q, %v", i, r.o, r.err)
 				}
@@ -1131,7 +1133,7 @@ func TestReviewRecording_SymlinkedLockLeafIsRejectedAndTargetUntouched(t *testin
 
 	check := func(label string, err error) {
 		t.Helper()
-		if !errors.Is(err, ErrPathEscape) {
+		if !errors.Is(err, ops.ErrPathEscape) {
 			t.Errorf("%s: err = %v, want ErrPathEscape", label, err)
 		}
 		if got, rerr := os.ReadFile(targetAbs); rerr != nil || string(got) != string(content) {
@@ -1168,7 +1170,7 @@ func TestReviewRecording_HardLinkedLockLeafIsRejectedAndTargetUntouched(t *testi
 
 			check := func(label string, err error) {
 				t.Helper()
-				if !errors.Is(err, ErrPathEscape) {
+				if !errors.Is(err, ops.ErrPathEscape) {
 					t.Errorf("%s: err = %v, want ErrPathEscape", label, err)
 				}
 				if got, rerr := os.ReadFile(targetAbs); rerr != nil || string(got) != string(content) {
@@ -1208,7 +1210,7 @@ func TestRecoverReviewRecording_SymlinkedIntentMarkerIsRejectedAndTargetUntouche
 			}
 
 			outcome, rerr := RecoverReviewRecording(root, recManifestRel)
-			if !errors.Is(rerr, ErrPathEscape) || outcome != "" {
+			if !errors.Is(rerr, ops.ErrPathEscape) || outcome != "" {
 				t.Errorf("recover = %q, %v; want ErrPathEscape", outcome, rerr)
 			}
 			if got, err := os.ReadFile(targetAbs); err != nil || string(got) != string(content) {
@@ -1244,7 +1246,7 @@ func TestRecoverReviewRecording_SymlinkedCaseVariantMarkerIsRejectedAndTargetUnt
 		t.Skipf("symlink creation not permitted on this host: %v", err)
 	}
 
-	if _, err := RecoverReviewRecording(root, recManifestRel); !errors.Is(err, ErrPathEscape) {
+	if _, err := RecoverReviewRecording(root, recManifestRel); !errors.Is(err, ops.ErrPathEscape) {
 		t.Errorf("recover err = %v, want ErrPathEscape", err)
 	}
 	if got, err := os.ReadFile(absOf(root, targetRel)); err != nil || string(got) != string(content) {
@@ -1454,42 +1456,6 @@ func intentExistsAt(root, manifestRel string) bool {
 	return err == nil
 }
 
-func TestStampLockOwner(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "owner.lock")
-	if err := os.WriteFile(path, []byte(strings.Repeat("stale owner metadata ", 20)), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	f, err := os.OpenFile(path, os.O_RDWR, 0o600)
-	if err != nil {
-		t.Fatal(err)
-	}
-	released := 0
-	if err := stampLockOwner(f, func() { released++ }); err != nil {
-		t.Fatal(err)
-	}
-	_ = f.Close()
-	if released != 0 {
-		t.Errorf("release called %d times on success", released)
-	}
-	got, _ := os.ReadFile(path)
-	if !strings.HasPrefix(string(got), `{"pid":`) || strings.Contains(string(got), "stale") || !strings.Contains(string(got), `"token"`) {
-		t.Errorf("owner metadata not stamped over the old content: %q", got)
-	}
-
-	closed, err := os.OpenFile(path, os.O_RDWR, 0o600)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = closed.Close()
-	released = 0
-	if err := stampLockOwner(closed, func() { released++ }); err == nil {
-		t.Error("stamping a closed file must fail")
-	}
-	if released != 1 {
-		t.Errorf("release called %d times on failure, want 1", released)
-	}
-}
-
 func TestReviewRecording_ManifestAtWorkspaceRootIsRejectedBeforeLock(t *testing.T) {
 	for _, mp := range []string{".", "./", "docs/.."} {
 		t.Run(mp, func(t *testing.T) {
@@ -1512,7 +1478,7 @@ func TestReviewRecording_ManifestAtWorkspaceRootIsRejectedBeforeLock(t *testing.
 
 			check := func(label string, err error) {
 				t.Helper()
-				if !errors.Is(err, ErrPathEscape) {
+				if !errors.Is(err, ops.ErrPathEscape) {
 					t.Errorf("%s: err = %v, want ErrPathEscape", label, err)
 				}
 				if got, rerr := os.ReadFile(escaped); rerr != nil || string(got) != string(content) {
@@ -1639,7 +1605,7 @@ func TestRecordReviewResult_IntentParentSyncFailureAbortsBeforeArtifactWrite(t *
 			inj := installSyncInjector(t)
 			inj.failDir(relReviewsDir, -1) // intent lives in docs/reviews, artifact in docs/reviews/review-history
 			err := RecordReviewResult(root, baseResult(attempt, "PASS"))
-			if !errors.Is(err, ErrAtomicWriteParentSync) {
+			if !errors.Is(err, ops.ErrAtomicWriteParentSync) {
 				t.Fatalf("err = %v, want ErrAtomicWriteParentSync", err)
 			}
 			if inj.called(recArtifactDir) {
@@ -1679,7 +1645,7 @@ func TestRecordReviewResult_RollbackRetainsIntentUntilDirectorySyncsSucceed(t *t
 			}
 			assertConsistent(t, root, true)
 
-			if outcome, rerr := RecoverReviewRecording(root, recManifestRel); !errors.Is(rerr, ErrAtomicWriteParentSync) || outcome == RecoveryRolledBack {
+			if outcome, rerr := RecoverReviewRecording(root, recManifestRel); !errors.Is(rerr, ops.ErrAtomicWriteParentSync) || outcome == RecoveryRolledBack {
 				t.Fatalf("recovery with failing sync = %q, %v; want ErrAtomicWriteParentSync", outcome, rerr)
 			}
 			if !intentExists(root) {
@@ -1715,7 +1681,7 @@ func TestRecordReviewResult_RollbackPlanRestoreSyncFailureRetriedByRecovery(t *t
 	}
 
 	inj.resetCalls()
-	if outcome, rerr := RecoverReviewRecording(root, recManifestRel); !errors.Is(rerr, ErrAtomicWriteParentSync) || outcome != "" {
+	if outcome, rerr := RecoverReviewRecording(root, recManifestRel); !errors.Is(rerr, ops.ErrAtomicWriteParentSync) || outcome != "" {
 		t.Fatalf("recovery with failing plan-dir sync = %q, %v", outcome, rerr)
 	}
 	if !inj.called(relPlansDir) || !intentExists(root) {
@@ -1767,7 +1733,7 @@ func TestRecordReviewResult_ArtifactRenameThenSyncFailureIsRolledBack(t *testing
 		inj := installSyncInjector(t)
 		inj.failDir(recArtifactDir, -1)
 		err := RecordReviewResult(root, baseResult(1, "PASS"))
-		if !errors.Is(err, ErrAtomicWriteParentSync) {
+		if !errors.Is(err, ops.ErrAtomicWriteParentSync) {
 			t.Fatalf("err = %v, want ErrAtomicWriteParentSync", err)
 		}
 		if _, serr := os.Stat(filepath.Join(root, filepath.FromSlash(recArtifact1))); !os.IsNotExist(serr) {
@@ -1787,7 +1753,7 @@ func TestRecordReviewResult_ArtifactRenameThenSyncFailureIsRolledBack(t *testing
 		before := snapshotTree(t, root)
 		inj := installSyncInjector(t)
 		inj.failDir(recArtifactDir, 1)
-		if err := RecordReviewResult(root, baseResult(1, "PASS")); !errors.Is(err, ErrAtomicWriteParentSync) {
+		if err := RecordReviewResult(root, baseResult(1, "PASS")); !errors.Is(err, ops.ErrAtomicWriteParentSync) {
 			t.Fatalf("err = %v, want ErrAtomicWriteParentSync", err)
 		}
 		assertConsistent(t, root, false)
@@ -1806,7 +1772,7 @@ func TestRecordReviewResult_ManifestRenameThenSyncFailureIsRolledBack(t *testing
 				inj.failDir(relReviewsDir, 1) // fails the manifest rename's directory sync once
 				return nil
 			}))
-			if !errors.Is(err, ErrAtomicWriteParentSync) {
+			if !errors.Is(err, ops.ErrAtomicWriteParentSync) {
 				t.Fatalf("err = %v, want ErrAtomicWriteParentSync", err)
 			}
 			assertConsistent(t, root, false)
@@ -1826,7 +1792,7 @@ func TestRecoverReviewRecording_RollForwardRetriesPlanDirectorySync(t *testing.T
 	inj.failDir(relPlansDir, -1)
 
 	// Recovery #1 renames PlanNew onto the plan, then its directory sync fails.
-	if outcome, rerr := RecoverReviewRecording(root, recManifestRel); !errors.Is(rerr, ErrAtomicWriteParentSync) || outcome != "" {
+	if outcome, rerr := RecoverReviewRecording(root, recManifestRel); !errors.Is(rerr, ops.ErrAtomicWriteParentSync) || outcome != "" {
 		t.Fatalf("recovery #1 = %q, %v; want ErrAtomicWriteParentSync", outcome, rerr)
 	}
 	if plan, _ := os.ReadFile(planAbs); !strings.Contains(string(plan), recArtifact1) {
@@ -1838,7 +1804,7 @@ func TestRecoverReviewRecording_RollForwardRetriesPlanDirectorySync(t *testing.T
 
 	// Recovery #2 takes the matching-hash branch and must still prove durability.
 	inj.resetCalls()
-	if outcome, rerr := RecoverReviewRecording(root, recManifestRel); !errors.Is(rerr, ErrAtomicWriteParentSync) || outcome != "" {
+	if outcome, rerr := RecoverReviewRecording(root, recManifestRel); !errors.Is(rerr, ops.ErrAtomicWriteParentSync) || outcome != "" {
 		t.Fatalf("recovery #2 = %q, %v; want ErrAtomicWriteParentSync", outcome, rerr)
 	}
 	if !inj.called(relPlansDir) || !intentExists(root) {
@@ -1949,7 +1915,7 @@ func TestResolveAllowedReviewDocRoots_FailsClosedOnUnsafeOrMalformedConfig(t *te
 		t.Run(name, func(t *testing.T) {
 			ws := realTempDir(t)
 			writeConfig(t, ws, cfg)
-			if _, _, err := resolveAllowedReviewDocRoots(ws); !errors.Is(err, ErrPathEscape) {
+			if _, _, err := resolveAllowedReviewDocRoots(ws); !errors.Is(err, ops.ErrPathEscape) {
 				t.Fatalf("err = %v, want ErrPathEscape", err)
 			}
 		})
@@ -1959,7 +1925,7 @@ func TestResolveAllowedReviewDocRoots_FailsClosedOnUnsafeOrMalformedConfig(t *te
 		if err := os.MkdirAll(absOf(ws, ".gsd/config.yaml"), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if _, _, err := resolveAllowedReviewDocRoots(ws); !errors.Is(err, ErrPathEscape) {
+		if _, _, err := resolveAllowedReviewDocRoots(ws); !errors.Is(err, ops.ErrPathEscape) {
 			t.Fatalf("err = %v, want ErrPathEscape", err)
 		}
 	})
@@ -2001,7 +1967,7 @@ func TestValidateReviewSurfacePath(t *testing.T) {
 			switch {
 			case tc.ok && err != nil:
 				t.Fatalf("unexpected rejection: %v", err)
-			case !tc.ok && !errors.Is(err, ErrPathEscape):
+			case !tc.ok && !errors.Is(err, ops.ErrPathEscape):
 				t.Fatalf("err = %v, want ErrPathEscape", err)
 			}
 		})
@@ -2015,7 +1981,7 @@ func TestValidateReviewSurfacePath(t *testing.T) {
 		if err := validateReviewSurfacePath(ws, "knowledge/reviews/example-plan-review.md", "manifest"); err != nil {
 			t.Errorf("custom manifest rejected: %v", err)
 		}
-		if err := validateReviewSurfacePath(ws, "docs/plans/x.md", "plan"); !errors.Is(err, ErrPathEscape) {
+		if err := validateReviewSurfacePath(ws, "docs/plans/x.md", "plan"); !errors.Is(err, ops.ErrPathEscape) {
 			t.Errorf("default plans dir accepted under a custom layout: %v", err)
 		}
 	})
@@ -2055,7 +2021,7 @@ func TestRecordReviewResult_WriteSurfaceAllowList(t *testing.T) {
 			beforeFiles, beforeDirs := snapshotTree(t, root), snapshotDirs(t, root)
 			r := baseResult(1, "PASS")
 			tc.mutate(&r)
-			if err := RecordReviewResult(root, r); !errors.Is(err, ErrPathEscape) {
+			if err := RecordReviewResult(root, r); !errors.Is(err, ops.ErrPathEscape) {
 				t.Fatalf("err = %v, want ErrPathEscape", err)
 			}
 			assertSnapshotEqual(t, snapshotTree(t, root), beforeFiles)
@@ -2071,7 +2037,7 @@ func TestRecoverReviewRecording_WriteSurfaceAllowList(t *testing.T) {
 		t.Run("manifest "+mp, func(t *testing.T) {
 			root := newRecorderWorkspace(t, "")
 			beforeDirs := snapshotDirs(t, root)
-			if _, err := RecoverReviewRecording(root, mp); !errors.Is(err, ErrPathEscape) {
+			if _, err := RecoverReviewRecording(root, mp); !errors.Is(err, ops.ErrPathEscape) {
 				t.Fatalf("err = %v, want ErrPathEscape", err)
 			}
 			if got := snapshotDirs(t, root); strings.Join(got, ",") != strings.Join(beforeDirs, ",") {
@@ -2100,7 +2066,7 @@ func TestRecoverReviewRecording_WriteSurfaceAllowList(t *testing.T) {
 				t.Fatal(err)
 			}
 			writeRel(t, root, pendingIntentRel(recManifestRel), raw)
-			if _, err := RecoverReviewRecording(root, recManifestRel); !errors.Is(err, ErrPathEscape) {
+			if _, err := RecoverReviewRecording(root, recManifestRel); !errors.Is(err, ops.ErrPathEscape) {
 				t.Fatalf("err = %v, want ErrPathEscape", err)
 			}
 			if got, rerr := os.ReadFile(absOf(root, victimRel)); rerr != nil || string(got) != string(victim) {
@@ -2166,7 +2132,7 @@ func TestRecordReviewResult_ConfiguredDocsLayout(t *testing.T) {
 			}
 		}
 		writeRel(t, root, recPlanRel, []byte(recPlanBody))
-		if err := RecordReviewResult(root, baseResult(1, "PASS")); !errors.Is(err, ErrPathEscape) {
+		if err := RecordReviewResult(root, baseResult(1, "PASS")); !errors.Is(err, ops.ErrPathEscape) {
 			t.Fatalf("err = %v, want ErrPathEscape", err)
 		}
 	})
@@ -2179,10 +2145,10 @@ func TestRecordReviewResult_ConfiguredDocsLayout(t *testing.T) {
 				root := newRecorderWorkspace(t, "")
 				writeConfig(t, root, cfg)
 				before := snapshotTree(t, root)
-				if err := RecordReviewResult(root, baseResult(1, "PASS")); !errors.Is(err, ErrPathEscape) {
+				if err := RecordReviewResult(root, baseResult(1, "PASS")); !errors.Is(err, ops.ErrPathEscape) {
 					t.Fatalf("record err = %v, want ErrPathEscape", err)
 				}
-				if _, err := RecoverReviewRecording(root, recManifestRel); !errors.Is(err, ErrPathEscape) {
+				if _, err := RecoverReviewRecording(root, recManifestRel); !errors.Is(err, ops.ErrPathEscape) {
 					t.Fatalf("recover err = %v, want ErrPathEscape", err)
 				}
 				assertSnapshotEqual(t, snapshotTree(t, root), before)
@@ -2216,7 +2182,7 @@ func TestRecordReviewResult_AllowedDocsRoot(t *testing.T) {
 		}
 		got, err := resolveAllowedDocsRoot(realRoot)
 		if tc.reject {
-			if !errors.Is(err, ErrPathEscape) {
+			if !errors.Is(err, ops.ErrPathEscape) {
 				t.Fatalf("%s: got %q, %v; want ErrPathEscape", tc.name, got, err)
 			}
 		} else if err != nil || got != tc.want {
@@ -2255,7 +2221,7 @@ func TestMkdirAllDurable(t *testing.T) {
 		root := realTempDir(t)
 		inj := installSyncInjector(t)
 		inj.failDir("a", -1)
-		if err := mkdirAllDurable(root, absOf(root, "a/b/c")); !errors.Is(err, ErrAtomicWriteParentSync) {
+		if err := mkdirAllDurable(root, absOf(root, "a/b/c")); !errors.Is(err, ops.ErrAtomicWriteParentSync) {
 			t.Fatalf("err = %v, want ErrAtomicWriteParentSync", err)
 		}
 		if _, err := os.Stat(absOf(root, "a/b/c")); err == nil {
@@ -2266,7 +2232,7 @@ func TestMkdirAllDurable(t *testing.T) {
 		root := realTempDir(t)
 		inj := installSyncInjector(t)
 		inj.failDir("a", 1)
-		if err := mkdirAllDurable(root, absOf(root, "a/b")); !errors.Is(err, ErrAtomicWriteParentSync) {
+		if err := mkdirAllDurable(root, absOf(root, "a/b")); !errors.Is(err, ops.ErrAtomicWriteParentSync) {
 			t.Fatalf("err = %v, want ErrAtomicWriteParentSync", err)
 		}
 		if _, err := os.Stat(absOf(root, "a/b")); err == nil {
@@ -2288,7 +2254,7 @@ func TestMkdirAllDurable(t *testing.T) {
 	})
 	t.Run("outside the root is refused", func(t *testing.T) {
 		root := realTempDir(t)
-		if err := mkdirAllDurable(root, filepath.Join(filepath.Dir(root), "elsewhere")); !errors.Is(err, ErrPathEscape) {
+		if err := mkdirAllDurable(root, filepath.Join(filepath.Dir(root), "elsewhere")); !errors.Is(err, ops.ErrPathEscape) {
 			t.Fatalf("err = %v, want ErrPathEscape", err)
 		}
 	})
@@ -2323,7 +2289,7 @@ func TestRecordReviewResult_SyncsParentsOfNewlyCreatedDirectories(t *testing.T) 
 		}
 		inj := installSyncInjector(t)
 		inj.failDir("docs", -1)
-		if err := RecordReviewResult(root, baseResult(1, "PASS")); !errors.Is(err, ErrAtomicWriteParentSync) {
+		if err := RecordReviewResult(root, baseResult(1, "PASS")); !errors.Is(err, ops.ErrAtomicWriteParentSync) {
 			t.Fatalf("err = %v, want ErrAtomicWriteParentSync", err)
 		}
 		if _, ok := readIfExists(t, absOf(root, recManifestRel)); ok {
@@ -2354,7 +2320,7 @@ func TestRecordReviewResult_SyncsParentsOfNewlyCreatedDirectories(t *testing.T) 
 		inj.failDir("docs/reviews/sub", -1)
 		r := baseResult(1, "PASS")
 		r.ArtifactPath = nested
-		if err := RecordReviewResult(root, r); !errors.Is(err, ErrAtomicWriteParentSync) {
+		if err := RecordReviewResult(root, r); !errors.Is(err, ops.ErrAtomicWriteParentSync) {
 			t.Fatalf("err = %v, want ErrAtomicWriteParentSync", err)
 		}
 		if intentExists(root) {
@@ -2492,7 +2458,7 @@ func TestRecordReviewResult_CommitPathRemovesIntentDurably(t *testing.T) {
 		inj.failDir(relReviewsDir, -1)
 		return nil
 	}))
-	if !errors.Is(err, ErrAtomicWriteParentSync) {
+	if !errors.Is(err, ops.ErrAtomicWriteParentSync) {
 		t.Fatalf("err = %v, want ErrAtomicWriteParentSync from the intent directory sync", err)
 	}
 	if !strings.Contains(err.Error(), "intent marker removed but directory sync failed") || strings.Contains(err.Error(), "not removed") {
@@ -2619,12 +2585,12 @@ func TestRemoveFileDurable(t *testing.T) {
 	if !inj.called(recArtifactDir) {
 		t.Error("parent directory not synced after the removal")
 	}
-	if err := removeFileDurable(target); !errors.Is(err, fs.ErrNotExist) || errors.Is(err, ErrAtomicWriteParentSync) {
+	if err := removeFileDurable(target); !errors.Is(err, fs.ErrNotExist) || errors.Is(err, ops.ErrAtomicWriteParentSync) {
 		t.Errorf("missing file: err = %v, want a plain not-exist error", err)
 	}
 	writeRel(t, root, recArtifactDir+"/gone.md", []byte("x"))
 	inj.failDir(recArtifactDir, -1)
-	if err := removeFileDurable(target); !errors.Is(err, ErrAtomicWriteParentSync) {
+	if err := removeFileDurable(target); !errors.Is(err, ops.ErrAtomicWriteParentSync) {
 		t.Errorf("sync failure: err = %v, want ErrAtomicWriteParentSync", err)
 	}
 	if _, ok := readIfExists(t, target); ok {
@@ -2650,12 +2616,12 @@ func TestRecordReviewResultAndReadReviewManifest_RejectHardLinkedSurfaces(t *tes
 			t.Skipf("hard link unavailable: %v", err)
 		}
 		res := ReadReviewManifest(ws, recManifestRel)
-		if res.Quarantine == nil || res.Quarantine.Reason != QuarantineReadError {
+		if res.Quarantine == nil || res.Quarantine.Reason != ops.QuarantineReadError {
 			t.Fatalf("hard-linked manifest ReadReviewManifest = %+v, want QuarantineReadError", res)
 		}
 		r := baseResult(1, "PASS")
 		r.InPlace, r.ArtifactPath = true, ""
-		if err := RecordReviewResult(ws, r); !errors.Is(err, ErrPathEscape) {
+		if err := RecordReviewResult(ws, r); !errors.Is(err, ops.ErrPathEscape) {
 			t.Fatalf("hard-linked manifest RecordReviewResult = %v, want ErrPathEscape", err)
 		}
 
@@ -2669,7 +2635,7 @@ func TestRecordReviewResultAndReadReviewManifest_RejectHardLinkedSurfaces(t *tes
 		if err := os.Link(secretPlan, absOf(wsPlan, recPlanRel)); err != nil {
 			t.Fatal(err)
 		}
-		if err := RecordReviewResult(wsPlan, r); !errors.Is(err, ErrPathEscape) {
+		if err := RecordReviewResult(wsPlan, r); !errors.Is(err, ops.ErrPathEscape) {
 			t.Fatalf("hard-linked plan RecordReviewResult = %v, want ErrPathEscape", err)
 		}
 
@@ -2686,7 +2652,7 @@ func TestRecordReviewResultAndReadReviewManifest_RejectHardLinkedSurfaces(t *tes
 		if err := os.Link(secretIntent, intentAbs); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := RecoverReviewRecording(wsIntent, recManifestRel); !errors.Is(err, ErrPathEscape) {
+		if _, err := RecoverReviewRecording(wsIntent, recManifestRel); !errors.Is(err, ops.ErrPathEscape) {
 			t.Fatalf("hard-linked intent RecoverReviewRecording = %v, want ErrPathEscape", err)
 		}
 	})
@@ -2702,7 +2668,7 @@ func TestRecordReviewResultAndReadReviewManifest_RejectHardLinkedSurfaces(t *tes
 		}
 		linkDirOrSkip(t, filepath.Join(ws, "docs", "reviews"), otherDir)
 		res := ReadReviewManifest(ws, "docs/reviews/m.md")
-		if res.Quarantine == nil || res.Quarantine.Reason != QuarantineReadError {
+		if res.Quarantine == nil || res.Quarantine.Reason != ops.QuarantineReadError {
 			t.Fatalf("in-root symlink ReadReviewManifest = %+v, want QuarantineReadError", res)
 		}
 	})
@@ -2836,7 +2802,7 @@ func TestRecordReviewResultAndReadReviewManifest_RejectHardLinkedSurfaces(t *tes
 		}
 		rawHard, _ := json.Marshal(v2HardIntent)
 		writeRel(t, wsHard, pendingIntentRel(recManifestRel), rawHard)
-		if _, err := RecoverReviewRecording(wsHard, recManifestRel); !errors.Is(err, ErrPathEscape) {
+		if _, err := RecoverReviewRecording(wsHard, recManifestRel); !errors.Is(err, ops.ErrPathEscape) {
 			t.Fatalf("v2 recovery hard-linked plan = %v, want ErrPathEscape", err)
 		}
 
@@ -2906,7 +2872,7 @@ func TestRecordReviewResultAndReadReviewManifest_RejectHardLinkedSurfaces(t *tes
 		inj.failDir(relReviewsDir, 1)
 		r := baseResult(1, "PASS")
 		r.InPlace, r.ArtifactPath = true, ""
-		if err := RecordReviewResult(ws, r); !errors.Is(err, ErrAtomicWriteParentSync) {
+		if err := RecordReviewResult(ws, r); !errors.Is(err, ops.ErrAtomicWriteParentSync) {
 			t.Fatalf("RecordReviewResult(parent sync fail) = %v, want ErrAtomicWriteParentSync", err)
 		}
 		planAfter, err := os.ReadFile(absOf(ws, recPlanRel))

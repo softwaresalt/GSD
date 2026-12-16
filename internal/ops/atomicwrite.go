@@ -410,6 +410,11 @@ var windowsRenameBackoffs = []time.Duration{
 
 var atomicDisplacementSequence atomic.Uint64
 
+// WindowsFileRetryDelays returns the retry schedule for Windows file contention.
+func WindowsFileRetryDelays() []time.Duration {
+	return append([]time.Duration(nil), windowsRenameBackoffs...)
+}
+
 func isConcreteWindowsTransientError(err error) bool {
 	var errno syscall.Errno
 	return concreteWindowsErrnoEnabled && errors.As(err, &errno) &&
@@ -687,6 +692,12 @@ func AtomicWriteFunc(path string, perm fs.FileMode, fill func(w io.Writer) error
 }
 
 func atomicWriteFuncChecked(path string, perm fs.FileMode, fill func(w io.Writer) error, beforeRename func() error) (err error) {
+	return AtomicWriteWithChecks(path, perm, fill, beforeRename, syncParentDir)
+}
+
+// AtomicWriteWithChecks writes as AtomicWriteFunc does, with a pre-publication
+// check and a directory sync callback for transactions that sync other entries.
+func AtomicWriteWithChecks(path string, perm fs.FileMode, fill func(io.Writer) error, beforeRename func() error, syncDir func(string) error) (err error) {
 	dir := filepath.Dir(path)
 	if info, lerr := lstatDestinationWithWindowsRetry(path); lerr == nil {
 		if info.Mode()&os.ModeSymlink != 0 || info.Mode()&os.ModeIrregular != 0 || !info.Mode().IsRegular() {
@@ -727,7 +738,10 @@ func atomicWriteFuncChecked(path string, perm fs.FileMode, fill func(w io.Writer
 		return err
 	}
 	done = true
-	if err = syncParentDir(dir); err != nil {
+	if err = syncDir(dir); err != nil {
+		if errors.Is(err, ErrAtomicWriteParentSync) {
+			return err
+		}
 		return fmt.Errorf("atomic write: sync parent dir: %w: %w", ErrAtomicWriteParentSync, err)
 	}
 	return nil

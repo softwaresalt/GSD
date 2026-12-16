@@ -203,7 +203,8 @@ func CASBatchWriteWithBackoff(ctx context.Context, root string, targets []string
 	return casBatch(ctx, root, targets, cfg, mutateBatch, nil)
 }
 
-type sharedFileLock struct {
+// SharedFileLock coordinates writes to one file across CAS transactions.
+type SharedFileLock struct {
 	path  string
 	info  fs.FileInfo
 	token string
@@ -435,7 +436,7 @@ func TryRecoverStaleSharedFileLock(lockPath string) (bool, error) {
 		pruneAbandonedSameProcessLock(cleanLockPath)
 	}
 
-	releaseRecover, gerr := acquireOSLockFileInRoot(dirRoot, lockLeaf+".recover")
+	releaseRecover, gerr := AcquireRootedFileLock(dirRoot, lockLeaf+".recover")
 	if errors.Is(gerr, ErrRecordingActive) {
 		return false, nil
 	}
@@ -645,7 +646,8 @@ func tryRecoverStaleSharedFileLockLocked(dirRoot *os.Root, parentDir string, dot
 	return true, nil
 }
 
-func acquireSharedFileLock(path string) (*sharedFileLock, error) {
+// AcquireSharedFileLock acquires the per-file lock used by CAS writes.
+func AcquireSharedFileLock(path string) (*SharedFileLock, error) {
 	lockPath := filepath.Join(filepath.Dir(path), "."+filepath.Base(path)+".lock")
 	cleanLockPath := filepath.Clean(lockPath)
 	parentDir := filepath.Dir(cleanLockPath)
@@ -656,7 +658,7 @@ func acquireSharedFileLock(path string) (*sharedFileLock, error) {
 	}
 	defer func() { _ = dirRoot.Close() }()
 
-	releaseRecover, err := acquireOSLockFileInRoot(dirRoot, lockLeaf+".recover")
+	releaseRecover, err := AcquireRootedFileLock(dirRoot, lockLeaf+".recover")
 	if errors.Is(err, ErrRecordingActive) {
 		return nil, ErrRecordingActive
 	}
@@ -786,10 +788,11 @@ func acquireSharedFileLock(path string) (*sharedFileLock, error) {
 	if testHookOnSharedLockPublished != nil {
 		testHookOnSharedLockPublished(cleanLockPath)
 	}
-	return &sharedFileLock{path: cleanLockPath, info: info, token: owner}, nil
+	return &SharedFileLock{path: cleanLockPath, info: info, token: owner}, nil
 }
 
-func (l *sharedFileLock) release() error {
+// Release removes the lock if still owned by this transaction.
+func (l *SharedFileLock) Release() error {
 	if l == nil {
 		return errors.New("invalid shared lock handle")
 	}
@@ -880,7 +883,8 @@ func VerifyAndRemoveOwnedLockFile(lockPath string, expectedInfo fs.FileInfo, exp
 	return nil
 }
 
-func (l *sharedFileLock) checkOwnership() error {
+// CheckOwnership verifies that the lock still belongs to this transaction.
+func (l *SharedFileLock) CheckOwnership() error {
 	if l == nil || l.info == nil || l.token == "" {
 		return errors.New("invalid shared lock handle")
 	}
@@ -896,16 +900,19 @@ func (l *sharedFileLock) checkOwnership() error {
 	return checkOwnedLockInRoot(dirRoot, cleanPath, l.info, l.token)
 }
 
-func sameCAS(a, b FilePreState) bool {
+// SameFilePreState compares two file versions for a CAS write.
+func SameFilePreState(a, b FilePreState) bool {
 	return a.Exists == b.Exists && a.Size == b.Size && a.Mode == b.Mode &&
 		a.ModTimeUnixNano == b.ModTimeUnixNano && a.SHA256Hex == b.SHA256Hex
 }
 
-func casFilePerm(mode fs.FileMode) fs.FileMode {
+// CASFilePerm selects the permissions carried forward by a CAS write.
+func CASFilePerm(mode fs.FileMode) fs.FileMode {
 	return mode & (fs.ModePerm | fs.ModeSetuid | fs.ModeSetgid | fs.ModeSticky)
 }
 
-func casSleep(ctx context.Context, cfg CASBackoffConfig, retry int) error {
+// WaitCASRetry waits for the configured CAS retry delay or cancellation.
+func WaitCASRetry(ctx context.Context, cfg CASBackoffConfig, retry int) error {
 	d := computeBackoffDelay(retry, cfg.RandBytes)
 	if cfg.Sleep != nil {
 		return cfg.Sleep(ctx, d)
@@ -969,7 +976,7 @@ func casBatch(ctx context.Context, root string, targets []string, cfg CASBackoff
 		if retry == MaxRetries {
 			return fmt.Errorf("%w: %v", ErrCASContentionExhausted, err)
 		}
-		if err := casSleep(ctx, cfg, retry+1); err != nil {
+		if err := WaitCASRetry(ctx, cfg, retry+1); err != nil {
 			return err
 		}
 	}
@@ -1020,10 +1027,10 @@ func casAttempt(ctx context.Context, root string, order, guards []string, paths 
 			}
 		}
 	}
-	locks := make([]*sharedFileLock, 0, len(allOrder))
+	locks := make([]*SharedFileLock, 0, len(allOrder))
 	defer func() {
 		for i := len(locks) - 1; i >= 0; i-- {
-			if releaseErr := locks[i].release(); releaseErr != nil {
+			if releaseErr := locks[i].Release(); releaseErr != nil {
 				err = fmt.Errorf("CAS lock release failed: %v; operation: %w", releaseErr, err)
 			}
 		}
@@ -1036,7 +1043,7 @@ func casAttempt(ctx context.Context, root string, order, guards []string, paths 
 				lockTarget = filepath.Join(root, ".gsd-cas-absence-"+hex.EncodeToString(sum[:8]))
 			}
 		}
-		lock, lockErr := acquireSharedFileLock(lockTarget)
+		lock, lockErr := AcquireSharedFileLock(lockTarget)
 		if lockErr != nil {
 			return lockErr
 		}
@@ -1044,7 +1051,7 @@ func casAttempt(ctx context.Context, root string, order, guards []string, paths 
 	}
 	verifyLockedDecisionFor := func(expected map[string]FilePreState) error {
 		for _, lock := range locks {
-			if e := lock.checkOwnership(); e != nil {
+			if e := lock.CheckOwnership(); e != nil {
 				return fmt.Errorf("CAS lock lost: %w", e)
 			}
 		}
@@ -1060,7 +1067,7 @@ func casAttempt(ctx context.Context, root string, order, guards []string, paths 
 			if e != nil {
 				return e
 			}
-			if !sameCAS(expected[name], current) {
+			if !SameFilePreState(expected[name], current) {
 				return ErrCASConflict
 			}
 		}
@@ -1118,7 +1125,7 @@ func casAttempt(ctx context.Context, root string, order, guards []string, paths 
 				}
 				expectedPost = current
 			}
-			if !sameCAS(current, expectedPost) {
+			if !SameFilePreState(current, expectedPost) {
 				return terminal(fmt.Sprintf("CAS rollback refused changed target %q", name), nil)
 			}
 			rollbackExpected := make(map[string]FilePreState, len(allOrder))
@@ -1134,7 +1141,7 @@ func casAttempt(ctx context.Context, root string, order, guards []string, paths 
 				if infoErr != nil {
 					e = infoErr
 				} else {
-					e = commitManagedTextOutputAs(pins[name], pre[name].RawBytes, currentInfo, casFilePerm(pre[name].Mode), func() error {
+					e = commitManagedTextOutputAs(pins[name], pre[name].RawBytes, currentInfo, CASFilePerm(pre[name].Mode), func() error {
 						return verifyLockedDecisionFor(rollbackExpected)
 					})
 					if e == nil {
@@ -1180,7 +1187,7 @@ func casAttempt(ctx context.Context, root string, order, guards []string, paths 
 			perm = cfg.FileMode
 		}
 		if pre[name].Exists {
-			perm = casFilePerm(pre[name].Mode)
+			perm = CASFilePerm(pre[name].Mode)
 		}
 		writeErr := commitManagedTextOutputAs(pins[name], normalizedCandidates[name], pins[name].leafStat, perm, func() error {
 			if e := ctx.Err(); e != nil {
@@ -1223,7 +1230,7 @@ func casAttempt(ctx context.Context, root string, order, guards []string, paths 
 		if checkErr != nil {
 			return rollback(fmt.Errorf("CAS guard verification failed for %q: %w", name, checkErr))
 		}
-		if !sameCAS(pre[name], current) {
+		if !SameFilePreState(pre[name], current) {
 			return rollback(fmt.Errorf("CAS guard changed for %q: %w", name, ErrCASConflict))
 		}
 	}
