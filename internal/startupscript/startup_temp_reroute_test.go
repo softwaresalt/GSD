@@ -51,8 +51,8 @@ func TestStartupPrunesOnlyStaleDefaultTempDirectories(t *testing.T) {
 				script = renderStartupScript(script, tc.isPS1)
 			}
 			if tc.isPS1 {
-				if runtime.GOOS == "windows" {
-					installWindowsStartupFixtures(t, ws)
+				if tc.path == "start.ps1" {
+					installDogfoodStartupFixtures(t, ws)
 				}
 				if !runPowerShellStartupProbe(t, findPowerShellForTest(t), script, ws, "", nil) {
 					t.Fatal("PowerShell startup failed")
@@ -600,7 +600,7 @@ func assertStartupPowerShellBehavior(t *testing.T, pwsh, script, base string, in
 				}
 			}
 			if installed && runtime.GOOS == "windows" {
-				installWindowsStartupFixtures(t, caseWS)
+				installDogfoodStartupFixtures(t, caseWS)
 			}
 			if !runPowerShellStartupProbe(t, pwsh, script, caseWS, "", extra) {
 				t.Fatal("startup probe failed")
@@ -737,7 +737,7 @@ func normalizeStartupProbePath(value string) string {
 	return normalized
 }
 
-func installWindowsStartupFixtures(t *testing.T, ws string) {
+func installDogfoodStartupFixtures(t *testing.T, ws string) {
 	t.Helper()
 	executable, err := os.Executable()
 	if err != nil {
@@ -747,6 +747,12 @@ func installWindowsStartupFixtures(t *testing.T, ws string) {
 		path := filepath.Join(ws, ".bin", tool+".exe")
 		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 			t.Fatal(err)
+		}
+		if runtime.GOOS != "windows" {
+			if err := os.WriteFile(path, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			continue
 		}
 		if err := os.Link(executable, path); err != nil {
 			data, readErr := os.ReadFile(executable)
