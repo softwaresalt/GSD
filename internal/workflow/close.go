@@ -1,0 +1,443 @@
+package workflow
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"path/filepath"
+	"strconv"
+	"strings"
+
+	"github.com/softwaresalt/GSD/internal/backlogroot"
+	"github.com/softwaresalt/GSD/internal/docsonlycheck"
+	"github.com/softwaresalt/GSD/internal/gates"
+	"github.com/softwaresalt/GSD/internal/session"
+	"github.com/softwaresalt/GSD/internal/shipmentclose"
+)
+
+func RunCloseBundle(args []string, stdout, stderr io.Writer) int {
+	values := map[string]string{}
+	flags := map[string]bool{}
+	valueFlags := map[string]bool{
+		"--workspace": true, "-w": true, "--shipment": true, "--feature": true, "--session-id": true,
+		"--sha": true, "--merge-sha": true, "--anchor-sha": true, "--base-sha": true,
+		"--operator-reason": true, "--pr-mode": true, "--target-ref": true, "--message": true,
+		"--author": true, "--timeout": true, "--last-code-affecting-head": true, "--format": true,
+	}
+	boolFlags := map[string]bool{
+		"--allow-cascade": true, "--require-cascade-approval": true,
+		"--reanchor-in-branch": true, "--allow-reanchor": true, "--in-branch": true,
+		"--delta-proof-passed": true, "--review-proof-passed": true, "--json": true,
+	}
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if valueFlags[arg] {
+			if i+1 >= len(args) || valueFlags[args[i+1]] || boolFlags[args[i+1]] {
+				writef(stderr, "missing value for %s\n", arg)
+				return 2
+			}
+			key := arg
+			if arg == "-w" {
+				key = "--workspace"
+			}
+			if _, exists := values[key]; exists {
+				writef(stderr, "duplicate close-bundle argument: %s\n", arg)
+				return 2
+			}
+			i++
+			values[key] = args[i]
+			continue
+		}
+		if boolFlags[arg] {
+			if flags[arg] {
+				writef(stderr, "duplicate close-bundle argument: %s\n", arg)
+				return 2
+			}
+			flags[arg] = true
+			continue
+		}
+		writef(stderr, "unknown shipment close-bundle argument: %s\n", arg)
+		return 2
+	}
+	workspace, err := workflowWorkspace(values["--workspace"])
+	if err != nil {
+		writeln(stderr, err.Error())
+		return 2
+	}
+	shipmentID := values["--shipment"]
+	featureID := values["--feature"]
+	if shipmentID == "" {
+		writeln(stderr, "shipment close-bundle requires --shipment")
+		return 2
+	}
+	if featureID == "" {
+		featureID, err = workflowShipmentFeatureID(workspace, shipmentID)
+		if err != nil {
+			writef(stderr, "resolve shipment feature: %v\n", err)
+			return 2
+		}
+	}
+	ctx := context.Background()
+	effectiveSessionID := workflowEffectiveSessionID(values["--session-id"])
+	timeout := shipmentclose.DefaultTimeoutSeconds
+	if raw := values["--timeout"]; raw != "" {
+		n, parseErr := strconv.Atoi(raw)
+		if parseErr != nil {
+			writef(stderr, "--timeout must be an integer: %v\n", parseErr)
+			return 2
+		}
+		timeout, err = shipmentclose.ValidateTimeout(n)
+		if err != nil {
+			writeln(stderr, err.Error())
+			return 2
+		}
+	}
+	resolved, err := shipmentclose.ResolveBacklogitBinaryFunc(workspace)
+	if err != nil {
+		writef(stderr, "resolve backlogit: %v\n", err)
+		return 2
+	}
+	mergeSHA := values["--merge-sha"]
+	if mergeSHA == "" {
+		mergeSHA = values["--sha"]
+	}
+	closureMode := ""
+	if flags["--in-branch"] {
+		closureMode = "in_branch"
+	} else if mergeSHA == "" {
+		writeln(stderr, "split close-bundle requires --merge-sha merge proof")
+		return 2
+	}
+	if err := verifyCloseBundleWorkflowSession(ctx, workspace, shipmentID, effectiveSessionID, closureMode, mergeSHA); err != nil {
+		writef(stderr, "session verification: %v\n", err)
+		return 2
+	}
+	lastCodeAffectingHead := values["--last-code-affecting-head"]
+	if closureMode == "in_branch" && lastCodeAffectingHead == "" {
+		lastCodeAffectingHead = values["--anchor-sha"]
+	}
+	opts := shipmentclose.CloseBundleOptions{
+		Workspace: workspace, ShipmentID: shipmentID, FeatureID: featureID, MergeSHA: mergeSHA,
+		ClosureMode: closureMode, LastCodeAffectingHead: lastCodeAffectingHead,
+		PRModeOverride: values["--pr-mode"], TargetRef: values["--target-ref"],
+		Message: values["--message"], Author: values["--author"], OperatorReason: values["--operator-reason"],
+		AllowCascade: flags["--allow-cascade"], RequireCascadeApproval: flags["--require-cascade-approval"],
+		ReanchorInBranch: flags["--reanchor-in-branch"], AllowReanchor: flags["--allow-reanchor"],
+		AnchorSHA:        values["--anchor-sha"],
+		DeltaProofPassed: flags["--delta-proof-passed"], ReviewProofPassed: flags["--review-proof-passed"],
+		Resolved: resolved, Timeout: timeout,
+	}
+	if flags["--in-branch"] {
+		validatedClosureHead := ""
+		if !flags["--reanchor-in-branch"] {
+			validatedClosureHead, err = precheckInBranchWorkflowReviewReceipt(
+				ctx, workspace, shipmentID, opts.AnchorSHA,
+			)
+			if err != nil {
+				writef(stderr, "pre-close review receipt eligibility: %v\n", err)
+				return 2
+			}
+		}
+		opts.SessionTransitionFunc = func(ctx context.Context) error {
+			transition := session.MarkInBranchClosedOptions{
+				ShipmentID: shipmentID, SessionID: effectiveSessionID,
+				AnchorSHA: opts.AnchorSHA, BaseSHA: values["--base-sha"],
+			}
+			if opts.ReanchorInBranch {
+				evPath, err := shipmentclose.BuildEvidencePath(workspace, shipmentID, featureID)
+				if err != nil {
+					return fmt.Errorf("resolve reanchor close evidence: %w", err)
+				}
+				record, _, exists, err := shipmentclose.ReadAndVerifyPairEvidenceRecord(evPath, shipmentID, featureID)
+				if err != nil {
+					return fmt.Errorf("read verified reanchor close evidence: %w", err)
+				}
+				if !exists {
+					return errors.New("read verified reanchor close evidence: record is missing")
+				}
+				previousAnchor, ok := record["last_code_affecting_head"].(string)
+				if !ok || !workflowHex40.MatchString(previousAnchor) {
+					return errors.New("read verified reanchor close evidence: last_code_affecting_head is missing or invalid")
+				}
+				lease, err := session.Status(ctx, workspace, shipmentID)
+				if err != nil {
+					return fmt.Errorf("read verified reanchor session: %w", err)
+				}
+				if lease.AnchorSHA != previousAnchor && lease.AnchorSHA != opts.AnchorSHA {
+					return errors.New("read verified reanchor close evidence: previous anchor does not match the persisted session anchor")
+				}
+				transition.AllowReanchor = opts.AllowReanchor
+				transition.PreviousAnchorSHA = previousAnchor
+			}
+			if validatedClosureHead != "" {
+				currentHead, err := ResolveCommit(ctx, workspace, "HEAD")
+				if err != nil {
+					return fmt.Errorf("resolve validated closure HEAD: %w", err)
+				}
+				if currentHead != validatedClosureHead {
+					return errors.New("validated pre-close HEAD changed during destructive closure")
+				}
+			}
+			if err := recordInBranchWorkflowReviewReceipt(
+				ctx, workspace, shipmentID, opts.AnchorSHA,
+			); err != nil {
+				return fmt.Errorf("record in-branch closure receipt: %w", err)
+			}
+			_, transitionErr := markWorkflowInBranchClosedFunc(ctx, workspace, transition)
+			return transitionErr
+		}
+	} else if mergeSHA != "" {
+		opts.SessionTransitionFunc = func(ctx context.Context) error {
+			_, transitionErr := session.Release(ctx, workspace, session.ReleaseOptions{
+				ShipmentID: shipmentID, SessionID: effectiveSessionID, MergeSHA: mergeSHA, AnchorSHA: opts.AnchorSHA,
+			})
+			return transitionErr
+		}
+	}
+	outcome := runCloseBundleFunc(ctx, opts)
+	format := values["--format"]
+	if flags["--json"] {
+		format = "json"
+	}
+	if format == "" {
+		format = "text"
+	}
+	return emitCloseBundleOutcome(format, outcome, stdout, stderr)
+}
+
+func RunCompactContextCheck(args []string, stdout, stderr io.Writer) int {
+	workspace, target, format := ".", "all", "text"
+	check := false
+	jsonOutput := false
+	seen := map[string]bool{}
+	valueFlags := map[string]bool{"--workspace": true, "-w": true, "--target": true, "--format": true}
+	thresholdDays, maxFiles, maxKiB := 0, 0, 0
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "--check":
+			check = true
+		case arg == "--json":
+			jsonOutput = true
+		case valueFlags[arg]:
+			key := arg
+			if key == "-w" {
+				key = "--workspace"
+			}
+			if seen[key] || i+1 >= len(args) || strings.HasPrefix(args[i+1], "--") {
+				writef(stderr, "invalid or duplicate %s\n", arg)
+				return 2
+			}
+			seen[key] = true
+			i++
+			switch key {
+			case "--workspace":
+				workspace = args[i]
+			case "--target":
+				target = args[i]
+			case "--format":
+				format = strings.ToLower(args[i])
+			}
+		case arg == "--threshold-days" || arg == "--max-files" || arg == "--max-size-kib":
+			if i+1 >= len(args) {
+				writef(stderr, "missing value for %s\n", arg)
+				return 2
+			}
+			i++
+			n, err := strconv.Atoi(args[i])
+			if err != nil || n < 1 {
+				writef(stderr, "%s requires a positive integer\n", arg)
+				return 2
+			}
+			switch arg {
+			case "--threshold-days":
+				thresholdDays = n
+			case "--max-files":
+				maxFiles = n
+			case "--max-size-kib":
+				maxKiB = n
+			}
+		default:
+			writef(stderr, "unknown compact-context argument: %s\n", arg)
+			return 2
+		}
+	}
+	if !check {
+		writeln(stderr, "compact-context currently requires --check")
+		return 2
+	}
+	if jsonOutput {
+		format = "json"
+	}
+	if format != "text" && format != "json" && format != "toon" {
+		writef(stderr, "--format must be toon, json, or text (got %q)\n", format)
+		return 2
+	}
+	root, err := workflowWorkspace(workspace)
+	if err != nil {
+		writeln(stderr, err.Error())
+		return 2
+	}
+	result, err := shipmentclose.CheckCompactContextThresholds(context.Background(), shipmentclose.CompactContextOptions{
+		Workspace: root, Target: target, ThresholdDays: thresholdDays, MaxFiles: maxFiles, MaxSizeKiB: maxKiB,
+	})
+	if err != nil {
+		writef(stderr, "compact-context check: %v\n", err)
+		return 2
+	}
+	return EmitValue(result, format, stdout, stderr)
+}
+
+func workflowShipmentFeatureID(workspace, shipmentID string) (string, error) {
+	backlog, err := backlogroot.Resolve(workspace, nil)
+	if err != nil {
+		return "", err
+	}
+	relBacklog, err := filepath.Rel(workspace, backlog)
+	if err != nil {
+		return "", fmt.Errorf("resolve shipment backlog root: %w", err)
+	}
+	if relBacklog == ".." || strings.HasPrefix(relBacklog, ".."+string(filepath.Separator)) {
+		return "", errors.New("resolve shipment backlog root: backlog root escapes workspace")
+	}
+	for _, area := range []string{"queue", "archive"} {
+		file := filepath.Join(backlog, area, shipmentID+".md")
+		fm, _, err := gates.ParseMarkdownFrontmatter(file)
+		if err == nil {
+			featureID, _ := fm["parent_id"].(string)
+			if featureID != "" {
+				return featureID, nil
+			}
+			manifest, readErr := docsonlycheck.ReadManifestIDs(workspace, filepath.ToSlash(relBacklog), shipmentID)
+			if readErr == nil {
+				features := make([]string, 0, 1)
+				for _, member := range manifest {
+					if strings.HasSuffix(member, "-F") {
+						features = append(features, member)
+					}
+				}
+				features = UniqueStrings(features)
+				if len(features) == 1 {
+					return features[0], nil
+				}
+				if len(features) > 1 {
+					return "", fmt.Errorf("shipment %s manifest contains multiple feature roots: %s", shipmentID, strings.Join(features, ","))
+				}
+			}
+		}
+	}
+	return "", fmt.Errorf("shipment %s has no parent feature", shipmentID)
+}
+
+func FormatCascadeCloseJSON(mode string, outcome shipmentclose.CascadeCloseOutcome) map[string]any {
+	mutationMap := map[int]string{
+		0:  "yes",
+		2:  "no",
+		3:  "no",
+		4:  "no",
+		5:  "yes",
+		6:  "indeterminate",
+		7:  "unknown",
+		8:  "yes",
+		9:  "yes",
+		10: "unknown",
+	}
+	mutation := "unknown"
+	var phaseWritten any
+	if outcome.PhaseWritten != nil {
+		phaseWritten = *outcome.PhaseWritten
+	}
+	if mode == "mutating" || mode == "detach" || mode == "supervisor" || mode == "poll" || mode == "recover" {
+		if m, ok := mutationMap[outcome.ExitCode]; ok {
+			mutation = m
+		}
+	} else {
+		if outcome.ExitCode == 0 || outcome.ExitCode == 2 || outcome.ExitCode == 3 || outcome.ExitCode == 4 {
+			mutation = "no"
+		}
+		if (outcome.ExitCode == 0 || outcome.ExitCode == 3) && outcome.EvidencePath != nil {
+			phaseWritten = "pre_close"
+		} else {
+			phaseWritten = nil
+		}
+	}
+	if outcome.ExitCode == 2 {
+		mutation = "no"
+	}
+	if mode == "recover" && outcome.ExitCode != 2 {
+		if outcome.Recovered {
+			mutation = "yes"
+		} else if outcome.Action != nil && *outcome.Action == "rollback" {
+			mutation = "no"
+		} else {
+			mutation = "unknown"
+		}
+	}
+	failures := append([]string{}, outcome.Failures...)
+	if outcome.ExitCode != 0 && outcome.ExitCode != 3 && outcome.ExitCode != 9 && outcome.Message != "" {
+		found := false
+		for _, f := range failures {
+			if f == outcome.Message {
+				found = true
+				break
+			}
+		}
+		if !found {
+			failures = append(failures, outcome.Message)
+		}
+	}
+	if failures == nil {
+		failures = []string{}
+	}
+	opAction := "review_required"
+	if outcome.ExitCode == 0 || outcome.ExitCode == 2 || outcome.ExitCode == 3 || outcome.ExitCode == 9 {
+		opAction = "none"
+	}
+
+	strOrNil := func(p *string) any {
+		if p == nil {
+			return nil
+		}
+		return *p
+	}
+
+	payload := map[string]any{
+		"mode":                  mode,
+		"exit_code":             outcome.ExitCode,
+		"evidence_path":         strOrNil(outcome.EvidencePath),
+		"phase_written":         phaseWritten,
+		"classifier_verdict":    strOrNil(outcome.ClassifierVerdict),
+		"engine_verdict":        strOrNil(outcome.EngineVerdict),
+		"selected_close_path":   strOrNil(outcome.SelectedClosePath),
+		"mutation_possible":     mutation,
+		"postcondition_verdict": strOrNil(outcome.PostconditionVerdict),
+		"failures":              failures,
+		"operator_action":       opAction,
+	}
+	if mode == "detach" || mode == "supervisor" || mode == "poll" || mode == "recover" {
+		payload["journal_path"] = strOrNil(outcome.JournalPath)
+	}
+	if mode == "poll" {
+		payload["outcome_source"] = strOrNil(outcome.OutcomeSource)
+		if outcome.RecoveryAvailable != nil {
+			payload["recovery_available"] = *outcome.RecoveryAvailable
+		} else {
+			payload["recovery_available"] = nil
+		}
+	}
+	if mode == "recover" {
+		payload["dry_run"] = outcome.DryRun
+		payload["recovered"] = outcome.Recovered
+		payload["recovery_mode"] = strOrNil(outcome.RecoveryMode)
+		payload["recovery_action"] = strOrNil(outcome.Action)
+		notes := outcome.Notes
+		if notes == nil {
+			notes = []string{}
+		}
+		payload["notes"] = notes
+	} else if (mode == "mutating" || mode == "detach") && outcome.ExitCode == 7 && outcome.RecoveryAvailable != nil {
+		payload["recovery_available"] = *outcome.RecoveryAvailable
+	}
+	return payload
+}

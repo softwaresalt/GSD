@@ -17,6 +17,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"gopkg.in/yaml.v3"
+
 	"github.com/softwaresalt/GSD/internal/backlogroot"
 	"github.com/softwaresalt/GSD/internal/docsonlycheck"
 	"github.com/softwaresalt/GSD/internal/gates"
@@ -24,7 +26,7 @@ import (
 	"github.com/softwaresalt/GSD/internal/review"
 	"github.com/softwaresalt/GSD/internal/reviewescape"
 	"github.com/softwaresalt/GSD/internal/testgraph"
-	"gopkg.in/yaml.v3"
+	"github.com/softwaresalt/GSD/internal/workflow"
 )
 
 var (
@@ -153,7 +155,7 @@ func runReviewPreparePacket(args []string, stdout, stderr io.Writer) int {
 			writef(stderr, "load cycle-1 proof: %v\n", proofErr)
 			return 1
 		}
-		lastReviewedOID, resolveErr := workflowResolveCommit(
+		lastReviewedOID, resolveErr := workflow.ResolveCommit(
 			context.Background(),
 			workspace,
 			values["--last-reviewed-head"],
@@ -215,7 +217,7 @@ func runReviewPreparePacket(args []string, stdout, stderr io.Writer) int {
 			ReviewPass:         reviewPass,
 			FixCyclesCompleted: fixCycles,
 			Phase:              values["--phase"],
-			Cycle1PackagePaths: splitWorkflowCSV(values["--cycle1-package-paths"]),
+			Cycle1PackagePaths: workflow.SplitCSV(values["--cycle1-package-paths"]),
 			DocsOnlyTierB:      &docsOnlyTierB,
 			Cycle2Attestations: cycle2Attestations,
 		},
@@ -224,7 +226,7 @@ func runReviewPreparePacket(args []string, stdout, stderr io.Writer) int {
 		writef(stderr, "prepare review packet: %v\n", err)
 		return 1
 	}
-	return emitWorkflowValue(packet, reviewFormat(values), stdout, stderr)
+	return workflow.EmitValue(packet, reviewFormat(values), stdout, stderr)
 }
 
 func runReviewValidateVerdict(args []string, stdout, stderr io.Writer) int {
@@ -264,15 +266,15 @@ func runReviewValidateVerdict(args []string, stdout, stderr io.Writer) int {
 		ReviewPass:             reviewPass,
 		FixCyclesCompleted:     fixCycles,
 		ScopeMode:              values["--scope-mode"],
-		AssignedRequiredPaths:  splitWorkflowCSV(values["--assigned-paths"]),
-		AllowedScopePaths:      splitWorkflowCSV(values["--allowed-paths"]),
-		DeletedPaths:           splitWorkflowCSV(values["--deleted-paths"]),
+		AssignedRequiredPaths:  workflow.SplitCSV(values["--assigned-paths"]),
+		AllowedScopePaths:      workflow.SplitCSV(values["--allowed-paths"]),
+		DeletedPaths:           workflow.SplitCSV(values["--deleted-paths"]),
 	})
 	if err != nil {
 		writef(stderr, "validate review verdict: %v\n", err)
 		return 1
 	}
-	return emitWorkflowValue(verdicts, reviewFormat(values), stdout, stderr)
+	return workflow.EmitValue(verdicts, reviewFormat(values), stdout, stderr)
 }
 
 func runReviewRecordCycle(args []string, stdout, stderr io.Writer) int {
@@ -357,7 +359,7 @@ func runReviewRecordCycle(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 	}
-	return emitWorkflowValue(map[string]any{"receipt_path": path, "receipt": receipt}, reviewFormat(values), stdout, stderr)
+	return workflow.EmitValue(map[string]any{"receipt_path": path, "receipt": receipt}, reviewFormat(values), stdout, stderr)
 }
 
 func runReviewPlanFixes(args []string, stdout, stderr io.Writer) int {
@@ -421,7 +423,7 @@ func runReviewPlanFixes(args []string, stdout, stderr io.Writer) int {
 		writef(stderr, "plan review fixes: %v\n", err)
 		return 1
 	}
-	return emitWorkflowValue(plan, reviewFormat(values), stdout, stderr)
+	return workflow.EmitValue(plan, reviewFormat(values), stdout, stderr)
 }
 
 func reviewWorkspace(values map[string]string) string {
@@ -575,7 +577,7 @@ func reviewCycle1Proof(
 			receipt.SubjectID,
 		)
 	}
-	candidateOID, err := workflowResolveCommit(ctx, workspace, reviewHeadRef(map[string]string{"--head": candidateHead}))
+	candidateOID, err := workflow.ResolveCommit(ctx, workspace, reviewHeadRef(map[string]string{"--head": candidateHead}))
 	if err != nil {
 		return nil, fmt.Errorf("review cycle-1 proof: resolve candidate: %w", err)
 	}
@@ -643,11 +645,11 @@ func reviewCycle1Proof(
 
 func reviewDocsOnlyTierB(workspace, baseOID, headOID string) (bool, error) {
 	ctx := context.Background()
-	base, err := workflowResolveCommit(ctx, workspace, baseOID)
+	base, err := workflow.ResolveCommit(ctx, workspace, baseOID)
 	if err != nil {
 		return false, fmt.Errorf("resolve docs-only base: %w", err)
 	}
-	head, err := workflowResolveCommit(ctx, workspace, headOID)
+	head, err := workflow.ResolveCommit(ctx, workspace, headOID)
 	if err != nil {
 		return false, fmt.Errorf("resolve docs-only head: %w", err)
 	}
@@ -738,13 +740,13 @@ func reviewCandidateDiffPaths(ctx context.Context, workspace, baseOID, candidate
 		if len(record) == 0 {
 			continue
 		}
-		normalized, err := normalizeWorkflowOwnedPath(string(record))
+		normalized, err := workflow.NormalizeOwnedPath(string(record))
 		if err != nil {
 			return nil, fmt.Errorf("read docs-only candidate diff: %w", err)
 		}
 		paths = append(paths, normalized)
 	}
-	paths = uniqueWorkflowStrings(paths)
+	paths = workflow.UniqueStrings(paths)
 	sort.Strings(paths)
 	return paths, nil
 }
@@ -770,10 +772,10 @@ func reviewCandidateDocsOnlyTierB(
 	changedFiles []string,
 	roots review.ReviewProseRootConfig,
 ) (bool, error) {
-	if !workflowHex40.MatchString(baseOID) {
+	if !workflow.ValidCommitSHA(baseOID) {
 		return false, errors.New("docs-only Tier B base OID must be a full lowercase commit OID")
 	}
-	if !workflowHex40.MatchString(candidateOID) {
+	if !workflow.ValidCommitSHA(candidateOID) {
 		return false, errors.New("docs-only Tier B candidate OID must be a full lowercase commit or tree OID")
 	}
 	if len(changedFiles) == 0 {
@@ -807,19 +809,19 @@ func reviewCandidateDocsOnlyTierB(
 	}
 	normalizedChanges := make([]string, 0, len(changedFiles))
 	for _, name := range changedFiles {
-		normalized, err := normalizeWorkflowOwnedPath(name)
+		normalized, err := workflow.NormalizeOwnedPath(name)
 		if err != nil {
 			return false, err
 		}
 		normalizedChanges = append(normalizedChanges, normalized)
 	}
-	normalizedChanges = uniqueWorkflowStrings(normalizedChanges)
+	normalizedChanges = workflow.UniqueStrings(normalizedChanges)
 	sort.Strings(normalizedChanges)
 	actualChanges, err := reviewCandidateDiffPaths(ctx, workspace, effectiveBaseOID, candidateOID)
 	if err != nil {
 		return false, err
 	}
-	if !equalStrings(actualChanges, normalizedChanges) {
+	if !workflow.EqualStrings(actualChanges, normalizedChanges) {
 		return false, errors.New("docs-only Tier B changed files do not match the bound candidate diff")
 	}
 	for _, normalized := range actualChanges {
@@ -876,7 +878,7 @@ func reviewCommittedBlobState(
 		return nil, false, false, nil
 	}
 	fields := bytes.Fields(metadata)
-	if len(fields) != 3 || !workflowHex40.MatchString(string(fields[2])) {
+	if len(fields) != 3 || !workflow.ValidCommitSHA(string(fields[2])) {
 		return nil, false, false, fmt.Errorf("inspect candidate docs-only blob %s: malformed ls-tree record", rel)
 	}
 	if string(fields[0]) != "100644" || string(fields[1]) != "blob" {
@@ -955,7 +957,7 @@ func reviewGitMergeBase(ctx context.Context, workspace, leftOID, rightOID string
 		return "", fmt.Errorf("git merge-base exited %d", result.ExitCode)
 	}
 	oid := strings.TrimSpace(string(result.Stdout))
-	if !workflowHex40.MatchString(oid) {
+	if !workflow.ValidCommitSHA(oid) {
 		return "", errors.New("git merge-base did not return one full OID")
 	}
 	return oid, nil
@@ -1089,7 +1091,7 @@ func runReviewHarvest(args []string, stdout, stderr io.Writer) int {
 		writef(stderr, "harvest PR escapes: %v\n", err)
 		return 1
 	}
-	return emitWorkflowValue(map[string]any{"index": index, "summary": summary, "llm_calls": 0}, reviewFormat(values), stdout, stderr)
+	return workflow.EmitValue(map[string]any{"index": index, "summary": summary, "llm_calls": 0}, reviewFormat(values), stdout, stderr)
 }
 
 func runReviewEscapePrompt(args []string, stdout, stderr io.Writer) int {
@@ -1115,7 +1117,7 @@ func runReviewEscapePrompt(args []string, stdout, stderr io.Writer) int {
 		writef(stderr, "read escape index: %v\n", err)
 		return 1
 	}
-	changed := append(splitWorkflowCSV(values["--changed"]), splitWorkflowCSV(values["--files"])...)
+	changed := append(workflow.SplitCSV(values["--changed"]), workflow.SplitCSV(values["--files"])...)
 	if since := strings.TrimSpace(values["--since"]); since != "" {
 		sinceFiles, sinceErr := reviewFilesSince(workspace, since)
 		if sinceErr != nil {
@@ -1124,13 +1126,13 @@ func runReviewEscapePrompt(args []string, stdout, stderr io.Writer) int {
 		}
 		changed = append(changed, sinceFiles...)
 	}
-	changed = uniqueWorkflowStrings(changed)
+	changed = workflow.UniqueStrings(changed)
 	prompt, err := reviewescape.SelectEscapePrompt(index, changed, maxTokens)
 	if err != nil {
 		writef(stderr, "select escape prompt: %v\n", err)
 		return 1
 	}
-	return emitWorkflowValue(prompt, reviewFormat(values), stdout, stderr)
+	return workflow.EmitValue(prompt, reviewFormat(values), stdout, stderr)
 }
 
 func reviewFilesSince(workspace, ref string) ([]string, error) {
@@ -1183,7 +1185,7 @@ func runReviewGraduate(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 	}
-	return emitWorkflowValue(map[string]any{"applied": flags["--apply"], "proposals": proposals}, reviewFormat(values), stdout, stderr)
+	return workflow.EmitValue(map[string]any{"applied": flags["--apply"], "proposals": proposals}, reviewFormat(values), stdout, stderr)
 }
 
 func errString(err error, fallback string) string {
@@ -1272,7 +1274,7 @@ func runGateSkillCEvidence(args []string, stdout, stderr io.Writer) int {
 	taskMembers := map[string]bool{}
 	taskIDs := make([]string, 0, len(manifest))
 	for _, id := range manifest {
-		if workflowTaskPattern.MatchString(id) {
+		if workflow.ValidTaskID(id) {
 			taskMembers[id] = true
 			taskIDs = append(taskIDs, id)
 		}
@@ -1294,7 +1296,7 @@ func runGateSkillCEvidence(args []string, stdout, stderr io.Writer) int {
 			writeln(stderr, err.Error())
 			return 2
 		}
-		if err := appendWorkflowJSONL(workspace, ".gsd/gates/rubber-duck-override-audit.jsonl", map[string]any{
+		if err := workflow.AppendJSONL(workspace, ".gsd/gates/rubber-duck-override-audit.jsonl", map[string]any{
 			"shipment_id": shipment, "task_id": task, "operator_reason": reason,
 			"created_at_utc": time.Now().UTC().Format(time.RFC3339Nano),
 		}); err != nil {
@@ -1308,25 +1310,25 @@ func runGateSkillCEvidence(args []string, stdout, stderr io.Writer) int {
 		if task == "" {
 			mode = gates.ModePrePR
 		}
-		head, headErr := workflowResolveCommit(context.Background(), workspace, "HEAD")
+		head, headErr := workflow.ResolveCommit(context.Background(), workspace, "HEAD")
 		if headErr != nil {
-			emitRC := emitWorkflowValue(map[string]any{"passed": false, "task_id": id, "errors": []string{headErr.Error()}}, format, stdout, stderr)
+			emitRC := workflow.EmitValue(map[string]any{"passed": false, "task_id": id, "errors": []string{headErr.Error()}}, format, stdout, stderr)
 			if emitRC != 0 {
 				return emitRC
 			}
 			return 1
 		}
-		owned, ownedErr := workflowTaskOwnedPaths(workspace, id, head)
+		owned, ownedErr := workflow.TaskOwnedPaths(workspace, id, head)
 		if ownedErr != nil {
-			emitRC := emitWorkflowValue(map[string]any{"passed": false, "task_id": id, "errors": []string{ownedErr.Error()}}, format, stdout, stderr)
+			emitRC := workflow.EmitValue(map[string]any{"passed": false, "task_id": id, "errors": []string{ownedErr.Error()}}, format, stdout, stderr)
 			if emitRC != 0 {
 				return emitRC
 			}
 			return 1
 		}
-		digest, digestErr := computeOwnedPathsDigest(workspace, head, owned)
+		digest, digestErr := workflow.ComputeOwnedPathsDigest(workspace, head, owned)
 		if digestErr != nil {
-			emitRC := emitWorkflowValue(map[string]any{"passed": false, "task_id": id, "errors": []string{digestErr.Error()}}, format, stdout, stderr)
+			emitRC := workflow.EmitValue(map[string]any{"passed": false, "task_id": id, "errors": []string{digestErr.Error()}}, format, stdout, stderr)
 			if emitRC != 0 {
 				return emitRC
 			}
@@ -1338,7 +1340,7 @@ func runGateSkillCEvidence(args []string, stdout, stderr io.Writer) int {
 		})
 		results = append(results, result)
 		if !result.Passed {
-			emitRC := emitWorkflowValue(map[string]any{"passed": false, "task_id": id, "errors": result.Errors}, format, stdout, stderr)
+			emitRC := workflow.EmitValue(map[string]any{"passed": false, "task_id": id, "errors": result.Errors}, format, stdout, stderr)
 			if emitRC != 0 {
 				return emitRC
 			}
@@ -1349,7 +1351,7 @@ func runGateSkillCEvidence(args []string, stdout, stderr io.Writer) int {
 	if emitJSON {
 		format = "json"
 	}
-	return emitWorkflowValue(payload, format, stdout, stderr)
+	return workflow.EmitValue(payload, format, stdout, stderr)
 }
 
 var _ = errors.Is

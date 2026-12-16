@@ -24,11 +24,13 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"gopkg.in/yaml.v3"
+
 	"github.com/softwaresalt/GSD/internal/backlogroot"
 	"github.com/softwaresalt/GSD/internal/gates"
 	"github.com/softwaresalt/GSD/internal/ops"
 	"github.com/softwaresalt/GSD/internal/review"
-	"gopkg.in/yaml.v3"
+	"github.com/softwaresalt/GSD/internal/workflow"
 )
 
 type efficiencyCLIOptions struct {
@@ -1616,7 +1618,7 @@ func runGateReviewGovernance(args []string, stdout, stderr io.Writer) int {
 			if baseRef == "" {
 				baseRef = "refs/remotes/origin/main"
 			}
-			baseOID, baseErr := workflowResolveCommit(context.Background(), opts.Workspace, baseRef)
+			baseOID, baseErr := workflow.ResolveCommit(context.Background(), opts.Workspace, baseRef)
 			if baseErr != nil {
 				return efficiencyJSONOrText(stdout, stderr, opts.JSON, nil, fmt.Errorf("resolve docs-only Tier B base: %w", baseErr))
 			}

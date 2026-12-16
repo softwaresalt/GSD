@@ -1,4 +1,3 @@
-// Package cli implements the command-line dispatcher for gsd.
 package cli
 
 import (
@@ -21,6 +20,8 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"gopkg.in/yaml.v3"
 
 	"github.com/softwaresalt/GSD/internal/backlogroot"
 	"github.com/softwaresalt/GSD/internal/bundle"
@@ -45,7 +46,7 @@ import (
 	"github.com/softwaresalt/GSD/internal/testgraph"
 	"github.com/softwaresalt/GSD/internal/verifyworkspace"
 	"github.com/softwaresalt/GSD/internal/version"
-	"gopkg.in/yaml.v3"
+	"github.com/softwaresalt/GSD/internal/workflow"
 )
 
 // Usage is the top-level CLI usage text.
@@ -474,7 +475,7 @@ func RunWith(argv []string, stdin io.Reader, stdout, stderr io.Writer, reg *ops.
 	case "tokenomics":
 		return runTokenomics(rest, stdout, stderr)
 	case "compact-context":
-		return runCompactContextCheck(rest, stdout, stderr)
+		return workflow.RunCompactContextCheck(rest, stdout, stderr)
 	case "telemetry":
 		return runTelemetry(rest, stdout, stderr)
 	case "harness":
@@ -1836,7 +1837,7 @@ func runGatePipelineTopology(args []string, stdout, stderr io.Writer) int {
 		appendCheck(check)
 	}
 	if phase == "lifecycle" && shipment != "" {
-		enforced, configErr := workflowSessionEnforcement(workspace)
+		enforced, configErr := workflow.SessionEnforcement(workspace)
 		switch {
 		case configErr != nil:
 			check := gates.TopologyCheck{Name: "session_lease", Status: "blocked", Token: "SESSION_CONFIGURATION_INVALID", Message: configErr.Error()}
@@ -2349,28 +2350,6 @@ func evaluateClosureEvidenceCLI(pathArg, shipmentArg, workspace string) map[stri
 	return payload
 }
 
-func workflowSessionEnforcement(workspace string) (bool, error) {
-	raw, _, err := ops.ReadContainedReviewFile(workspace, filepath.Join(".gsd", "config.yaml"), 1<<20)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return false, nil
-		}
-		return false, fmt.Errorf("read session configuration: %w", err)
-	}
-	var config struct {
-		Workflow struct {
-			Enforce *bool `yaml:"enforce_session_per_shipment"`
-		} `yaml:"workflow"`
-	}
-	if err := yaml.Unmarshal(raw, &config); err != nil {
-		return false, fmt.Errorf("parse session configuration: %w", err)
-	}
-	if config.Workflow.Enforce == nil {
-		return false, nil
-	}
-	return *config.Workflow.Enforce, nil
-}
-
 func runShipment(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 || args[0] == "help" || args[0] == "--help" || args[0] == "-h" {
 		write(stdout, ShipmentUsage)
@@ -2380,7 +2359,7 @@ func runShipment(args []string, stdout, stderr io.Writer) int {
 	case "cascade-close":
 		return runShipmentCascadeClose(args[1:], stdout, stderr)
 	case "close-bundle":
-		return runShipmentCloseBundle(args[1:], stdout, stderr)
+		return workflow.RunCloseBundle(args[1:], stdout, stderr)
 	default:
 		writef(stderr, "Unknown shipment subcommand: %s\n", args[0])
 		write(stderr, ShipmentUsage)
@@ -2429,120 +2408,8 @@ func cascadeCloseMode(args []string) string {
 	return "mutating"
 }
 
-func formatCascadeCloseJSON(mode string, outcome shipmentclose.CascadeCloseOutcome) map[string]any {
-	mutationMap := map[int]string{
-		0:  "yes",
-		2:  "no",
-		3:  "no",
-		4:  "no",
-		5:  "yes",
-		6:  "indeterminate",
-		7:  "unknown",
-		8:  "yes",
-		9:  "yes",
-		10: "unknown",
-	}
-	mutation := "unknown"
-	var phaseWritten any
-	if outcome.PhaseWritten != nil {
-		phaseWritten = *outcome.PhaseWritten
-	}
-	if mode == "mutating" || mode == "detach" || mode == "supervisor" || mode == "poll" || mode == "recover" {
-		if m, ok := mutationMap[outcome.ExitCode]; ok {
-			mutation = m
-		}
-	} else {
-		if outcome.ExitCode == 0 || outcome.ExitCode == 2 || outcome.ExitCode == 3 || outcome.ExitCode == 4 {
-			mutation = "no"
-		}
-		if (outcome.ExitCode == 0 || outcome.ExitCode == 3) && outcome.EvidencePath != nil {
-			phaseWritten = "pre_close"
-		} else {
-			phaseWritten = nil
-		}
-	}
-	if outcome.ExitCode == 2 {
-		mutation = "no"
-	}
-	if mode == "recover" && outcome.ExitCode != 2 {
-		if outcome.Recovered {
-			mutation = "yes"
-		} else if outcome.Action != nil && *outcome.Action == "rollback" {
-			mutation = "no"
-		} else {
-			mutation = "unknown"
-		}
-	}
-	failures := append([]string{}, outcome.Failures...)
-	if outcome.ExitCode != 0 && outcome.ExitCode != 3 && outcome.ExitCode != 9 && outcome.Message != "" {
-		found := false
-		for _, f := range failures {
-			if f == outcome.Message {
-				found = true
-				break
-			}
-		}
-		if !found {
-			failures = append(failures, outcome.Message)
-		}
-	}
-	if failures == nil {
-		failures = []string{}
-	}
-	opAction := "review_required"
-	if outcome.ExitCode == 0 || outcome.ExitCode == 2 || outcome.ExitCode == 3 || outcome.ExitCode == 9 {
-		opAction = "none"
-	}
-
-	strOrNil := func(p *string) any {
-		if p == nil {
-			return nil
-		}
-		return *p
-	}
-
-	payload := map[string]any{
-		"mode":                  mode,
-		"exit_code":             outcome.ExitCode,
-		"evidence_path":         strOrNil(outcome.EvidencePath),
-		"phase_written":         phaseWritten,
-		"classifier_verdict":    strOrNil(outcome.ClassifierVerdict),
-		"engine_verdict":        strOrNil(outcome.EngineVerdict),
-		"selected_close_path":   strOrNil(outcome.SelectedClosePath),
-		"mutation_possible":     mutation,
-		"postcondition_verdict": strOrNil(outcome.PostconditionVerdict),
-		"failures":              failures,
-		"operator_action":       opAction,
-	}
-	if mode == "detach" || mode == "supervisor" || mode == "poll" || mode == "recover" {
-		payload["journal_path"] = strOrNil(outcome.JournalPath)
-	}
-	if mode == "poll" {
-		payload["outcome_source"] = strOrNil(outcome.OutcomeSource)
-		if outcome.RecoveryAvailable != nil {
-			payload["recovery_available"] = *outcome.RecoveryAvailable
-		} else {
-			payload["recovery_available"] = nil
-		}
-	}
-	if mode == "recover" {
-		payload["dry_run"] = outcome.DryRun
-		payload["recovered"] = outcome.Recovered
-		payload["recovery_mode"] = strOrNil(outcome.RecoveryMode)
-		payload["recovery_action"] = strOrNil(outcome.Action)
-		notes := outcome.Notes
-		if notes == nil {
-			notes = []string{}
-		}
-		payload["notes"] = notes
-	} else if (mode == "mutating" || mode == "detach") && outcome.ExitCode == 7 && outcome.RecoveryAvailable != nil {
-		payload["recovery_available"] = *outcome.RecoveryAvailable
-	}
-	return payload
-}
-
 func emitCascadeClose(mode string, outcome shipmentclose.CascadeCloseOutcome, emitJSON bool, stdout, stderr io.Writer) int {
-	payload := formatCascadeCloseJSON(mode, outcome)
+	payload := workflow.FormatCascadeCloseJSON(mode, outcome)
 	if emitJSON {
 		b, _ := json.MarshalIndent(payload, "", "  ")
 		writeln(stdout, string(b))
@@ -2633,7 +2500,7 @@ func runShipmentCascadeClose(args []string, stdout, stderr io.Writer) int {
 	failParse := func(msg string) int {
 		out := shipmentclose.CascadeCloseOutcome{ExitCode: 2, Message: msg, Failures: []string{msg}}
 		if emitJSON {
-			b, _ := json.MarshalIndent(formatCascadeCloseJSON(mode, out), "", "  ")
+			b, _ := json.MarshalIndent(workflow.FormatCascadeCloseJSON(mode, out), "", "  ")
 			writeln(stdout, string(b))
 		} else {
 			writeln(stderr, msg)

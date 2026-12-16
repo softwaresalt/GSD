@@ -1,4 +1,4 @@
-package cli
+package workflow
 
 import (
 	"bytes"
@@ -558,7 +558,7 @@ custom_fields:
 	mustWorkflowGit(t, workspace, "add", ".")
 	mustWorkflowGit(t, workspace, "commit", "-qm", "same commit fixture")
 	head := mustWorkflowGit(t, workspace, "rev-parse", "HEAD")
-	digest, err := computeOwnedPathsDigest(workspace, head, []string{"internal/shared/owned.go"})
+	digest, err := ComputeOwnedPathsDigest(workspace, head, []string{"internal/shared/owned.go"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -989,7 +989,7 @@ func writeWorkflowLineageReceiptsForPaths(
 	t *testing.T, workspace, taskID, head string, owned []string,
 ) {
 	t.Helper()
-	digest, err := computeOwnedPathsDigest(workspace, head, owned)
+	digest, err := ComputeOwnedPathsDigest(workspace, head, owned)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1017,7 +1017,7 @@ func (f workflowReceiptLineageFixture) lineageRequest(
 	if err := readWorkflowJSON(f.workspace, receiptPath, &receipt); err != nil {
 		panic(err)
 	}
-	owned, err := workflowTaskOwnedPaths(f.workspace, taskID, receiptHead)
+	owned, err := TaskOwnedPaths(f.workspace, taskID, receiptHead)
 	if err != nil {
 		panic(err)
 	}
@@ -1642,7 +1642,7 @@ func TestWorkflowCompositeOwnedPathsDigestUsesCanonicalLiveProjection(t *testing
 		"internal/one/owned.go",
 		"internal/one/missing.go",
 	}
-	got, err := computeOwnedPathsDigest(workspace, "HEAD", owned)
+	got, err := ComputeOwnedPathsDigest(workspace, "HEAD", owned)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1678,11 +1678,11 @@ func TestWorkflowCompositeOwnedPathsDigestAllowsDeletedManifestOwnedPath(t *test
 	mustWorkflowGit(t, workspace, "commit", "-qm", "delete owned path")
 
 	owned := []string{".gsd/harness-manifest.yaml", "deleted.md"}
-	got, err := computeOwnedPathsDigest(workspace, "HEAD", owned)
+	got, err := ComputeOwnedPathsDigest(workspace, "HEAD", owned)
 	if err != nil {
 		t.Fatal(err)
 	}
-	again, err := computeOwnedPathsDigest(workspace, "HEAD", owned)
+	again, err := ComputeOwnedPathsDigest(workspace, "HEAD", owned)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -3779,7 +3779,7 @@ func TestWorkflowPrePRReceiptFreshnessAcceptsAncestorWithUnchangedOwnedPaths(t *
 	mustWorkflowGit(t, workspace, "add", ".")
 	mustWorkflowGit(t, workspace, "commit", "-qm", "receipt head")
 	receiptHead := mustWorkflowGit(t, workspace, "rev-parse", "HEAD")
-	digest, err := computeOwnedPathsDigest(workspace, receiptHead, []string{"internal/owned/feature.go"})
+	digest, err := ComputeOwnedPathsDigest(workspace, receiptHead, []string{"internal/owned/feature.go"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -3817,7 +3817,7 @@ func TestWorkflowPrePRReceiptFreshnessRejectsOwnedDriftAndNonAncestor(t *testing
 	mustWorkflowGit(t, workspace, "add", ".")
 	mustWorkflowGit(t, workspace, "commit", "-qm", "receipt head")
 	receiptHead := mustWorkflowGit(t, workspace, "rev-parse", "HEAD")
-	receiptDigest, err := computeOwnedPathsDigest(workspace, receiptHead, []string{"owned.go"})
+	receiptDigest, err := ComputeOwnedPathsDigest(workspace, receiptHead, []string{"owned.go"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -3826,7 +3826,7 @@ func TestWorkflowPrePRReceiptFreshnessRejectsOwnedDriftAndNonAncestor(t *testing
 	}
 	mustWorkflowGit(t, workspace, "commit", "-am", "owned drift")
 	candidateHead := mustWorkflowGit(t, workspace, "rev-parse", "HEAD")
-	candidateDigest, err := computeOwnedPathsDigest(workspace, candidateHead, []string{"owned.go"})
+	candidateDigest, err := ComputeOwnedPathsDigest(workspace, candidateHead, []string{"owned.go"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -3949,7 +3949,7 @@ status: active
 	mustWorkflowGit(t, workspace, "commit", "-qm", "receipt boundary")
 	receiptHead := mustWorkflowGit(t, workspace, "rev-parse", "HEAD")
 	mustWorkflowGit(t, workspace, "branch", "main", receiptHead)
-	digest, err := computeOwnedPathsDigest(workspace, receiptHead, []string{"owned.go"})
+	digest, err := ComputeOwnedPathsDigest(workspace, receiptHead, []string{"owned.go"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -3978,6 +3978,11 @@ status: active
 	if rc != 0 {
 		t.Fatalf("multi-commit pre-pr rejected valid ancestor receipts: rc=%d stdout=%q stderr=%q", rc, stdout.String(), stderr.String())
 	}
+
+	writeWorkflowHarnessFile(t, workspace, "docs/closure/249-S.md", "# Closure\n")
+	writeWorkflowHarnessFile(t, workspace, ".backlogit/stash.jsonl", "{\"id\":\"observation\"}\n")
+	mustWorkflowGit(t, workspace, "add", "docs/closure/249-S.md", ".backlogit/stash.jsonl")
+	mustWorkflowGit(t, workspace, "commit", "-qm", "operational evidence")
 
 	previousImpactProvider := newWorkflowPrePRImpactProvider
 	impactCalls := 0
@@ -5708,8 +5713,22 @@ status: active
 	if err := json.Unmarshal(raw, &receipt); err != nil {
 		t.Fatal(err)
 	}
-	if receipt.HeadSHA != head || !receipt.Passed {
+	if receipt.HeadSHA != head || !receipt.Passed || receipt.CodeTreeOID == "" {
 		t.Fatalf("receipt = %+v, want committed head %s", receipt, head)
+	}
+	writeWorkflowHarnessFile(t, workspace, "docs/closure/249-S.md", "# Closure\n")
+	mustWorkflowGit(t, workspace, "add", "docs/closure/249-S.md")
+	mustWorkflowGit(t, workspace, "commit", "-qm", "closure evidence")
+	stdout.Reset()
+	stderr.Reset()
+	rc = RunTaskFinish([]string{"--workspace", workspace, "--shipment", "249-S", "--task", "242.001-T", "--json"}, &stdout, &stderr)
+	var reused struct {
+		Status   string `json:"status"`
+		Executed bool   `json:"tests_executed"`
+	}
+	if rc != 0 || json.Unmarshal([]byte(stdout.String()), &reused) != nil ||
+		reused.Status != "TASK_FINISH_RECEIPT_REUSED" || reused.Executed {
+		t.Fatalf("closure-only commit did not reuse task receipt: rc=%d stdout=%s stderr=%s", rc, stdout.String(), stderr.String())
 	}
 }
 
