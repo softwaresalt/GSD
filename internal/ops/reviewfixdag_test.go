@@ -669,6 +669,21 @@ func bindReviewFixPlanReceipt(
 	return bound
 }
 
+func TestReviewCycleFindingDispositionsKeepAdvisoryFindingsInNotes(t *testing.T) {
+	no := false
+	input := ReviewFixCycleInput{Findings: []ReviewFixCycleFinding{
+		{ID: "outside-p2", Severity: "P2", C1InScope: &no},
+		{ID: "outside-p3", Severity: "p3", C1InScope: &no},
+		{ID: "outside-p1", Severity: "p1", C1InScope: &no},
+	}}
+	want := map[string]string{
+		"outside-p2": "ACCEPT_RESIDUAL", "outside-p3": "ACCEPT_RESIDUAL", "outside-p1": "DEFER_C2",
+	}
+	if got := reviewCycleFindingDispositions(input, ReviewFixCycleDecision{}); !reflect.DeepEqual(got, want) {
+		t.Fatalf("finding dispositions = %v, want %v", got, want)
+	}
+}
+
 func TestDurableReviewCycleReceipt(t *testing.T) {
 	root := t.TempDir()
 	head := strings.Repeat("c", 40)

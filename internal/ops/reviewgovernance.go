@@ -190,7 +190,7 @@ func EvaluateReviewFixCycleBudget(in ReviewFixCycleInput) (ReviewFixCycleDecisio
 		}
 		findingIDs[findingID] = true
 		severity := strings.ToUpper(strings.TrimSpace(finding.Severity))
-		isP0P1 := severity == "P0" || severity == "P1"
+		isP0P1 := reviewGovC2Severity(severity)
 		if isP0P1 {
 			p0P1Findings++
 		}
@@ -200,6 +200,9 @@ func EvaluateReviewFixCycleBudget(in ReviewFixCycleInput) (ReviewFixCycleDecisio
 		}
 		if *finding.C1InScope && disposition == "DEFER_C2" {
 			return ReviewFixCycleDecision{}, fmt.Errorf("review fix cycle: in-scope finding %q cannot be deferred C2", finding.ID)
+		}
+		if disposition == "DEFER_C2" && !isP0P1 {
+			return ReviewFixCycleDecision{}, fmt.Errorf("review fix cycle: finding %q must be P0 or P1 to be deferred C2", finding.ID)
 		}
 		if !*finding.C1InScope && (disposition == "FIX_IN_SCOPE" || disposition == "GRANT_EXTENSION") {
 			return ReviewFixCycleDecision{}, fmt.Errorf("review fix cycle: out-of-scope finding %q cannot authorize an in-scope disposition", finding.ID)
@@ -211,7 +214,9 @@ func EvaluateReviewFixCycleBudget(in ReviewFixCycleInput) (ReviewFixCycleDecisio
 			}
 			continue
 		}
-		autoDeferred = append(autoDeferred, findingID)
+		if isP0P1 {
+			autoDeferred = append(autoDeferred, findingID)
+		}
 		if severity == "P0" && reviewGovFindingInBranchDiff(finding, branchDiffPaths) {
 			hardNonDeferrable = true
 			outOfScope = false
@@ -236,7 +241,7 @@ func EvaluateReviewFixCycleBudget(in ReviewFixCycleInput) (ReviewFixCycleDecisio
 	pureC1FalseResiduals := len(in.Findings) > 0 && outOfScope && !hardNonDeferrable
 	unknownOpenFindings := in.OpenP0P1 > p0P1Findings
 	hasInScopeBlockers := len(inScopeP0P1) > 0 || hardNonDeferrable || unknownOpenFindings
-	if pureC1FalseResiduals && !unknownOpenFindings && !blastRadiusExpanded {
+	if pureC1FalseResiduals && len(autoDeferred) > 0 && !unknownOpenFindings && !blastRadiusExpanded {
 		decision.BudgetStatus = "AUTO_DEFER_C2"
 		decision.AutoDeferredFindingIDs = append([]string(nil), autoDeferred...)
 		return decision, nil
@@ -464,6 +469,15 @@ func reviewGovValidateExtensionGrant(
 		}
 	}
 	return true, enumerated, expansion
+}
+
+func reviewGovC2Severity(severity string) bool {
+	switch strings.ToUpper(strings.TrimSpace(severity)) {
+	case "P0", "P1":
+		return true
+	default:
+		return false
+	}
 }
 
 func reviewGovValidFindingDisposition(disposition string) bool {

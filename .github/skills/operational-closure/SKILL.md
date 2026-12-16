@@ -97,8 +97,8 @@ the recorded outcome it prescribes and do not restate its categories here.
 * If the outcome is absent, or records unresolved in-scope findings, halt closure and return to the audit; do not
   write closure evidence on an unrecorded audit. An explicit no documentation surface touched outcome is a valid,
   satisfied outcome.
-* Out-of-scope findings must already be captured as deferred entries under the scope-expansion contract; carry those
-  entry IDs into the closure artifact as follow-ups.
+* Carry deferred entry IDs into the closure artifact for genuine out-of-scope P0/P1 product or correctness defects
+  qualifying under P-021 C2. P2/P3 and advisory findings stay in PR review notes without a stash write.
 * Closure records only immutable observed state: a `last_code_affecting_head` or an explicitly named observed
   revision. A closure condition whose satisfaction depends on the SHA of its own commit is malformed; restructure it
   so a mutable surface carries the current-HEAD claim rather than substituting a new value after every push.

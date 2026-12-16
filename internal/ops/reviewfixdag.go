@@ -318,8 +318,10 @@ func reviewCycleFindingDispositions(
 		} else if disposition == "" && finding.C1InScope != nil {
 			if *finding.C1InScope {
 				disposition = "FIX_IN_SCOPE"
-			} else {
+			} else if reviewGovC2Severity(finding.Severity) {
 				disposition = "DEFER_C2"
+			} else {
+				disposition = "ACCEPT_RESIDUAL"
 			}
 		}
 		if disposition != "" {

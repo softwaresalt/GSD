@@ -241,8 +241,20 @@ func TestAcquireSurvivesUnwritableShipmentBrief(t *testing.T) {
 		t.Fatalf("lease was not persisted: %v", err)
 	}
 	result, err := EmitShipmentBrief(context.Background(), ws, EmitBriefOptions{ShipmentID: "242-S"})
-	if err != nil || !result.Skipped {
+	if err != nil || !result.Skipped || result.Warning == "" {
 		t.Fatalf("brief retry should warn without failing: result=%+v err=%v", result, err)
+	}
+	writeValidCheckpoint(t, ws, "resume.json", "brief-blocked", "242-S", RoleShip)
+	lease, err = Resume(context.Background(), ws, ResumeOptions{
+		ShipmentID: "242-S", SessionID: "brief-resumed", Role: RoleShip,
+		PID: os.Getpid(), Checkpoint: "resume.json",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err = EmitShipmentBrief(context.Background(), ws, EmitBriefOptions{ShipmentID: lease.ShipmentID})
+	if err != nil || !result.Skipped || result.Warning == "" || result.Emitted {
+		t.Fatalf("resumed lease should skip an unavailable brief: result=%+v err=%v", result, err)
 	}
 }
 

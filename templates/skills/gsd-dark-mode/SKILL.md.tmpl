@@ -271,8 +271,9 @@ rules:
    * For each actionable in-scope review finding: fix, verify locally, commit,
      and **push to the remote branch first** so the fixing commit SHA exists on
      the remote before replying.
-   * For out-of-scope findings: capture a `P-021 C2` `DEFERRED SCOPE EXPANSION`
-     entry first and cite its returned entry ID in the thread reply.
+   * Capture genuine out-of-scope P0/P1 product or correctness defects under
+     `P-021 C2` before replying, and cite the returned entry ID. Keep P2/P3
+     and advisory findings in PR review notes without a stash write.
    * **When hosted on GitHub**:
      * Reply to each addressed inline review thread via GraphQL
        `addPullRequestReviewThreadReply` using file-backed JSON variables.

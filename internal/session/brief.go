@@ -92,30 +92,19 @@ func EmitShipmentBrief(ctx context.Context, workspaceRoot string, options EmitBr
 			return BriefResult{}, err
 		}
 		wasEmitted := lease.BriefEmitted
-		if lease.Attempt != 1 {
+		if lease.Attempt != 1 || wasEmitted {
 			content, readErr := readBrief(canonical)
 			if readErr != nil {
-				return BriefResult{}, readErr
+				return unavailableShipmentBrief(ctx, readErr)
 			}
 			return BriefResult{
 				Path: briefRelPath, Content: content, Tokens: outputshape.EstimateTokens(content),
-				Skipped: true,
+				Skipped: lease.Attempt != 1,
 			}, nil
-		}
-		if lease.BriefEmitted {
-			content, readErr := readBrief(canonical)
-			if readErr != nil {
-				return BriefResult{}, readErr
-			}
-			return BriefResult{Path: briefRelPath, Content: content, Tokens: outputshape.EstimateTokens(content)}, nil
 		}
 		result, err := emitBriefLocked(ctx, canonical, root, lease, options.Brief)
 		if err != nil {
-			if ctx.Err() != nil {
-				return BriefResult{}, err
-			}
-			slog.Warn("shipment brief unavailable", "error", err)
-			return BriefResult{Path: briefRelPath, Skipped: true, Warning: err.Error()}, nil
+			return unavailableShipmentBrief(ctx, err)
 		}
 		lease.BriefEmitted = true
 		lease.BriefTokens = result.Tokens
@@ -127,6 +116,14 @@ func EmitShipmentBrief(ctx context.Context, workspaceRoot string, options EmitBr
 		result.Recovered = !wasEmitted
 		return result, nil
 	})
+}
+
+func unavailableShipmentBrief(ctx context.Context, err error) (BriefResult, error) {
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return BriefResult{}, ctxErr
+	}
+	slog.Warn("shipment brief unavailable", "error", err)
+	return BriefResult{Path: briefRelPath, Skipped: true, Warning: err.Error()}, nil
 }
 
 // ProjectCapabilityHealth probes or reuses the two canonical workspace capability surfaces.
