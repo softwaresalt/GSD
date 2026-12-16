@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -345,6 +346,18 @@ func TestColdInstructionApplyTo(t *testing.T) {
 		t.Fatalf("cold instruction contract: %s", strings.Join(problems, "; "))
 	}
 	t.Logf("cold applyTo='**': files=%d bytes=%d ceiling=%d", stats.ColdFiles, stats.ColdBytes, wave4ColdByteCeiling)
+	for _, rel := range []string{
+		".github/instructions/copilot-code-review.instructions.md",
+		"templates/instructions/copilot-code-review.instructions.md.tmpl",
+	} {
+		parsed := frontmatter.ParseFrontmatter([]byte(wave4Read(t, root, rel)), frontmatter.ModeTemplate)
+		scope, _ := parsed.Data["applyTo"].(string)
+		for _, required := range []string{"cmd/**", "internal/**"} {
+			if !slices.Contains(strings.Split(scope, ","), required) {
+				t.Errorf("%s must cover hosted reviews of %s (got %q)", rel, required, scope)
+			}
+		}
+	}
 	t.Run("reject global patterns inside scoped lists", func(t *testing.T) {
 		copyRoot := wave4TempDir(t)
 		wave4CopyDirs(t, copyRoot, root, ".github/agents", ".github/instructions")

@@ -1,6 +1,6 @@
 ---
 description: "GitHub Copilot code-review focus guidance — directs the code-review agent to high-value defects and away from harness-enforced mechanical concerns"
-applyTo: 'docs/reviews/**,.github/skills/review/**,.github/skills/plan-review/**,.github/agents/**'
+applyTo: 'cmd/**,internal/**,docs/reviews/**,.github/skills/review/**,.github/skills/plan-review/**,.github/agents/**'
 excludeAgent: 'cloud-agent'
 ---
 

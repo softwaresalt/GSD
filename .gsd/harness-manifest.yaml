@@ -1,4 +1,4 @@
-schema_version: "1.1.0"
+schema_version: "1.3.0"
 installed_at: "2026-04-26T21:16:00-07:00"
 tuned_at: "2026-10-24T19:30:00Z"
 gsd_version: "1.6.0"
@@ -342,7 +342,7 @@ artifacts:
   - path: ".github/instructions/copilot-code-review.instructions.md"
     primitive: 7
     template: "instructions/copilot-code-review.instructions.md.tmpl"
-    checksum: "4bb83bb03994edb10fb7025073ca9f0a9fb9cdf597459e8b04810d3fba5a01df"
+    checksum: "afe5c4347db70be2398047e3eaec06b58bb264f7527c857ea7c6a41e8ec5e8da"
     note: "GitHub Copilot code-review focus instruction (086-S); GitHub-conditional, base-branch activated; checksum refreshed 143-S/134.010-T (HARNESS_ENFORCED_SUMMARY bumped from P-001-through-P-019 to P-001-through-P-021 in the manifest variables map to cover the newly authored P-021; this bump also corrects a pre-existing stale P-020 omission that had never been added to the range — disclosed here as a mechanical consequence of the C1 same-contract-surface test per hardening H10, not a silent scope creep; the template itself is unchanged, only the manifest variable changed; full re-render is byte-identical and incidentally also restores a single blank line before 'De-prioritizing is not suppression' that pre-existing dogfood drift had dropped)"
   - path: ".github/instructions/capability-pack-enforcement.instructions.md"
     primitive: 6

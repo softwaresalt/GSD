@@ -28,7 +28,9 @@ architecture.
 checkout's templates. It uses `.gsd/harness-manifest.yaml` to resolve variables
 and tool scopes, refreshes the manifest hashes, and rebuilds
 `.bin/gsd-assets.zip` by default. Custom and non-template artifacts are hashed
-but not overwritten. Use `--check` to detect drift without writing, and
+but not overwritten. The artifact fields `mode: custom` and `template_source`
+require manifest schema version `1.3.0`; older versions remain readable without
+those fields. Use `--check` to detect drift without writing, and
 `gsd verify-workspace --workspace .` to validate the installed harness.
 
 Keep universal guardrails small. Scope domain instructions with `applyTo` and
