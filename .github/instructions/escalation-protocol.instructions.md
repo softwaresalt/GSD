@@ -1,6 +1,6 @@
 ---
 description: "Telemetry-driven auto-escalation protocol (P-013.6) — the escalation-payload contract, the config-resolved escalation route, and the single canonical ESCALATION_DEGRADED definition shared by Stage and Ship"
-applyTo: '**'
+applyTo: '.gsd/config.yaml,.github/agents/**,.github/skills/gsd-interview-me/**'
 ---
 
 # Escalation Protocol Instructions

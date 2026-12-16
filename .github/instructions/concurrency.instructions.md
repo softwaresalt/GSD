@@ -1,6 +1,6 @@
 ---
 description: "File operation locking protocol — prevents concurrent modifications to the same file by multiple agents or human+agent workflows"
-applyTo: '**'
+applyTo: '.gsd/**,.github/agents/**,.github/skills/file-lock/**,scripts/**'
 ---
 
 # Concurrency Instructions

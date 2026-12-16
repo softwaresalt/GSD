@@ -50,6 +50,9 @@ narration is not required:
 
 ## Workflow
 
+For GitHub-hosted pull requests, open and read
+`.github/instructions/github-pr-automation.instructions.md` before PR or CI work.
+
 ### `74AF1E14` Single-Branch vs Split Dispatch (read first)
 
 Resolve `workflow.pr_mode` before touching the PR:

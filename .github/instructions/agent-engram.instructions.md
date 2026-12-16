@@ -1,6 +1,6 @@
 ---
 description: "Agent-engram workflow rules for indexed search, workspace binding, code graph lookup, and freshness checks"
-applyTo: '**'
+applyTo: '.engram/**,.gsd/config.yaml,.github/agents/**,.github/skills/**'
 ---
 
 # Agent-Engram Instructions

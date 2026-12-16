@@ -8,12 +8,15 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 const (
-	shipTemplatePath = "../../templates/agents/_ship.agent.md.tmpl"
-	shipMirrorPath   = "../../.github/agents/_ship.agent.md"
-	manifestPath     = "../../.gsd/harness-manifest.yaml"
+	shipTemplatePath   = "../../templates/agents/_ship.agent.md.tmpl"
+	shipMirrorArtifact = ".github/agents/_ship.agent.md"
+	shipMirrorPath     = "../../" + shipMirrorArtifact
+	manifestPath       = "../../.gsd/harness-manifest.yaml"
 )
 
 func readLF(t *testing.T, p string) string {
@@ -105,13 +108,25 @@ func TestBlockedGateProducesNoBranchCreation(t *testing.T) {
 func TestShipMirrorManifestChecksumParity(t *testing.T) {
 	sum := sha256.Sum256([]byte(readLF(t, shipMirrorPath)))
 	want := hex.EncodeToString(sum[:])
-	manifest := readLF(t, manifestPath)
-	re := regexp.MustCompile(`(?m)- path: "\.github/agents/_ship\.agent\.md"\n\s+primitive: \d+\n\s+template: "[^"]*"\n\s+checksum: "([0-9a-f]{64})"`)
-	m := re.FindAllStringSubmatch(manifest, -1)
-	if len(m) != 1 {
-		t.Fatalf("exactly one manifest entry for the Ship mirror required, found %d", len(m))
+	var manifest struct {
+		Artifacts []struct {
+			Path     string `yaml:"path"`
+			Checksum string `yaml:"checksum"`
+		} `yaml:"artifacts"`
 	}
-	if m[0][1] != want {
-		t.Errorf("manifest checksum %s != sha256(LF mirror) %s", m[0][1], want)
+	if err := yaml.Unmarshal([]byte(readLF(t, manifestPath)), &manifest); err != nil {
+		t.Fatalf("parse manifest: %v", err)
+	}
+	var checksums []string
+	for _, artifact := range manifest.Artifacts {
+		if artifact.Path == shipMirrorArtifact {
+			checksums = append(checksums, artifact.Checksum)
+		}
+	}
+	if len(checksums) != 1 {
+		t.Fatalf("exactly one manifest entry for the Ship mirror required, found %d", len(checksums))
+	}
+	if checksums[0] != want {
+		t.Errorf("manifest checksum %s != sha256(LF mirror) %s", checksums[0], want)
 	}
 }

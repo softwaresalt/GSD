@@ -22,9 +22,25 @@ retains legacy discovery and a `.gsd/` runtime compatibility mirror, but those
 paths are compatibility behavior rather than the intended workspace-local
 architecture.
 
+## Dogfood Rendering
+
+`gsd render-self --workspace .` is the canonical way to materialize this
+checkout's templates. It uses `.gsd/harness-manifest.yaml` to resolve variables
+and tool scopes, refreshes the manifest hashes, and rebuilds
+`.bin/gsd-assets.zip` by default. Custom and non-template artifacts are hashed
+but not overwritten. Use `--check` to detect drift without writing, and
+`gsd verify-workspace --workspace .` to validate the installed harness.
+
+Keep universal guardrails small. Scope domain instructions with `applyTo` and
+make the skills that need them explicitly read them at the relevant step.
+
 ## Frontmatter Contract
 
-The agent and skill frontmatter contract lives in `internal/frontmatter_contract.py`: the key sets per profile (`tier-routed` and `tier-routed` agents, and skills), the finding codes, and a deterministic parser. It is read-only and imports no verify or tune code. `verify_workspace` consumes it for the `frontmatter_conformity` targeted check and its migration proposals, and the template conformity test consumes it in template mode. See the [Tuning Guide](tuning-guide.md#agent-and-skill-frontmatter-contract) for the key tables and migration semantics.
+The Go package `internal/frontmatter` owns the agent and skill key sets, finding
+codes, and parser. `gsd verify-workspace` uses it for the
+`frontmatter_conformity` targeted check and migration proposals; template tests
+use its template mode. See the [Tuning Guide](tuning-guide.md#agent-and-skill-frontmatter-contract)
+for the key tables and migration semantics.
 
 ## Telemetry Ownership
 

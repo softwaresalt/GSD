@@ -1992,8 +1992,10 @@ func checkCopilotCodeReviewInstruction(report map[string]any, workspacePath stri
 		if fm["excludeAgent"] != "cloud-agent" {
 			errs = append(errs, fmt.Sprintf("excludeAgent must be 'cloud-agent' (got %v)", fm["excludeAgent"]))
 		}
-		if fm["applyTo"] != "**" {
-			errs = append(errs, fmt.Sprintf("applyTo must be '**' (got %v)", fm["applyTo"]))
+		const reviewScope = "docs/reviews/**,.github/skills/review/**,.github/skills/plan-review/**,.github/agents/**"
+		// Existing installed harnesses can still carry the previous global scope.
+		if fm["applyTo"] != reviewScope && fm["applyTo"] != "**" {
+			errs = append(errs, fmt.Sprintf("applyTo must be %q or legacy '**' (got %v)", reviewScope, fm["applyTo"]))
 		}
 	}
 	if unres := findUnresolvedPlaceholders(p, raw); len(unres) > 0 {

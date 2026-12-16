@@ -315,17 +315,22 @@ func TestVerifyWorkspaceOnRepository(t *testing.T) {
 	}
 	rend, _ := report.Raw["rendered"].([]map[string]any)
 	skip, _ := report.Raw["skipped"].([]map[string]any)
-	if len(rend) != 94 || len(skip) != 12 || len(rend)+len(skip) != 106 {
-		t.Fatalf("expected exactly 94 rendered + 12 skipped = 106 artifacts, got rendered=%d, skipped=%d", len(rend), len(skip))
-	}
 	arts := manifestArtifacts(t, home)
-	if len(arts) != 106 {
-		t.Fatalf("expected 106 manifest artifacts, got %d", len(arts))
+	if len(rend) == 0 || len(rend)+len(skip) != len(arts) {
+		t.Fatalf("expected the verifier to process all %d artifacts, got rendered=%d, skipped=%d", len(arts), len(rend), len(skip))
+	}
+	skipReasons := make(map[string]any, len(skip))
+	for _, entry := range skip {
+		skipReasons[entry["path"].(string)] = entry["reason"]
 	}
 	registered := map[string]bool{}
 	for _, a := range arts {
 		if m, ok := a.(map[string]any); ok {
-			registered[strings.TrimSpace(m["path"].(string))] = true
+			path := strings.TrimSpace(m["path"].(string))
+			registered[path] = true
+			if m["mode"] == "custom" && skipReasons[path] != "workspace-owned artifact (mode: custom)" {
+				t.Errorf("expected custom artifact %s to be skipped as workspace-owned, got %v", path, skipReasons[path])
+			}
 		}
 	}
 	names, err := CoreTemplateSkillNames(home, home)

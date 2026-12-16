@@ -48,6 +48,9 @@ Invoke when CI checks fail on a PR, or when automated review comments need to be
 
 ## Required Protocol
 
+For GitHub-hosted pull requests, open and read
+`.github/instructions/github-pr-automation.instructions.md` before checking CI or review feedback.
+
 When the `agent-engram` capability pack is installed, follow
 `.github/instructions/agent-engram.instructions.md`: verify the engram surface is available before
 relying on indexed search, and prefer code-graph or impact-analysis lookup while diagnosing the CI

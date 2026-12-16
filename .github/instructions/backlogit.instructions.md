@@ -1,6 +1,6 @@
 ---
 description: "Backlogit workflow rules for query-driven lookup, explicit dependency wiring, checkpoints, and execution traceability"
-applyTo: '**'
+applyTo: '.backlogit/**,.backlog/**,.gsd/backlog-registry.yaml,.github/agents/**,.github/skills/**'
 ---
 
 # Backlogit Instructions

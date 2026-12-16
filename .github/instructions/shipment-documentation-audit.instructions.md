@@ -1,6 +1,6 @@
 ---
 description: "Normative, technology-agnostic documentation consistency audit applied on every shipment: ten audit categories with checkable predicates, anti-self-referential readiness, finding routing, recorded outcome, and PR-body concision"
-applyTo: '**'
+applyTo: 'docs/closure/**,.github/skills/operational-closure/**,.github/skills/runtime-verification/**,.github/skills/pr-lifecycle/**'
 ---
 
 # Shipment Documentation Consistency Audit

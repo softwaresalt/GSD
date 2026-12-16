@@ -1,6 +1,6 @@
 ---
 description: "KBDB workflow rules for indexed local documentation search, semantic retrieval, and doc-graph traversal"
-applyTo: '**'
+applyTo: '.kbdb/**,.gsd/workspace-profile.yaml,.github/agents/**,.github/skills/**'
 ---
 
 # KBDB Instructions

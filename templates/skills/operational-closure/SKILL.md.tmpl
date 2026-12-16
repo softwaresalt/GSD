@@ -58,7 +58,7 @@ Report closure readiness, blocked states, monitoring handoff details, and any ro
 trigger that the operator should be aware of during the validation window in the
 session output.
 
-When browser runtime surfaces were verified, also follow
+When browser runtime surfaces were verified, open and follow
 `.github/instructions/browser-verification.instructions.md`: carry browser
 verification evidence, human-checkpoint outcomes, and browser-specific post-deploy
 checks into the closure artifact instead of treating them as side notes.
@@ -69,7 +69,7 @@ For elevated-risk changes, also follow
 `ActionResult` into closure artifacts when those details matter to rollout,
 monitoring, or rollback.
 
-For runtime-affecting or deployment-sensitive release units, also follow
+For runtime-affecting or deployment-sensitive release units, open and follow
 `.github/instructions/release-observability.instructions.md`: integrate the
 monitoring plan (SLIs, dashboards, alert thresholds), pre-deploy audit results,
 post-deploy observation window (owner, duration), and rollback triggers into

@@ -213,6 +213,11 @@ preserved through validation and aggregation.
 
 ## Workflow
 
+When using GitHub Copilot's hosted review, open and read
+`.github/instructions/copilot-code-review.instructions.md` if installed. Before
+multi-model escalation, open and read
+`.github/instructions/adversarial-review.instructions.md`.
+
 ### Step 1: Determine Review Scope
 
 1. Identify changed files from git diff, explicit file list, or caller-provided scope
