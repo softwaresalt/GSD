@@ -93,7 +93,7 @@ func EmitShipmentBrief(ctx context.Context, workspaceRoot string, options EmitBr
 		}
 		wasEmitted := lease.BriefEmitted
 		if lease.Attempt != 1 || wasEmitted {
-			content, readErr := readBrief(canonical)
+			content, readErr := readBrief(canonical, lease.ShipmentID)
 			if readErr != nil {
 				return unavailableShipmentBrief(ctx, readErr)
 			}
@@ -198,9 +198,9 @@ func emitBriefLocked(ctx context.Context, workspaceRoot string, _ *os.Root, leas
 		return BriefResult{}, err
 	}
 	if lease.Attempt != 1 {
-		content, err := readBrief(workspaceRoot)
+		content, err := readBrief(workspaceRoot, lease.ShipmentID)
 		if err != nil {
-			return BriefResult{}, err
+			return unavailableShipmentBrief(ctx, err)
 		}
 		return BriefResult{Path: briefRelPath, Content: content, Tokens: outputshape.EstimateTokens(content), Skipped: true}, nil
 	}
@@ -219,14 +219,13 @@ func emitBriefLocked(ctx context.Context, workspaceRoot string, _ *os.Root, leas
 }
 
 func renderBrief(lease *Lease, options BriefOptions) string {
-	parts := []string{"# Shipment Brief\n"}
+	parts := []string{shipmentBriefHeader(lease.ShipmentID)}
 	addLine := func(label, value string) {
 		if value == "" {
 			return
 		}
 		parts = append(parts, fmt.Sprintf("- %s: %s\n", label, sanitizeBriefValue(value)))
 	}
-	addLine("shipment", lease.ShipmentID)
 	addLine("role", string(lease.Role))
 	addLine("mode", lease.PRMode)
 	addLine("base", lease.BaseSHA)
@@ -263,9 +262,9 @@ func renderBrief(lease *Lease, options BriefOptions) string {
 
 func renderBriefBase(lease *Lease, options BriefOptions) string {
 	var builder strings.Builder
-	builder.WriteString("# Shipment Brief\n")
+	builder.WriteString(shipmentBriefHeader(lease.ShipmentID))
 	for _, field := range []struct{ label, value string }{
-		{"shipment", lease.ShipmentID}, {"role", string(lease.Role)}, {"mode", lease.PRMode},
+		{"role", string(lease.Role)}, {"mode", lease.PRMode},
 		{"base", lease.BaseSHA}, {"anchor", lease.AnchorSHA}, {"attempt", "1"},
 	} {
 		if field.value != "" {
@@ -323,7 +322,11 @@ func clampBrief(brief string) string {
 	return brief
 }
 
-func readBrief(workspaceRoot string) (string, error) {
+func shipmentBriefHeader(shipmentID string) string {
+	return "# Shipment Brief\n- shipment: " + sanitizeBriefValue(shipmentID) + "\n"
+}
+
+func readBrief(workspaceRoot, shipmentID string) (string, error) {
 	runtimeRoot, closeRoot, err := openRuntimeRoot(workspaceRoot)
 	if err != nil {
 		return "", leaseInput(SessionPersistenceFailure, "open runtime brief root", err)
@@ -346,7 +349,11 @@ func readBrief(workspaceRoot string) (string, error) {
 	if !utf8.Valid(raw) {
 		return "", leaseInput(SessionPersistenceFailure, "shipment brief is not UTF-8", nil)
 	}
-	return string(raw), nil
+	content := string(raw)
+	if !strings.HasPrefix(content, shipmentBriefHeader(shipmentID)) {
+		return "", leaseInput(SessionPersistenceFailure, "shipment brief does not match the lease shipment", nil)
+	}
+	return content, nil
 }
 
 func classifyCapability(workspaceRoot, surface string, snapshot ops.SurfaceHealthSnapshot, probeErr error) CapabilityStatus {

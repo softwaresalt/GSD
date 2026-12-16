@@ -256,6 +256,27 @@ func TestAcquireSurvivesUnwritableShipmentBrief(t *testing.T) {
 	if err != nil || !result.Skipped || result.Warning == "" || result.Emitted {
 		t.Fatalf("resumed lease should skip an unavailable brief: result=%+v err=%v", result, err)
 	}
+
+	if err := os.Remove(briefPath); err != nil {
+		t.Fatal(err)
+	}
+	stale := "# Shipment Brief\n- shipment: 241-S\n\n## Tasks\n- Previous shipment task\n"
+	if err := os.WriteFile(briefPath, []byte(stale), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	result, err = EmitShipmentBrief(context.Background(), ws, EmitBriefOptions{ShipmentID: lease.ShipmentID})
+	if err != nil || !result.Skipped || !strings.Contains(result.Warning, "shipment") || result.Content != "" || result.Emitted {
+		t.Fatalf("resumed lease exposed a stale brief: result=%+v err=%v", result, err)
+	}
+
+	matching := "# Shipment Brief\n- shipment: 242-S\n\n## Tasks\n- Current shipment task\n"
+	if err := os.WriteFile(briefPath, []byte(matching), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	result, err = EmitShipmentBrief(context.Background(), ws, EmitBriefOptions{ShipmentID: lease.ShipmentID})
+	if err != nil || !result.Skipped || result.Warning != "" || result.Content != matching || result.Emitted {
+		t.Fatalf("resumed lease should read a matching brief without rewriting it: result=%+v err=%v", result, err)
+	}
 }
 
 func TestCapabilityHealthProjectionUsesCanonicalCache(t *testing.T) {
