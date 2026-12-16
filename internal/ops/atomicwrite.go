@@ -416,6 +416,29 @@ func isConcreteWindowsTransientError(err error) bool {
 		(errno == syscall.Errno(5) || errno == syscall.Errno(32) || errno == syscall.Errno(33))
 }
 
+// RetryWindowsFileContention retries a file operation on concrete Windows sharing and access errors.
+func RetryWindowsFileContention(ctx context.Context, action func() error) error {
+	if ctx == nil || action == nil {
+		return errors.New("file retry requires a context and action")
+	}
+	for attempt := 0; ; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		err := action()
+		if err == nil || attempt >= len(windowsRenameBackoffs) || !isConcreteWindowsTransientError(err) {
+			return err
+		}
+		timer := time.NewTimer(windowsRenameBackoffs[attempt])
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+	}
+}
+
 func isTransientRenameError(err error) bool {
 	if errors.Is(err, fs.ErrPermission) {
 		return true

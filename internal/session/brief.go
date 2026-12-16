@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -47,6 +48,7 @@ type BriefResult struct {
 	Emitted   bool   `json:"emitted"`
 	Skipped   bool   `json:"skipped,omitempty"`
 	Recovered bool   `json:"recovered,omitempty"`
+	Warning   string `json:"warning,omitempty"`
 }
 
 // CapabilityStatus is the compact R6.1 health projection state.
@@ -90,26 +92,19 @@ func EmitShipmentBrief(ctx context.Context, workspaceRoot string, options EmitBr
 			return BriefResult{}, err
 		}
 		wasEmitted := lease.BriefEmitted
-		if lease.Attempt != 1 {
-			content, readErr := readBrief(canonical)
+		if lease.Attempt != 1 || wasEmitted {
+			content, readErr := readBrief(canonical, lease.ShipmentID)
 			if readErr != nil {
-				return BriefResult{}, readErr
+				return unavailableShipmentBrief(ctx, readErr)
 			}
 			return BriefResult{
 				Path: briefRelPath, Content: content, Tokens: outputshape.EstimateTokens(content),
-				Skipped: true,
+				Skipped: lease.Attempt != 1,
 			}, nil
-		}
-		if lease.BriefEmitted {
-			content, readErr := readBrief(canonical)
-			if readErr != nil {
-				return BriefResult{}, readErr
-			}
-			return BriefResult{Path: briefRelPath, Content: content, Tokens: outputshape.EstimateTokens(content)}, nil
 		}
 		result, err := emitBriefLocked(ctx, canonical, root, lease, options.Brief)
 		if err != nil {
-			return BriefResult{}, err
+			return unavailableShipmentBrief(ctx, err)
 		}
 		lease.BriefEmitted = true
 		lease.BriefTokens = result.Tokens
@@ -121,6 +116,14 @@ func EmitShipmentBrief(ctx context.Context, workspaceRoot string, options EmitBr
 		result.Recovered = !wasEmitted
 		return result, nil
 	})
+}
+
+func unavailableShipmentBrief(ctx context.Context, err error) (BriefResult, error) {
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return BriefResult{}, ctxErr
+	}
+	slog.Warn("shipment brief unavailable", "error", err)
+	return BriefResult{Path: briefRelPath, Skipped: true, Warning: err.Error()}, nil
 }
 
 // ProjectCapabilityHealth probes or reuses the two canonical workspace capability surfaces.
@@ -177,7 +180,12 @@ func ProjectCapabilityHealth(ctx context.Context, workspaceRoot string, options 
 			}, nil
 		})
 		if probeErr != nil {
-			return CapabilityHealth{}, probeErr
+			if ctx.Err() != nil {
+				return CapabilityHealth{}, ctx.Err()
+			}
+			slog.Warn("optional capability health unavailable", "surface", item.surface, "error", probeErr)
+			*item.target = classifyCapability(canonical, item.surface, ops.SurfaceHealthSnapshot{}, probeErr)
+			continue
 		}
 		*item.reused = reused
 		*item.target = classifyCapability(canonical, item.surface, projection.Health, probeErr)
@@ -190,9 +198,9 @@ func emitBriefLocked(ctx context.Context, workspaceRoot string, _ *os.Root, leas
 		return BriefResult{}, err
 	}
 	if lease.Attempt != 1 {
-		content, err := readBrief(workspaceRoot)
+		content, err := readBrief(workspaceRoot, lease.ShipmentID)
 		if err != nil {
-			return BriefResult{}, err
+			return unavailableShipmentBrief(ctx, err)
 		}
 		return BriefResult{Path: briefRelPath, Content: content, Tokens: outputshape.EstimateTokens(content), Skipped: true}, nil
 	}
@@ -202,21 +210,22 @@ func emitBriefLocked(ctx context.Context, workspaceRoot string, _ *os.Root, leas
 		return BriefResult{}, leaseInput(SessionPersistenceFailure, "open shipment brief runtime root", err)
 	}
 	defer closeRoot()
-	if err := writeRootedFile(runtimeRoot, "shipment-brief.md", []byte(content), 0o600); err != nil {
+	if err := ops.RetryWindowsFileContention(ctx, func() error {
+		return writeRootedFile(runtimeRoot, "shipment-brief.md", []byte(content), 0o600)
+	}); err != nil {
 		return BriefResult{}, leaseInput(SessionPersistenceFailure, "write shipment brief", err)
 	}
 	return BriefResult{Path: briefRelPath, Content: content, Tokens: outputshape.EstimateTokens(content), Emitted: true}, nil
 }
 
 func renderBrief(lease *Lease, options BriefOptions) string {
-	parts := []string{"# Shipment Brief\n"}
+	parts := []string{shipmentBriefHeader(lease.ShipmentID)}
 	addLine := func(label, value string) {
 		if value == "" {
 			return
 		}
 		parts = append(parts, fmt.Sprintf("- %s: %s\n", label, sanitizeBriefValue(value)))
 	}
-	addLine("shipment", lease.ShipmentID)
 	addLine("role", string(lease.Role))
 	addLine("mode", lease.PRMode)
 	addLine("base", lease.BaseSHA)
@@ -253,9 +262,9 @@ func renderBrief(lease *Lease, options BriefOptions) string {
 
 func renderBriefBase(lease *Lease, options BriefOptions) string {
 	var builder strings.Builder
-	builder.WriteString("# Shipment Brief\n")
+	builder.WriteString(shipmentBriefHeader(lease.ShipmentID))
 	for _, field := range []struct{ label, value string }{
-		{"shipment", lease.ShipmentID}, {"role", string(lease.Role)}, {"mode", lease.PRMode},
+		{"role", string(lease.Role)}, {"mode", lease.PRMode},
 		{"base", lease.BaseSHA}, {"anchor", lease.AnchorSHA}, {"attempt", "1"},
 	} {
 		if field.value != "" {
@@ -313,7 +322,11 @@ func clampBrief(brief string) string {
 	return brief
 }
 
-func readBrief(workspaceRoot string) (string, error) {
+func shipmentBriefHeader(shipmentID string) string {
+	return "# Shipment Brief\n- shipment: " + sanitizeBriefValue(shipmentID) + "\n"
+}
+
+func readBrief(workspaceRoot, shipmentID string) (string, error) {
 	runtimeRoot, closeRoot, err := openRuntimeRoot(workspaceRoot)
 	if err != nil {
 		return "", leaseInput(SessionPersistenceFailure, "open runtime brief root", err)
@@ -336,7 +349,11 @@ func readBrief(workspaceRoot string) (string, error) {
 	if !utf8.Valid(raw) {
 		return "", leaseInput(SessionPersistenceFailure, "shipment brief is not UTF-8", nil)
 	}
-	return string(raw), nil
+	content := string(raw)
+	if !strings.HasPrefix(content, shipmentBriefHeader(shipmentID)) {
+		return "", leaseInput(SessionPersistenceFailure, "shipment brief does not match the lease shipment", nil)
+	}
+	return content, nil
 }
 
 func classifyCapability(workspaceRoot, surface string, snapshot ops.SurfaceHealthSnapshot, probeErr error) CapabilityStatus {

@@ -1964,40 +1964,8 @@ func runWorkflowPrePR(args []string, stdout, stderr io.Writer) (exitCode int) {
 		return 2
 	}
 	_, recoveries := flakeSession.values()
-	var deferredCapture workflowDeferredFlakeCaptureResult
-	if len(recoveries) > 0 {
-		allLanesComplete := !linuxCI || linuxStatus == preprci.IsolatedLinuxExecutedPass
-		if !allLanesComplete {
-			return workflowFailure(stderr, "deferred flake capture", "all host and WSL lanes must pass before capture")
-		}
-		featureID, featureErr := workflowShipmentFeatureID(opts.workspace, opts.shipment)
-		if featureErr != nil {
-			return workflowFailure(stderr, "deferred flake capture", featureErr.Error())
-		}
-		deferredCapture, err = captureWorkflowDeferredFlake(ctx, workflowDeferredFlakeCaptureRequest{
-			Workspace:        opts.workspace,
-			ShipmentID:       opts.shipment,
-			FeatureID:        featureID,
-			TaskIDs:          taskIDs,
-			PRNumber:         "N/A",
-			ReviewThreadID:   "N/A",
-			Head:             head,
-			MergeBase:        mergeBase,
-			AllLanesComplete: true,
-			Recoveries:       recoveries,
-		})
-		if err != nil {
-			return workflowFailure(stderr, "deferred flake capture", err.Error())
-		}
-		for i := range recoveries {
-			recoveries[i].StashID = deferredCapture.StashID
-			recoveries[i].ResidualRiskCitation = deferredCapture.ResidualRiskCitation
-			bounded, boundErr := workflowBoundRecoveryTelemetry(recoveries[i])
-			if boundErr != nil {
-				return workflowFailure(stderr, "deferred flake capture", boundErr.Error())
-			}
-			recoveries[i] = bounded
-		}
+	if len(recoveries) > 0 && linuxCI && linuxStatus != preprci.IsolatedLinuxExecutedPass {
+		return workflowFailure(stderr, "zero-edge recovery evidence", "all required test lanes must pass before recording a recovery")
 	}
 	finalFingerprint, _, fingerprintErr := workflowExecutionFingerprint(
 		ctx, opts.workspace, argv, linuxCI, linuxCfg,
@@ -2029,11 +1997,7 @@ func runWorkflowPrePR(args []string, stdout, stderr io.Writer) (exitCode int) {
 		OSArchToolFingerprint: identity.OSArchToolFingerprint, TaskIDs: taskIDs,
 		Passed: true, CreatedAtUTC: time.Now().UTC().Format(time.RFC3339Nano),
 		ShaperTokensSaved: shaperSaved, ZeroEdgeRecoveries: recoveries,
-		DeferredStashID:      deferredCapture.StashID,
-		DeferredStashLineSHA: deferredCapture.StashLineSHA256,
-		DeferredStashFeature: deferredCapture.FeatureID,
-		ResidualRiskCitation: deferredCapture.ResidualRiskCitation,
-		HostGoTestFlags:      hostGoTestFlags,
+		HostGoTestFlags: hostGoTestFlags,
 	}
 	receipt.ToonTokensSaved = workflowTOONSavings(receipt)
 	if err := writeWorkflowJSON(opts.workspace, filepath.Join(".gsd", "runtime", "receipts", "pre-pr", opts.shipment+".json"), receipt); err != nil {
@@ -2043,15 +2007,11 @@ func runWorkflowPrePR(args []string, stdout, stderr io.Writer) (exitCode int) {
 	return emitWorkflowValue(map[string]any{
 		"passed": true, "shipment_id": opts.shipment, "head_sha": head, "candidate_tree_sha": tree,
 		"code_tree_digest": codeTreeDigest, "linux_ci_status": linuxStatus,
-		"canonical_runner":                 identity.CanonicalRunner,
-		"os_arch_tool_fingerprint":         identity.OSArchToolFingerprint,
-		"output":                           shaped,
-		"zero_edge_flake_recoveries":       recoveries,
-		"deferred_flake_stash_id":          deferredCapture.StashID,
-		"deferred_flake_stash_line_sha256": deferredCapture.StashLineSHA256,
-		"deferred_flake_stash_feature_id":  deferredCapture.FeatureID,
-		"residual_risk_citation":           deferredCapture.ResidualRiskCitation,
-		"host_go_test_flags":               hostGoTestFlags,
+		"canonical_runner":           identity.CanonicalRunner,
+		"os_arch_tool_fingerprint":   identity.OSArchToolFingerprint,
+		"output":                     shaped,
+		"zero_edge_flake_recoveries": recoveries,
+		"host_go_test_flags":         hostGoTestFlags,
 	}, opts.format, stdout, stderr)
 }
 
@@ -2116,7 +2076,10 @@ type workflowZeroEdgeFlakeRecovery struct {
 	RedactedExcerpt      string `json:"redacted_excerpt,omitempty"`
 	StashID              string `json:"stash_id,omitempty"`
 	ResidualRiskCitation string `json:"residual_risk_citation,omitempty"`
+	Disposition          string `json:"disposition,omitempty"`
 }
+
+const workflowFlakeReviewNotes = "review_notes"
 
 type workflowZeroEdgeFlakeRetryResult struct {
 	Recovered bool
@@ -2170,6 +2133,7 @@ func runWorkflowZeroEdgeFlakeRetry(
 		Lane:            request.Lane.Name,
 		Package:         request.FailedPackage,
 		RedactedExcerpt: workflowBoundedRecoveryExcerpt(request.FailureExcerpt),
+		Disposition:     workflowFlakeReviewNotes,
 	})
 	if err != nil {
 		return workflowZeroEdgeFlakeRetryResult{}, err
@@ -2217,26 +2181,14 @@ func validateWorkflowZeroEdgeFlakeRetry(request workflowZeroEdgeFlakeRetryReques
 }
 
 type workflowDeferredFlakeCaptureRequest struct {
-	Marker           string
-	Workspace        string
-	ShipmentID       string
-	FeatureID        string
-	TaskIDs          []string
-	PRNumber         string
-	ReviewThreadID   string
-	Head             string
-	MergeBase        string
-	AllLanesComplete bool
-	Recoveries       []workflowZeroEdgeFlakeRecovery
-	ResolveBacklogit func(string) (shipmentclose.ResolvedBinary, error)
-	ExecuteBacklogit func(context.Context, ops.ExecSpec) (ops.ExecResult, error)
-}
-
-type workflowDeferredFlakeCaptureResult struct {
-	StashID              string
-	StashLineSHA256      string
-	FeatureID            string
-	ResidualRiskCitation string
+	ShipmentID     string
+	FeatureID      string
+	TaskIDs        []string
+	PRNumber       string
+	ReviewThreadID string
+	Head           string
+	MergeBase      string
+	Recoveries     []workflowZeroEdgeFlakeRecovery
 }
 
 type workflowZeroEdgeFlakeSession struct {
@@ -2278,127 +2230,6 @@ func (s *workflowZeroEdgeFlakeSession) values() ([]string, []workflowZeroEdgeFla
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return append([]string(nil), s.zeroDiff...), append([]workflowZeroEdgeFlakeRecovery(nil), s.recoveries...)
-}
-
-func captureWorkflowDeferredFlake(
-	ctx context.Context,
-	request workflowDeferredFlakeCaptureRequest,
-) (workflowDeferredFlakeCaptureResult, error) {
-	if !request.AllLanesComplete {
-		return workflowDeferredFlakeCaptureResult{}, errors.New("deferred flake capture requires all test lanes to complete")
-	}
-	if len(request.Recoveries) == 0 {
-		return workflowDeferredFlakeCaptureResult{}, nil
-	}
-	for i, recovery := range request.Recoveries {
-		if recovery.Event != "ZERO_EDGE_FLAKE_RECOVERED" ||
-			!workflowGoPackagePath.MatchString(recovery.Package) {
-			return workflowDeferredFlakeCaptureResult{}, errors.New("invalid deferred flake recovery record")
-		}
-		bounded, err := workflowBoundRecoveryTelemetry(recovery)
-		if err != nil {
-			return workflowDeferredFlakeCaptureResult{}, err
-		}
-		request.Recoveries[i] = bounded
-	}
-	if request.Workspace == "" {
-		return workflowDeferredFlakeCaptureResult{}, errors.New("deferred flake capture requires a workspace")
-	}
-	workspace, err := filepath.Abs(request.Workspace)
-	if err != nil {
-		return workflowDeferredFlakeCaptureResult{}, fmt.Errorf("resolve deferred flake workspace: %w", err)
-	}
-	workspace, err = filepath.EvalSymlinks(workspace)
-	if err != nil {
-		return workflowDeferredFlakeCaptureResult{}, fmt.Errorf("resolve deferred flake workspace: %w", err)
-	}
-	info, err := os.Stat(workspace)
-	if err != nil || !info.IsDir() {
-		return workflowDeferredFlakeCaptureResult{}, errors.New("deferred flake workspace is not a directory")
-	}
-	request.Workspace = filepath.Clean(workspace)
-	if strings.TrimSpace(request.FeatureID) == "" {
-		return workflowDeferredFlakeCaptureResult{}, errors.New("deferred flake capture requires a feature source ref")
-	}
-	taskIDs := workflowUniquePathsPreservingOrder(request.TaskIDs)
-	if len(taskIDs) == 0 {
-		return workflowDeferredFlakeCaptureResult{}, errors.New("deferred flake capture requires at least one task source ref")
-	}
-	request.TaskIDs = taskIDs
-	resolver := request.ResolveBacklogit
-	backlogName := ".backlogit"
-	if resolver == nil {
-		backlog, err := backlogroot.Resolve(request.Workspace, nil)
-		if err != nil {
-			return workflowDeferredFlakeCaptureResult{}, fmt.Errorf("resolve backlog root for flake capture: %w", err)
-		}
-		backlogName = filepath.Base(backlog)
-		resolver = workflowResolveBacklogitForDeferredCapture
-	}
-	resolved, err := resolver(request.Workspace)
-	if err != nil {
-		return workflowDeferredFlakeCaptureResult{}, fmt.Errorf("resolve backlogit for flake capture: %w", err)
-	}
-	if resolved.Path == "" {
-		return workflowDeferredFlakeCaptureResult{}, errors.New("resolved backlogit path is empty")
-	}
-	pinnedPath, cleanupPinned, err := workflowPinBacklogitForDeferredCapture(request.Workspace, resolved)
-	if err != nil {
-		return workflowDeferredFlakeCaptureResult{}, err
-	}
-	defer func() { _ = cleanupPinned() }()
-	text := workflowDeferredFlakeCaptureText(request)
-	execFn := request.ExecuteBacklogit
-	if execFn == nil {
-		execFn = ops.ExecFixedArgv
-	}
-	env := append(gates.SanitizedGitEnv(), backlogroot.OverrideEnv+"="+backlogName)
-	result, execErr := execFn(ctx, ops.ExecSpec{
-		Allowlist:      []string{pinnedPath},
-		Argv:           []string{pinnedPath, "--no-update-check", "--jsonrpc", "--cwd", request.Workspace, "stash", "add", "--", text},
-		Dir:            request.Workspace,
-		Env:            env,
-		MaxOutputBytes: 2 << 10,
-		WorkspaceRoot:  request.Workspace,
-	})
-	cleanupErr := cleanupPinned()
-	if execErr != nil {
-		if cleanupErr != nil {
-			return workflowDeferredFlakeCaptureResult{}, fmt.Errorf(
-				"capture deferred flake: %v (cleanup pinned backlogit: %w)", execErr, cleanupErr,
-			)
-		}
-		return workflowDeferredFlakeCaptureResult{}, fmt.Errorf("capture deferred flake: %w", execErr)
-	}
-	if cleanupErr != nil {
-		return workflowDeferredFlakeCaptureResult{}, fmt.Errorf("cleanup pinned backlogit: %w", cleanupErr)
-	}
-	if result.ExitCode != 0 {
-		return workflowDeferredFlakeCaptureResult{}, fmt.Errorf(
-			"capture deferred flake exited %d: %s",
-			result.ExitCode,
-			preprci.RedactOutput(result.Stderr),
-		)
-	}
-	stashID, err := workflowParseStashID(result.Stdout)
-	if err != nil {
-		return workflowDeferredFlakeCaptureResult{}, err
-	}
-	stashLineSHA, err := workflowLocalDeferredStashLineDigest(
-		request.Workspace, backlogName, stashID,
-	)
-	if err != nil {
-		return workflowDeferredFlakeCaptureResult{}, err
-	}
-	return workflowDeferredFlakeCaptureResult{
-		StashID:         stashID,
-		StashLineSHA256: stashLineSHA,
-		FeatureID:       request.FeatureID,
-		ResidualRiskCitation: fmt.Sprintf(
-			"P-021 C3 residual risk: zero-edge flake recoveries were deferred to stash %s for Stage deliberation",
-			stashID,
-		),
-	}, nil
 }
 
 func workflowPackageInSet(workspace, pkg string, values []string) bool {
@@ -2492,335 +2323,6 @@ func workflowBoundRecoveryTelemetry(
 		}
 		recovery.RedactedExcerpt = truncateWorkflowUTF8(recovery.RedactedExcerpt, next)
 	}
-}
-
-func workflowResolveBacklogitForDeferredCapture(
-	workspace string,
-) (shipmentclose.ResolvedBinary, error) {
-	exeName := "backlogit.exe"
-	if runtime.GOOS != "windows" {
-		exeName = "backlogit"
-	}
-	var candidate string
-	if configured := strings.TrimSpace(os.Getenv("GSD_BACKLOGIT_BIN")); configured != "" {
-		if filepath.IsAbs(configured) {
-			candidate = configured
-		} else {
-			candidate = configured
-		}
-	} else {
-		candidate = filepath.Join(".bin", exeName)
-	}
-	raw, resolvedPath, err := workflowReadContainedBacklogitCandidate(workspace, candidate)
-	if err != nil {
-		return shipmentclose.ResolvedBinary{}, fmt.Errorf(
-			"resolve workspace backlogit candidate: %w", err,
-		)
-	}
-	sum := sha256.Sum256(raw)
-	return shipmentclose.ResolvedBinary{
-		Path:   resolvedPath,
-		SHA256: fmt.Sprintf("%x", sum[:]),
-	}, nil
-}
-
-func workflowReadContainedBacklogitCandidate(
-	workspace, candidate string,
-) ([]byte, string, error) {
-	workspaceAbs, err := filepath.Abs(workspace)
-	if err != nil {
-		return nil, "", fmt.Errorf("resolve workspace: %w", err)
-	}
-	workspaceAbs, err = filepath.EvalSymlinks(workspaceAbs)
-	if err != nil {
-		return nil, "", fmt.Errorf("resolve workspace target: %w", err)
-	}
-	if !filepath.IsAbs(candidate) {
-		candidate = filepath.Join(workspaceAbs, candidate)
-	}
-	candidate = filepath.Clean(candidate)
-	resolvedCandidate, err := filepath.EvalSymlinks(candidate)
-	if err != nil {
-		return nil, "", fmt.Errorf("resolve backlogit target: %w", err)
-	}
-	rel, err := filepath.Rel(workspaceAbs, resolvedCandidate)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
-		return nil, "", errors.New("backlogit candidate escapes the workspace")
-	}
-	before, err := os.Lstat(candidate)
-	if err != nil {
-		return nil, "", fmt.Errorf("inspect backlogit candidate: %w", err)
-	}
-	if before.Mode()&os.ModeSymlink != 0 || !before.Mode().IsRegular() {
-		return nil, "", errors.New("backlogit candidate is not a regular non-link file")
-	}
-	file, err := os.Open(candidate)
-	if err != nil {
-		return nil, "", fmt.Errorf("open backlogit candidate: %w", err)
-	}
-	defer func() { _ = file.Close() }()
-	opened, err := file.Stat()
-	if err != nil {
-		return nil, "", fmt.Errorf("inspect opened backlogit candidate: %w", err)
-	}
-	after, err := os.Lstat(candidate)
-	if err != nil {
-		return nil, "", fmt.Errorf("reinspect backlogit candidate: %w", err)
-	}
-	if !opened.Mode().IsRegular() || !after.Mode().IsRegular() ||
-		after.Mode()&os.ModeSymlink != 0 ||
-		!os.SameFile(before, opened) || !os.SameFile(after, opened) {
-		return nil, "", errors.New("backlogit candidate changed while it was opened")
-	}
-	raw, err := io.ReadAll(file)
-	if err != nil {
-		return nil, "", fmt.Errorf("read backlogit candidate: %w", err)
-	}
-	return raw, candidate, nil
-}
-
-func workflowPinBacklogitForDeferredCapture(
-	workspace string,
-	resolved shipmentclose.ResolvedBinary,
-) (string, func() error, error) {
-	if len(resolved.SHA256) != 64 {
-		return "", nil, errors.New("resolved backlogit SHA-256 is invalid")
-	}
-	raw, sourcePath, err := workflowReadContainedBacklogitCandidate(workspace, resolved.Path)
-	if err != nil {
-		return "", nil, fmt.Errorf("pin resolved backlogit: %w", err)
-	}
-	sum := sha256.Sum256(raw)
-	actualHash := fmt.Sprintf("%x", sum[:])
-	if !strings.EqualFold(resolved.SHA256, actualHash) {
-		return "", nil, errors.New("resolved backlogit changed before it could be pinned")
-	}
-	workspaceRoot, err := filepath.Abs(workspace)
-	if err != nil {
-		return "", nil, fmt.Errorf("resolve workspace for pinned backlogit: %w", err)
-	}
-	workspaceRoot, err = filepath.EvalSymlinks(workspaceRoot)
-	if err != nil {
-		return "", nil, fmt.Errorf("resolve workspace for pinned backlogit: %w", err)
-	}
-	tempRoot, err := workflowPrepareBacklogitPinRoot(workspaceRoot)
-	if err != nil {
-		return "", nil, fmt.Errorf("prepare private backlogit pin directory: %w", err)
-	}
-	privateDir, err := os.MkdirTemp(tempRoot, "workflow-backlogit-")
-	if err != nil {
-		return "", nil, fmt.Errorf("create private backlogit pin directory: %w", err)
-	}
-	privateInfo, err := workflowValidateBacklogitPinDirectory(workspaceRoot, privateDir)
-	if err != nil {
-		_ = os.RemoveAll(privateDir)
-		return "", nil, fmt.Errorf("validate private backlogit pin directory: %w", err)
-	}
-	cleanup := func() error {
-		current, err := workflowValidateBacklogitPinDirectory(workspaceRoot, privateDir)
-		if err != nil {
-			return fmt.Errorf("revalidate private backlogit pin directory before cleanup: %w", err)
-		}
-		if !os.SameFile(privateInfo, current) {
-			return errors.New("private backlogit pin directory changed before cleanup")
-		}
-		return os.RemoveAll(privateDir)
-	}
-	pinnedPath := filepath.Join(privateDir, filepath.Base(sourcePath))
-	pinned, err := os.OpenFile(pinnedPath, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o700)
-	if err != nil {
-		_ = cleanup()
-		return "", nil, fmt.Errorf("create pinned backlogit copy: %w", err)
-	}
-	written, err := pinned.Write(raw)
-	if err != nil || written != len(raw) {
-		_ = pinned.Close()
-		_ = cleanup()
-		if err == nil {
-			err = io.ErrShortWrite
-		}
-		return "", nil, fmt.Errorf("write pinned backlogit copy: %w", err)
-	}
-	opened, err := pinned.Stat()
-	if err != nil {
-		_ = pinned.Close()
-		_ = cleanup()
-		return "", nil, fmt.Errorf("inspect pinned backlogit copy: %w", err)
-	}
-	if !opened.Mode().IsRegular() {
-		_ = pinned.Close()
-		_ = cleanup()
-		return "", nil, errors.New("pinned backlogit copy is not a regular file")
-	}
-	if err := ops.InspectRegularSingleLinkFile(pinned); err != nil {
-		_ = pinned.Close()
-		_ = cleanup()
-		return "", nil, fmt.Errorf("inspect pinned backlogit link count: %w", err)
-	}
-	if _, err := pinned.Seek(0, io.SeekStart); err != nil {
-		_ = pinned.Close()
-		_ = cleanup()
-		return "", nil, fmt.Errorf("rewind pinned backlogit copy: %w", err)
-	}
-	pinnedRaw, err := io.ReadAll(pinned)
-	if err != nil {
-		_ = pinned.Close()
-		_ = cleanup()
-		return "", nil, fmt.Errorf("read pinned backlogit copy: %w", err)
-	}
-	if err := pinned.Close(); err != nil {
-		_ = cleanup()
-		return "", nil, fmt.Errorf("close pinned backlogit copy: %w", err)
-	}
-	pinnedSum := sha256.Sum256(pinnedRaw)
-	if !strings.EqualFold(fmt.Sprintf("%x", pinnedSum[:]), actualHash) {
-		_ = cleanup()
-		return "", nil, errors.New("pinned backlogit hash verification failed")
-	}
-	if err := workflowVerifyPinnedBacklogit(workspaceRoot, pinnedPath, opened, actualHash); err != nil {
-		_ = cleanup()
-		return "", nil, fmt.Errorf("verify pinned backlogit copy before return: %w", err)
-	}
-	currentPrivateInfo, err := workflowValidateBacklogitPinDirectory(workspaceRoot, privateDir)
-	if err != nil {
-		_ = cleanup()
-		return "", nil, fmt.Errorf("revalidate private backlogit pin directory: %w", err)
-	}
-	if !os.SameFile(privateInfo, currentPrivateInfo) {
-		_ = cleanup()
-		return "", nil, errors.New("private backlogit pin directory changed")
-	}
-	return pinnedPath, cleanup, nil
-}
-
-func workflowVerifyPinnedBacklogit(
-	workspaceRoot, pinnedPath string,
-	expected os.FileInfo,
-	expectedHash string,
-) error {
-	before, err := os.Lstat(pinnedPath)
-	if err != nil {
-		return fmt.Errorf("inspect pinned path: %w", err)
-	}
-	resolved, err := filepath.EvalSymlinks(pinnedPath)
-	if err != nil {
-		return fmt.Errorf("resolve pinned path: %w", err)
-	}
-	if !before.Mode().IsRegular() || before.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 ||
-		backlogroot.IsSymlinkOrReparsePoint(pinnedPath) ||
-		!os.SameFile(expected, before) ||
-		!workflowLexicallyContained(workspaceRoot, pinnedPath) ||
-		!workflowLexicallyContained(workspaceRoot, resolved) ||
-		!workflowSamePath(pinnedPath, resolved) {
-		return errors.New("pinned path is not the expected contained regular non-link file")
-	}
-	f, err := os.Open(pinnedPath)
-	if err != nil {
-		return fmt.Errorf("open pinned path: %w", err)
-	}
-	opened, statErr := f.Stat()
-	inspectErr := ops.InspectRegularSingleLinkFile(f)
-	raw, readErr := io.ReadAll(f)
-	after, lstatErr := os.Lstat(pinnedPath)
-	closeErr := f.Close()
-	if statErr != nil {
-		return fmt.Errorf("inspect opened pinned path: %w", statErr)
-	}
-	if inspectErr != nil {
-		return fmt.Errorf("inspect opened pinned link: %w", inspectErr)
-	}
-	if readErr != nil {
-		return fmt.Errorf("read pinned path: %w", readErr)
-	}
-	if lstatErr != nil {
-		return fmt.Errorf("reinspect pinned path: %w", lstatErr)
-	}
-	if closeErr != nil {
-		return fmt.Errorf("close pinned path: %w", closeErr)
-	}
-	if !opened.Mode().IsRegular() || !after.Mode().IsRegular() ||
-		after.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 ||
-		!os.SameFile(before, opened) || !os.SameFile(opened, after) {
-		return errors.New("pinned path changed while it was verified")
-	}
-	sum := sha256.Sum256(raw)
-	if !strings.EqualFold(fmt.Sprintf("%x", sum[:]), expectedHash) {
-		return errors.New("pinned path hash verification failed")
-	}
-	return nil
-}
-
-func workflowPrepareBacklogitPinRoot(workspaceRoot string) (string, error) {
-	current := workspaceRoot
-	for _, component := range []string{".gsd", "runtime", "tmp"} {
-		current = filepath.Join(current, component)
-		info, err := os.Lstat(current)
-		if errors.Is(err, os.ErrNotExist) {
-			if err := os.Mkdir(current, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
-				return "", fmt.Errorf("create %s: %w", component, err)
-			}
-			info, err = os.Lstat(current)
-		}
-		if err != nil {
-			return "", fmt.Errorf("inspect %s: %w", component, err)
-		}
-		resolved, err := filepath.EvalSymlinks(current)
-		if err != nil {
-			return "", fmt.Errorf("resolve %s: %w", component, err)
-		}
-		resolvedInfo, err := os.Stat(resolved)
-		if err != nil {
-			return "", fmt.Errorf("inspect resolved %s: %w", component, err)
-		}
-		if !info.IsDir() || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 ||
-			backlogroot.IsSymlinkOrReparsePoint(current) ||
-			!resolvedInfo.IsDir() || !os.SameFile(info, resolvedInfo) ||
-			!workflowLexicallyContained(workspaceRoot, resolved) ||
-			!workflowSamePath(current, resolved) {
-			return "", fmt.Errorf("%s is a symlink, reparse point, non-directory, or out-of-workspace path", component)
-		}
-	}
-	return current, nil
-}
-
-func workflowValidateBacklogitPinDirectory(workspaceRoot, privateDir string) (os.FileInfo, error) {
-	info, err := os.Lstat(privateDir)
-	if err != nil {
-		return nil, err
-	}
-	resolved, err := filepath.EvalSymlinks(privateDir)
-	if err != nil {
-		return nil, fmt.Errorf("resolve pin directory: %w", err)
-	}
-	resolvedInfo, err := os.Stat(resolved)
-	if err != nil {
-		return nil, fmt.Errorf("inspect resolved pin directory: %w", err)
-	}
-	private := info.Mode().Perm()&0o077 == 0
-	if runtime.GOOS == "windows" {
-		private = true
-	}
-	if !info.IsDir() || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 ||
-		backlogroot.IsSymlinkOrReparsePoint(privateDir) ||
-		!resolvedInfo.IsDir() || !os.SameFile(info, resolvedInfo) ||
-		!workflowLexicallyContained(workspaceRoot, privateDir) ||
-		!workflowLexicallyContained(workspaceRoot, resolved) ||
-		!workflowSamePath(privateDir, resolved) || !private {
-		return nil, errors.New("pin directory is not a private contained regular directory")
-	}
-	return info, nil
-}
-
-func workflowLexicallyContained(root, candidate string) bool {
-	rel, err := filepath.Rel(root, candidate)
-	return err == nil && rel != ".." &&
-		!strings.HasPrefix(rel, ".."+string(filepath.Separator)) &&
-		!filepath.IsAbs(rel)
-}
-
-func workflowSamePath(want, got string) bool {
-	rel, err := filepath.Rel(filepath.Clean(want), filepath.Clean(got))
-	return err == nil && rel == "."
 }
 
 func workflowDeferredFlakeCaptureText(request workflowDeferredFlakeCaptureRequest) string {
@@ -2969,77 +2471,6 @@ func parseWorkflowDeferredFlakeCaptureText(text string) (workflowDeferredFlakeCa
 		ProvisionalPriority:  priority,
 		FailureExcerpt:       excerpt,
 	}, true
-}
-
-func workflowLocalDeferredStashLineDigest(
-	workspace, backlogName, stashID string,
-) (string, error) {
-	rel := filepath.ToSlash(filepath.Join(backlogName, "stash.jsonl"))
-	raw, _, err := ops.ReadContainedReviewFile(workspace, rel, workflowReadLimit)
-	if err != nil {
-		return "", fmt.Errorf("read post-capture stash file: %w", err)
-	}
-	var digest string
-	for _, line := range bytes.Split(raw, []byte{'\n'}) {
-		if len(bytes.TrimSpace(line)) == 0 {
-			continue
-		}
-		var entry struct {
-			ID string `json:"id"`
-		}
-		if err := json.Unmarshal(line, &entry); err != nil {
-			return "", fmt.Errorf("parse post-capture stash line: %w", err)
-		}
-		if entry.ID != stashID {
-			continue
-		}
-		if digest != "" {
-			return "", fmt.Errorf("post-capture stash ID %s is not unique", stashID)
-		}
-		sum := sha256.Sum256(line)
-		digest = fmt.Sprintf("%x", sum[:])
-	}
-	if digest == "" {
-		return "", fmt.Errorf("post-capture stash file does not contain ID %s", stashID)
-	}
-	return digest, nil
-}
-
-func workflowParseStashID(stdout []byte) (string, error) {
-	var value any
-	if err := json.Unmarshal(stdout, &value); err != nil {
-		return "", fmt.Errorf("parse backlogit stash capture response: %w", err)
-	}
-	validID := regexp.MustCompile(`^[A-Za-z0-9_-]{4,64}$`)
-	var find func(any, string) string
-	find = func(node any, key string) string {
-		switch typed := node.(type) {
-		case map[string]any:
-			if candidate, ok := typed[key].(string); ok && validID.MatchString(candidate) {
-				return candidate
-			}
-			for _, child := range typed {
-				if candidate := find(child, key); candidate != "" {
-					return candidate
-				}
-			}
-		case []any:
-			for _, child := range typed {
-				if candidate := find(child, key); candidate != "" {
-					return candidate
-				}
-			}
-		}
-		return ""
-	}
-	stashID := find(value, "stash_id")
-	if stashID == "" {
-		stashID = find(value, "id")
-	}
-	if stashID == "" {
-		return "", errors.New("backlogit stash capture response did not contain a stash ID")
-	}
-	return stashID, nil
 }
 
 func runWorkflowTwoPhaseGoTestsRecovering(
@@ -5888,8 +5319,9 @@ func workflowPrePRReceiptReusable(
 		receipt.OSArchToolFingerprint != identity.OSArchToolFingerprint {
 		return false, nil
 	}
-	if receipt.CodeTreeDigest != identity.CodeTreeDigest &&
-		len(receipt.ZeroEdgeRecoveries) == 0 {
+	legacyFlakeDisposition := len(receipt.ZeroEdgeRecoveries) > 0 &&
+		receipt.ZeroEdgeRecoveries[0].Disposition == ""
+	if receipt.CodeTreeDigest != identity.CodeTreeDigest && !legacyFlakeDisposition {
 		return false, nil
 	}
 	linuxRequired := identity.LinuxCIMode == "linux-ci" ||
@@ -5908,26 +5340,34 @@ func workflowPrePRReceiptReusable(
 	default:
 		return false, nil
 	}
-	if len(receipt.ZeroEdgeRecoveries) > 0 {
+	for _, recovery := range receipt.ZeroEdgeRecoveries {
+		serialized, err := json.Marshal(recovery)
+		if err != nil || len(serialized) > 2<<10 ||
+			recovery.Event != "ZERO_EDGE_FLAKE_RECOVERED" ||
+			!workflowGoPackagePath.MatchString(recovery.Package) {
+			return false, nil
+		}
+		if legacyFlakeDisposition {
+			if recovery.Disposition != "" ||
+				recovery.StashID != receipt.DeferredStashID ||
+				recovery.ResidualRiskCitation != receipt.ResidualRiskCitation {
+				return false, nil
+			}
+		} else if recovery.Disposition != workflowFlakeReviewNotes ||
+			recovery.StashID != "" || recovery.ResidualRiskCitation != "" {
+			return false, nil
+		}
+	}
+	if !legacyFlakeDisposition && (receipt.DeferredStashID != "" || receipt.DeferredStashLineSHA != "" ||
+		receipt.DeferredStashFeature != "" || receipt.ResidualRiskCitation != "") {
+		return false, nil
+	}
+	if legacyFlakeDisposition {
 		if strings.TrimSpace(receipt.DeferredStashID) == "" ||
 			!workflowHex64.MatchString(receipt.DeferredStashLineSHA) ||
 			strings.TrimSpace(receipt.DeferredStashFeature) == "" ||
 			strings.TrimSpace(receipt.ResidualRiskCitation) == "" {
 			return false, nil
-		}
-		for _, recovery := range receipt.ZeroEdgeRecoveries {
-			serialized, marshalErr := json.Marshal(recovery)
-			if marshalErr != nil || len(serialized) > 2<<10 {
-				return false, nil
-			}
-			if recovery.Event != "ZERO_EDGE_FLAKE_RECOVERED" ||
-				!workflowGoPackagePath.MatchString(recovery.Package) ||
-				strings.TrimSpace(recovery.StashID) == "" ||
-				recovery.StashID != receipt.DeferredStashID ||
-				strings.TrimSpace(recovery.ResidualRiskCitation) == "" ||
-				recovery.ResidualRiskCitation != receipt.ResidualRiskCitation {
-				return false, nil
-			}
 		}
 		oldTree, err := readWorkflowGitTreeSnapshot(ctx, workspace, receipt.HeadSHA)
 		if err != nil {

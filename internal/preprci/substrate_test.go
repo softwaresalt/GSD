@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/softwaresalt/GSD/internal/ops"
 	"github.com/softwaresalt/GSD/internal/version"
@@ -176,6 +177,41 @@ func TestPrePRCISnapshotRejectsEscapingRuntimeTmp(t *testing.T) {
 	}
 	if _, err := CreateContainedSnapshot(context.Background(), ws, "HEAD", PrePRConfig{}); err == nil {
 		t.Fatal("escaping runtime tmp symlink accepted")
+	}
+}
+
+func TestPruneStaleRuntimeSnapshots(t *testing.T) {
+	ws := t.TempDir()
+	tmpRoot := filepath.Join(ws, ".gsd", "runtime", "tmp")
+	old := filepath.Join(tmpRoot, "gsd-ci-check-old")
+	recent := filepath.Join(tmpRoot, "gsd-ci-check-recent")
+	unrelated := filepath.Join(tmpRoot, "operator-data")
+	for _, dir := range []string{old, recent, unrelated} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	aged := time.Now().Add(-8 * 24 * time.Hour)
+	for _, dir := range []string{old, unrelated} {
+		if err := os.Chtimes(dir, aged, aged); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mustGitInitPrePR(t, ws)
+	writePrePRFixture(t, ws, "tracked.txt", "fixture")
+	commitAllPrePR(t, ws, "fixture")
+	snapshot, err := CreateContainedSnapshot(context.Background(), ws, "HEAD", PrePRConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = RemoveContainedSnapshot(ws, snapshot) })
+	if _, err := os.Stat(old); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("stale snapshot remains: %v", err)
+	}
+	for _, dir := range []string{recent, unrelated} {
+		if _, err := os.Stat(dir); err != nil {
+			t.Fatalf("non-stale or unrelated directory removed: %s: %v", dir, err)
+		}
 	}
 }
 

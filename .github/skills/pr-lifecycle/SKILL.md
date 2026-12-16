@@ -79,11 +79,9 @@ required gates. A valid unchanged code-relevant-tree reuse must report
 `PRE_PR_RECEIPT_REUSED`; retain that attestation while the command's fast
 non-code hygiene checks continue.
 
-Treat `ZERO_EDGE_FLAKE_RECOVERED` as a post-suite recovery signal, never a
-mid-suite backlog mutation. After every host and Linux lane finishes, carry
-forward and commit the generated `P-021 C2` stash entry plus any cited companion
-residual-risk document on the feature branch before the next PR readiness claim.
-Fail closed if the capture or carry-forward commit is missing.
+For `ZERO_EDGE_FLAKE_RECOVERED`, all host and Linux lanes finish before
+receipt evidence is captured. Use PR review notes, no stash write. For legacy
+receipts, carry forward and commit the generated stash evidence before reuse.
 
 ### Step 1: Prepare the branch
 
@@ -168,10 +166,10 @@ Steps 3c and 6b, which remains the complete hosted-review inventory.
    evidence.
 7. Keep the PR description and review context aligned with the latest
    branch state.
-8. **Out-of-scope disposition (P-021 C2/C3)**: every comment that fails the C1
-   test in step 2/3 above MUST follow this required ordered, capture-first
-   sequence instead of being fixed — the loop terminates honestly rather than
-   by expansion:
+8. **Out-of-scope disposition (P-021 C2/C3)**: only a genuine P0/P1
+   product/correctness defect that fails C1 follows the ordered capture-first
+   sequence below. P2/P3/advisory comments stay in PR review notes with a
+   substantive disposition and zero stash writes:
    * (a) **Capture per P-021 C2**, performed BEFORE any thread reply/closure
      because C2 makes capture a precondition for closing the finding. Record
      the full six-field payload:
@@ -196,7 +194,7 @@ Steps 3c and 6b, which remains the complete hosted-review inventory.
      (c) resolve the thread via §1.6, permitted only after the reply citing
      that ID is posted; (d) add a residual-risk record entry in the PR body
      naming the SAME deferred entry ID. Replying to or resolving an
-     out-of-scope thread BEFORE the C2 capture exists is PROHIBITED, since the
+     qualifying C2 thread BEFORE the capture exists is PROHIBITED, since the
      reply cannot cite an entry ID that has not been generated yet; a reply
      omitting the deferred entry ID does not satisfy C3.
    * **Threadless discharge (non-GitHub path, step 3)**: no review-thread
@@ -431,12 +429,12 @@ The skill is complete only when one of these outcomes is explicit:
 | Counter | Limit | Action |
 |---|---|---|
 | Fix-CI delegation cycles | 5 | Halt, leave PR for manual intervention |
-| Review-fix cycles | 2 | For each remaining advisory shadow-review comment that FAILS P-021 C1: accept as a backlog follow-up via a full P-021 C2 capture carrying the full six-field payload above (not an informal note). An in-scope comment unresolved solely because this cycle budget is exhausted is NOT captured this way — see the P-021 C4 annotation below. |
+| Review-fix cycles | 2 | Capture only genuine out-of-scope P0/P1 product/correctness defects under C2; record P2/P3/advisory observations in PR review notes without a stash write. In-scope findings unresolved solely because of the cycle budget require the C4 handoff. |
 
 **P-021 C4 annotation**: reaching the review-fix cycle limit does not authorize
 expanding into an out-of-scope comment, and neither does an operator
 instruction to continue. Operator authorization at the limit can only open a
-SEPARATE work unit through P-021 C2 capture plus C6 Stage deliberation — it
+SEPARATE work unit for a qualifying defect through P-021 C2 capture plus C6 Stage deliberation — it
 never makes the expansion in-scope for the cycle already in flight (P-021 C4).
 An in-scope comment (one that PASSES P-021 C1) left unresolved purely because
 this cycle-count budget is exhausted is a different case: it is never captured

@@ -13,6 +13,7 @@ import (
 	"hash"
 	"io"
 	"io/fs"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path"
@@ -1252,6 +1253,9 @@ func CreateContainedSnapshot(ctx context.Context, workspace, ref string, cfg Pre
 		return "", fmt.Errorf("pin runtime tmp: %w", err)
 	}
 	defer func() { _ = pinned.Close() }()
+	if err := pruneStaleRuntimeSnapshots(pinned, time.Now().Add(-7*24*time.Hour)); err != nil {
+		slog.Warn("stale pre-PR snapshot cleanup failed", "error", err)
+	}
 	var nonce [8]byte
 	if _, err := rand.Read(nonce[:]); err != nil {
 		return "", err
@@ -1293,6 +1297,36 @@ func CreateContainedSnapshot(ctx context.Context, workspace, ref string, cfg Pre
 	}
 	cleanup = false
 	return dest, nil
+}
+
+func pruneStaleRuntimeSnapshots(root *os.Root, cutoff time.Time) error {
+	entries, err := fs.ReadDir(root.FS(), ".")
+	if err != nil {
+		return fmt.Errorf("list runtime temp: %w", err)
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if !strings.HasPrefix(name, "gsd-ci-check-") || entry.Type()&os.ModeSymlink != 0 ||
+			(!entry.IsDir() && !strings.HasSuffix(name, ".tar")) {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return fmt.Errorf("inspect stale snapshot %q: %w", name, err)
+		}
+		if !info.ModTime().Before(cutoff) {
+			continue
+		}
+		if entry.IsDir() {
+			err = rootRemoveAll(root, name)
+		} else {
+			err = root.Remove(name)
+		}
+		if err != nil {
+			return fmt.Errorf("remove stale snapshot %q: %w", name, err)
+		}
+	}
+	return nil
 }
 
 func initializeSnapshotRepository(ctx context.Context, root string) error {

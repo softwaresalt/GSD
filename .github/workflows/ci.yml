@@ -120,11 +120,11 @@ jobs:
           done
           go test -v -count=1 ./internal/harnessread ./internal/harnesssurfaces
           echo "IM-01 evidence: Linux-native containment modules passed with zero skips"
-      - name: Install backlogit (pinned v1.9.0, checksum-verified)
+      - name: Install backlogit (pinned v1.13.0, checksum-verified)
         run: |
           set -euo pipefail
-          curl -fsSL -o backlogit-linux-amd64 https://github.com/softwaresalt/backlogit/releases/download/v1.9.0/backlogit-linux-amd64
-          echo "5bf29fdacb6a927d2cb2d255eceb979078e09ae1adcafba93433b22049ce87de  backlogit-linux-amd64" | sha256sum -c -
+          curl -fsSL -o backlogit-linux-amd64 https://github.com/softwaresalt/backlogit/releases/download/v1.13.0/backlogit-linux-amd64
+          echo "b79c9e5fa7eaf0ab1d74b4bef1fc902c21cbf4333cf45d0e043151388dc2f6c9  backlogit-linux-amd64" | sha256sum -c -
           chmod +x backlogit-linux-amd64
           mkdir -p "$RUNNER_TEMP/bin"
           mv backlogit-linux-amd64 "$RUNNER_TEMP/bin/backlogit"

@@ -20,7 +20,6 @@ install_layers:
 capability_packs:
   - "backlogit"
   - "agent-engram"
-  - "kbdb"
 
 workflow:
   pr_mode: "combined"
@@ -142,6 +141,6 @@ detectors:
         - "path:.backlogit/templates/shipment.md"
       authority: "stage"
 
-sidecars: ["backlogit", "engram", "kbdb"]
+sidecars: ["backlogit"]
 
 overrides: {}

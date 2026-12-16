@@ -1,18 +1,5 @@
 {
   "mcpServers": {
-    "engram": {
-      "type": "stdio",
-      "command": ".\\.bin\\engram.exe",
-      "args": ["shim"],
-      "tools": ["*"]
-    },
-    "kbdb": {
-      "type": "stdio",
-      "command": "./.bin/bun.exe",
-      "args": [".copilot/kbdb-mcp-shim.cjs", "./.bin/kbdb.exe", "serve", "--read-only"],
-      "x-kbdb-managed": true,
-      "tools": ["*"]
-    },
     "context7": {
       "type": "stdio",
       "command": ".\\.bin\\bun.exe",

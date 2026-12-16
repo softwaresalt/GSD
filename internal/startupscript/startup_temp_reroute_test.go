@@ -14,6 +14,66 @@ import (
 
 const startupTempMarker = "239.010-T:TestStartupScriptsAndTemplatesEnforceAgentTempDirAndGitCeilingContainment"
 
+func TestStartupPrunesOnlyStaleDefaultTempDirectories(t *testing.T) {
+	root := repoRootForPrePushTest(t)
+	for _, tc := range []struct {
+		path  string
+		isPS1 bool
+	}{
+		{"start.ps1", true},
+		{filepath.FromSlash("templates/scripts/start.ps1.tmpl"), true},
+		{"start.sh", false},
+		{filepath.FromSlash("templates/scripts/start.sh.tmpl"), false},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			raw, err := os.ReadFile(filepath.Join(root, tc.path))
+			if err != nil {
+				t.Fatal(err)
+			}
+			ws := initTempGitRepoForHook(t)
+			tmp := filepath.Join(ws, ".gsd", "runtime", "tmp")
+			stale := filepath.Join(tmp, "go-build-stale")
+			recent := filepath.Join(tmp, "go-build-recent")
+			unrelated := filepath.Join(tmp, "operator-data")
+			goCache := filepath.Join(tmp, "gocache")
+			lintCache := filepath.Join(tmp, "golangci-lint")
+			for _, dir := range []string{stale, recent, unrelated, goCache, lintCache} {
+				if err := os.MkdirAll(dir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			aged := time.Now().Add(-9 * 24 * time.Hour)
+			for _, dir := range []string{stale, unrelated, goCache, lintCache} {
+				if err := os.Chtimes(dir, aged, aged); err != nil {
+					t.Fatal(err)
+				}
+			}
+			script := string(raw)
+			if strings.Contains(tc.path, ".tmpl") {
+				script = renderStartupScript(script, tc.isPS1)
+			}
+			if tc.isPS1 {
+				if tc.path == "start.ps1" {
+					installDogfoodStartupFixtures(t, ws)
+				}
+				if !runPowerShellStartupProbe(t, findPowerShellForTest(t), script, ws, "", nil) {
+					t.Fatal("PowerShell startup failed")
+				}
+			} else if !runBashStartupProbe(t, findBashForTest(t), script, ws, "", nil) {
+				t.Fatal("Bash startup failed")
+			}
+			if _, err := os.Stat(stale); !os.IsNotExist(err) {
+				t.Fatalf("stale temp remains: %v", err)
+			}
+			for _, dir := range []string{recent, unrelated, goCache, lintCache} {
+				if _, err := os.Stat(dir); err != nil {
+					t.Fatalf("non-stale or unrelated temp removed: %s: %v", dir, err)
+				}
+			}
+		})
+	}
+}
+
 func TestStartupScriptsAndTemplatesEnforceAgentTempDirAndGitCeilingContainment(t *testing.T) {
 	root := repoRootForPrePushTest(t)
 	bash := findBashForTest(t)
@@ -542,7 +602,7 @@ func assertStartupPowerShellBehavior(t *testing.T, pwsh, script, base string, in
 				}
 			}
 			if installed && runtime.GOOS == "windows" {
-				installWindowsStartupFixtures(t, caseWS)
+				installDogfoodStartupFixtures(t, caseWS)
 			}
 			if !runPowerShellStartupProbe(t, pwsh, script, caseWS, "", extra) {
 				t.Fatal("startup probe failed")
@@ -670,10 +730,16 @@ func assertStartupProbeOutput(t *testing.T, output, wantTemp, ws string) {
 
 func normalizeStartupProbePath(value string) string {
 	normalized := strings.ToLower(strings.ReplaceAll(value, `\`, "/"))
-	return regexp.MustCompile(`([a-z]):/`).ReplaceAllString(normalized, `/$1/`)
+	normalized = regexp.MustCompile(`([a-z]):/`).ReplaceAllString(normalized, `/$1/`)
+	if runtime.GOOS == "windows" {
+		temp := strings.ToLower(strings.ReplaceAll(os.TempDir(), `\`, "/"))
+		temp = regexp.MustCompile(`([a-z]):/`).ReplaceAllString(temp, `/$1/`)
+		normalized = strings.ReplaceAll(normalized, "/tmp/", strings.TrimRight(temp, "/")+"/")
+	}
+	return normalized
 }
 
-func installWindowsStartupFixtures(t *testing.T, ws string) {
+func installDogfoodStartupFixtures(t *testing.T, ws string) {
 	t.Helper()
 	executable, err := os.Executable()
 	if err != nil {
@@ -683,6 +749,12 @@ func installWindowsStartupFixtures(t *testing.T, ws string) {
 		path := filepath.Join(ws, ".bin", tool+".exe")
 		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 			t.Fatal(err)
+		}
+		if runtime.GOOS != "windows" {
+			if err := os.WriteFile(path, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			continue
 		}
 		if err := os.Link(executable, path); err != nil {
 			data, readErr := os.ReadFile(executable)

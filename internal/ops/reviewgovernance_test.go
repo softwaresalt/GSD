@@ -1131,20 +1131,39 @@ func TestEvaluateReviewFixCycleBudget(t *testing.T) {
 			wantAutoDeferred: []string{"P0-outside"},
 		},
 		{
-			name: "pure-c1-false-auto-defers",
+			name: "mixed-severity-c1-false-only-auto-defers-p1",
 			input: func() ReviewFixCycleInput {
 				in := base("pure-c1-false-auto-defers")
 				in.ReviewPass = 3
 				in.FixCyclesCompleted = 2
 				in.OpenP0P1 = 1
-				in.Findings = []ReviewFixCycleFinding{{
-					ID: "P1-out", Severity: "P1", C1InScope: &no,
-					Path: "docs/followup.md", OwnedPaths: []string{"docs/followup.md"},
-				}}
+				in.Findings = []ReviewFixCycleFinding{
+					finding("P1-out", "P1", &no), finding("P2-out", "P2", &no), finding("P3-out", "P3", &no),
+				}
 				return in
 			}(),
 			wantStatus: "AUTO_DEFER_C2", wantReviewPass: 3, wantFixCycles: 2,
 			wantAutoDeferred: []string{"P1-out"},
+		},
+		{
+			name: "notes-only-out-of-scope-findings-do-not-auto-defer",
+			input: func() ReviewFixCycleInput {
+				in := base("notes-only-out-of-scope-findings-do-not-auto-defer")
+				in.Findings = []ReviewFixCycleFinding{finding("P2-out", "P2", &no), finding("P3-out", "P3", &no)}
+				return in
+			}(),
+			wantStatus: "CONTINUE", wantReviewPass: 1,
+		},
+		{
+			name: "advisory-finding-cannot-request-c2-capture",
+			input: func() ReviewFixCycleInput {
+				in := base("advisory-finding-cannot-request-c2-capture")
+				f := finding("P3-out", "P3", &no)
+				f.Disposition = "DEFER_C2"
+				in.Findings = []ReviewFixCycleFinding{f}
+				return in
+			}(),
+			wantError: true,
 		},
 		{
 			name: "unknown-open-p0-p1-prevents-auto-defer",

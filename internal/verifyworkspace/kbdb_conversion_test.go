@@ -9,6 +9,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 func TestMCPJsonKBDBDirectReadOnlyPosture(t *testing.T) {
@@ -30,7 +32,22 @@ func TestMCPJsonKBDBDirectReadOnlyPosture(t *testing.T) {
 	}
 	kbdb, ok := doc.MCPServers["kbdb"]
 	if !ok {
-		t.Fatal("mcpServers.kbdb missing")
+		config, err := os.ReadFile(filepath.Join(repoRootRel, ".gsd", "config.yaml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var active struct {
+			CapabilityPacks []string `yaml:"capability_packs"`
+		}
+		if err := yaml.Unmarshal(config, &active); err != nil {
+			t.Fatal(err)
+		}
+		for _, pack := range active.CapabilityPacks {
+			if pack == "kbdb" {
+				t.Fatal("enabled KBDB pack has no MCP server")
+			}
+		}
+		return
 	}
 	if _, legacy := doc.MCPServers["graphtor-docs"]; legacy {
 		t.Error("legacy graphtor-docs MCP server must not remain")

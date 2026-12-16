@@ -90,8 +90,8 @@ func TestWorkspaceStartupLocalSidecars(t *testing.T) {
 	}{
 		{name: "local runtimes override global PATH"},
 		{name: "missing backlogit does not fall back", missingTool: "backlogit"},
-		{name: "missing engram does not fall back", missingTool: "engram"},
-		{name: "missing kbdb does not fall back", missingTool: "kbdb"},
+		{name: "missing optional engram does not block", missingTool: "engram"},
+		{name: "missing optional kbdb does not block", missingTool: "kbdb"},
 		{name: "missing bun does not fall back", missingTool: "bun"},
 		{name: "missing bunx does not fall back", missingTool: "bunx"},
 		{name: "missing GitHub server does not fall back", missingTool: "github-mcp-server"},
@@ -99,8 +99,6 @@ func TestWorkspaceStartupLocalSidecars(t *testing.T) {
 		{name: "missing Context7 runtime does not download", missingMCP: "context7"},
 		{name: "missing Tavily runtime does not download", missingMCP: "tavily"},
 		{name: "backlogit native sync failure is reported", failingTool: "backlogit"},
-		{name: "engram fallback uses local runtime", failingTool: "engram"},
-		{name: "kbdb native sync failure is reported", failingTool: "kbdb"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
@@ -168,7 +166,8 @@ function Get-Command {
 `)
 			cmd.Dir = root
 			output, runErr := cmd.CombinedOutput()
-			if tc.missingTool != "" || tc.missingMCP != "" {
+			optionalMissing := tc.missingTool == "engram" || tc.missingTool == "kbdb"
+			if (tc.missingTool != "" && !optionalMissing) || tc.missingMCP != "" {
 				if runErr == nil {
 					t.Fatalf("startup succeeded without local %s runtime:\n%s", tc.missingTool, output)
 				}
@@ -191,18 +190,15 @@ function Get-Command {
 			if err != nil {
 				t.Fatal(err)
 			}
+			if optionalMissing {
+				local[tc.missingTool] = filepath.Join(global, tc.missingTool+".exe")
+			}
 			resolved := strings.Join([]string{
 				local["backlogit"], local["engram"], local["kbdb"], local["bun"],
 				local["bunx"], local["github-mcp-server"], local["gsd"],
 			}, "|")
-			want := fmt.Sprintf("%s|sync|%s\n%s|--format text sync --timeout 300 --direct|%s\n",
-				local["backlogit"], resolved, local["engram"], resolved)
-			if tc.failingTool == "engram" {
-				want += fmt.Sprintf("%s|--format text bind|%s\n%s|--format text sync --timeout 300|%s\n",
-					local["engram"], resolved, local["engram"], resolved)
-			}
-			want += fmt.Sprintf("%s|sync|%s\n%s|argument with spaces|%s\n",
-				local["kbdb"], resolved, copilot, resolved)
+			want := fmt.Sprintf("%s|sync|%s\n%s|argument with spaces|%s\n",
+				local["backlogit"], resolved, copilot, resolved)
 			if string(got) != want {
 				t.Fatalf("commands:\n%s\nwant:\n%s", got, want)
 			}

@@ -15,6 +15,18 @@ Follow
 out the `ProposedAction`, `ActionRisk`, approval, and rollback gaps that should
 be visible before merge or deployment.
 
+## Threat Model & Review Scope
+
+Real application and harness security, correctness, and data-loss defects can
+block review. Examples include workspace-root escapes from untrusted inputs,
+secret leaks, destructive Git/backlog data loss, real worker races, and broken
+CLI/schema contracts. Do not raise a blocking finding
+for a local attacker racing symlinks, hardlinks, or NTFS reparse points inside
+harness state, documentation, or backlog directories against the user's own
+CLI, or for hypothetical NUL/FIFO injection into repo-internal metadata.
+These local intra-repo races are outside the workspace threat model, not
+exceptions to root containment.
+
 ## Subagent Depth Constraint
 
 This skill spawns reviewer subagents. Those subagents are leaf executors and MUST NOT spawn their own subagents. Maximum depth: review skill → persona subagent (1 hop).
@@ -35,7 +47,7 @@ Check arguments for `mode:autofix` or `mode:report-only`. Strip the mode token b
 - Apply only `safe_auto` findings
 - Leave `gated_auto`, `manual`, and `advisory` findings unresolved
 - Write a review artifact to `{{DOCS_CLOSURE}}/`
-- Create backlog follow-up items for unresolved actionable findings
+- Record unresolved P2/P3 and advisory observations in review notes without a stash write; only genuine out-of-scope P0/P1 product/correctness defects qualify for P-021 C2 capture
 - Record a readiness outcome: `READY`, `READY_WITH_FOLLOWUPS`, or `BLOCKED`
 - Never commit, push, or create a PR
 
@@ -65,7 +77,7 @@ default posture above (no artifact, no follow-up items).
 |---|---|---|
 | **P0** | Critical breakage, exploitable vulnerability, data corruption | Block commit |
 | **P1** | High-impact defect in normal usage, breaking contract | Block commit |
-| **P2** | Moderate issue (edge case, perf, maintainability) | Record as backlog follow-up item |
+| **P2** | Moderate issue (edge case, perf, maintainability) | Record in PR review notes; no P-021 stash write |
 | **P3** | Low-impact, minor improvement | User's discretion |
 
 ## Action Routing
@@ -74,7 +86,7 @@ default posture above (no artifact, no follow-up items).
 |---|---|---|
 | `safe_auto` | Review skill (autofix mode) | Deterministic local fix |
 | `gated_auto` | operator approval | Fix exists but changes behavior/contracts |
-| `manual` | Backlog follow-up item | Actionable work requiring human judgment |
+| `manual` | PR review note or qualifying C2 entry | Actionable work requiring human judgment |
 | `advisory` | Informational | Learnings, rollout notes, residual risk |
 
 Routing rules:
@@ -368,7 +380,7 @@ unauthoritative decision forbids the edit.
 **Autofix mode:**
 
 1. Apply all `safe_auto` findings automatically
-2. Create backlog follow-up items for unresolved actionable findings
+2. Capture only genuine out-of-scope P0/P1 product/correctness defects under P-021 C2; keep P2/P3/advisory observations in review notes without a stash write
 3. Write review artifact to `{{DOCS_CLOSURE}}/`
 4. Include the readiness outcome, reviewed HEAD, and follow-up item IDs in the artifact
 

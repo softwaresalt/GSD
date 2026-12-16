@@ -44,7 +44,8 @@ already keeps. The outcome is one of:
 
 * `AUDIT_CLEAN` — every category was applied and no inconsistency remains.
 * `AUDIT_FINDINGS_RESOLVED` — in-scope findings were fixed and re-verified.
-* `AUDIT_FOLLOWUPS` — out-of-scope findings were captured as deferred entries.
+* `AUDIT_FOLLOWUPS` — qualifying P0/P1 defects captured under C2;
+  P2/P3/advisory in PR notes, never stash.
 * `AUDIT_NOT_APPLICABLE` — **no documentation surface touched** by the shipment,
   stated explicitly with the observed change set it was judged against.
 
@@ -75,8 +76,9 @@ this audit adds no new deferral mechanism.
 
 * **In-scope findings** (the fix only completes the change already authorized)
   are fixed before readiness is claimed, then the affected category is re-applied.
-* **Out-of-scope findings** are captured as deferred entries before disposition,
-  and the captured entry IDs are the only follow-up reference carried forward.
+* **Out-of-scope findings**: before disposition, capture only genuine P0/P1
+  product/correctness defects under C2 and cite deferred IDs. P2/P3/advisory stay in
+  PR notes, never stash.
 
 The inverse also holds: deferring an in-scope inconsistency without a captured
 entry is itself a violation of the same contract.

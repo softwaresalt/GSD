@@ -287,13 +287,12 @@ the repaired candidate.
 
 When the canonical pre-PR receipt is valid for the unchanged code-relevant tree,
 `gsd workflow pre-pr` may report `PRE_PR_RECEIPT_REUSED`; retain that attestation
-instead of rerunning the full suite. Fast hygiene checks still execute. A
-`ZERO_EDGE_FLAKE_RECOVERED` event is a post-suite recovery signal: pre-PR must
-finish every host and Linux lane before the generated `P-021 C2` stash entry is
-created, then Ship carries forward and commits that stash entry plus any cited
-companion residual-risk document on the feature branch before PR readiness.
-Never create or mutate `{{BACKLOG_DIRECTORY}}/` state mid-suite. Capture failure
-or an omitted carry-forward commit is a hard pre-PR failure.
+instead of rerunning the full suite. Fast hygiene checks still execute.
+
+For `ZERO_EDGE_FLAKE_RECOVERED`, all host and Linux lanes finish before
+recovery evidence is captured in the receipt. Record it in PR review notes
+without a stash write. For legacy receipts that cite a stash, carry forward
+and commit the generated stash evidence before reuse.
 
 ### Review-Fix Remediation Handoff (`MaxReviewFixCycles = 2`)
 
@@ -306,7 +305,7 @@ Record a Stage-owned stale planning-data gap as a **named blocker routed to Stag
 
 
 #### Step 4.4a: P-021 Scope Classification and Defer-Capture Procedure
-Apply C1: fix only the exact authorized contract. Otherwise capture `DEFERRED SCOPE EXPANSION` before reply/close, with complete source refs and provisional priority, then cite the returned ID. Reuse only positively confirmed entries; ambiguous/unavailable lookup still captures with the recorded `DISCOVERY-STATUS`. Thread path: capture → reply → resolve → risk record. Threadless path: cite in task/run/closure risk. Ship never edits, reprioritizes, or recreates an entry.
+Apply C1: fix only the exact authorized contract. Capture `DEFERRED SCOPE EXPANSION` only for genuine out-of-scope P0/P1 product/correctness defects under C2, before reply/close, with complete source refs and provisional priority, then cite the returned ID. P2/P3/advisory observations stay in PR review notes without a stash write. Reuse only positively confirmed entries; ambiguous/unavailable lookup for qualifying defects still captures with the recorded `DISCOVERY-STATUS`. Thread path: capture → reply → resolve → risk record. Threadless path: cite in task/run/closure risk. Ship never edits, reprioritizes, or recreates an entry.
 
 #### Step 4.5: Complete Task
 Commit once, record task-finish and rubber-duck receipts, verify owned digest, and move to the next ready task. Escalate/halt on bounded loop failure.
@@ -321,7 +320,7 @@ Run this audit **once per shipment**, after all tasks in the derived executable 
 1. **Invoke**: apply the instruction to every documentation and evidence artifact the shipment created or touched, routing the **Evidence Consistency Reviewer** persona (`evidence-consistency-reviewer.agent.md`) for the branch-tree reading with the review caller's candidate revision. When that persona is not installed (for example a `starter` preset without the `review` layer), do not skip the audit: Ship applies the instruction directly, reading the branch tree with `git show <rev>:<path>` and `git grep <pattern> <rev>` rather than the working tree, and records the same outcome. When the shipment demonstrably touches no documentation surface the invocation may fast-path, but the outcome is still recorded.
 2. **Record the outcome** in the shipment's evidence record (and carry only the verdict, an evidence-record pointer and deferred follow-up IDs into the PR body): one of the outcomes the instruction defines, including an explicit no documentation surface touched result, so an unrecorded audit stays distinguishable from one that never ran.
 3. **Fix in-scope findings before readiness**: a finding whose fix only completes the authorized change (P-021 C1) is fixed and the affected check re-applied before readiness is claimed.
-4. **Route out-of-scope findings through P-021**: capture each out-of-scope finding as a deferred entry per the P-021 Scope Classification and Defer-Capture Procedure above before disposition. This step introduces no new deferral mechanism and no new circuit breaker; audit fixes count within the existing review-fix cycle budget.
+4. **Route out-of-scope findings through P-021**: capture only genuine P0/P1 product/correctness defects under C2; keep P2/P3/advisory findings in review notes without a stash write. Audit fixes count within the existing review-fix cycle budget.
 5. **Current-HEAD readiness stays on mutable surfaces**: committed evidence names only an immutable `last_code_affecting_head` or an explicitly named observed revision, never its own commit (the instruction's anti-self-referential rule).
 
 ### Step 5: PR Lifecycle
@@ -341,9 +340,8 @@ After all tasks in the queue are complete and Step 4.4's canonical pre-PR run
    candidate, including adapter-qualified converged pre-PR with `--linux-ci`
    only when an isolated Linux adapter is registered; do not invoke a standalone
    full `{{TEST_COMMAND}}` / `go test ./...`. A matching receipt may return
-   `PRE_PR_RECEIPT_REUSED`. Carry forward and commit every post-suite
-   `ZERO_EDGE_FLAKE_RECOVERED` stash capture and its cited residual-risk document
-   before PR readiness.
+   `PRE_PR_RECEIPT_REUSED`. Record post-suite recovery evidence in PR notes
+   before readiness.
 1a. **TOPOLOGY_GATE: lifecycle (before pre-PR verification)** — if the `pipeline-topology` gate is installed for this workspace,
     before running the canonical pre-PR command, run
     `gsd gate pipeline-topology --mode agent --shipment {shipment_id} --phase lifecycle --json`. Exit 0 proceeds;
@@ -409,7 +407,7 @@ After all tasks in the queue are complete and Step 4.4's canonical pre-PR run
     **Hosted-review finding inventory (pr-lifecycle Step 3c)**: after each hosted review round completes, invoke the `pr-lifecycle` Step 3c inventory. It enumerates findings from both `reviewThreads` and review bodies (suppressed findings), classifies each into the RC-1 to RC-12 taxonomy classes, and records round/HEAD, source, class, severity, and disposition. A round is not clean until both the unresolved thread count and the undispositioned suppressed count are zero.
 8. If the changed work touches runtime surfaces, load `.gsd/workspace-profile.yaml` and invoke **runtime-verification** with `runtime_validation.validator_manifest` plus `runtime_validation.validation_expectations` so the skill produces validator evidence for surface adapters, probe outcomes, manual checkpoint evidence, and blocked prerequisites. Do not fake unsupported automation.
 9. Invoke **operational-closure** with the validator evidence plus `runtime_validation.releasability`. In `combined`, use this handoff during Phase 2 before `gh pr ready` and write the in-branch `-closure.md`; in `split`, retain `mode=post-merge` and the `-post-merge-closure.md` path. Both produce explicit releasability evidence (`READY`, `READY_WITH_CONDITIONS`, or `BLOCKED`) covering monitoring, rollback, owner, validation-window, and follow-up requirements.
-10. **Stash follow-up items**: If the closure artifact, runtime-verification report, or local review readiness result identified follow-up tasks, stash every follow-up so it is visible to the Stage agent:
+10. **Stash qualifying follow-ups**: Capture only genuine out-of-scope P0/P1 product/correctness defects under P-021 C2; P2/P3/advisory findings in closure, runtime verification, or local review readiness stay in PR review notes with zero stash writes:
    * When `backlogit` is the installed backlog tool, create a stash entry per follow-up using `{{OP_CREATE_MCP}}` with `{{FIELD_TYPE}}: "stash"`, `{{FIELD_TITLE}}` from the follow-up summary, `{{FIELD_DESCRIPTION}}` linking to the closure artifact, and `{{FIELD_STATUS}}: "{{STATUS_QUEUED}}"`. After creation, re-read each entry to confirm it persisted correctly.
 {{#TOOL_SCOPE backlog-md}}
    * When `backlog-md` is the installed backlog tool, create a follow-up item using `{{OP_CREATE_MCP}}` with `{{FIELD_TITLE}}` from the follow-up summary, `{{FIELD_DESCRIPTION}}` linking to the closure artifact, `{{FIELD_STATUS}}: "{{STATUS_QUEUED}}"`, and `{{FIELD_LABELS}}: ["stash", "follow-up"]`.

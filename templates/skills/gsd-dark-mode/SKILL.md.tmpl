@@ -193,11 +193,9 @@ the short-circuit never replaces the fast non-code hygiene checks. A changed
 converged `HEAD` must rerun the same adapter-qualified `gsd workflow pre-pr`
 command, not a standalone full test command.
 
-When pre-PR reports `ZERO_EDGE_FLAKE_RECOVERED`, preserve the zero-mid-suite
-mutation boundary: all host and Linux lanes finish before the `P-021 C2` stash
-entry is captured. Then carry forward and commit that generated stash entry
-and any cited companion residual-risk document on the feature branch before
-readiness. A missing capture or carry-forward commit blocks the run.
+For `ZERO_EDGE_FLAKE_RECOVERED`, all host and Linux lanes finish before
+receipt evidence is captured. Use PR review notes, no stash write. For legacy
+receipts, carry forward and commit the generated stash evidence before reuse.
 
 ### Step 3: Carry-Forward Commit Handling (`P-011`)
 
@@ -273,8 +271,9 @@ rules:
    * For each actionable in-scope review finding: fix, verify locally, commit,
      and **push to the remote branch first** so the fixing commit SHA exists on
      the remote before replying.
-   * For out-of-scope findings: capture a `P-021 C2` `DEFERRED SCOPE EXPANSION`
-     entry first and cite its returned entry ID in the thread reply.
+   * Capture genuine out-of-scope P0/P1 product or correctness defects under
+     `P-021 C2` before replying, and cite the returned entry ID. Keep P2/P3
+     and advisory findings in PR review notes without a stash write.
    * **When hosted on GitHub**:
      * Reply to each addressed inline review thread via GraphQL
        `addPullRequestReviewThreadReply` using file-backed JSON variables.
@@ -302,9 +301,8 @@ rules:
      for that changed converged `HEAD`; use targeted checks during repair, never
      a redundant standalone full test run. Update PR/MR body `Reviewed HEAD` to
      match the newly reviewed `HEAD`, retain `PRE_PR_RECEIPT_REUSED` when
-     applicable, and carry forward and commit any post-suite
-     `ZERO_EDGE_FLAKE_RECOVERED` stash/residual-risk artifacts before
-     authorizing merge.
+     applicable, and document post-suite recovery evidence in PR review
+     notes before authorizing merge.
    * In `combined`, an in-scope P-021 C1 code fix must refresh closure evidence with the full
      `--reanchor-in-branch --allow-reanchor --anchor-sha {new_head_sha}
      --delta-proof-passed --review-proof-passed

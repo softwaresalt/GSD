@@ -115,13 +115,13 @@ Post-Fix Delta Check does not consume a re-review cycle.
 * Maximum 2 re-review cycles per invocation.
 * Re-review scope is limited to files modified by the fix wave only —
   not the full original scope.
-* If `MaxReviewFixCycles = 2` is reached with C1-in-scope findings, use the typed remediation handoff above; no third fix is applied automatically. C1-failing residuals are recorded as `post_remediation_residual` and follow P-021 C2/C3/C5.
+* At `MaxReviewFixCycles = 2`, use the typed handoff for in-scope findings; no automatic third fix.
 * The recursion cap is a hard limit. The agent MUST NOT recurse more than
   twice, regardless of the number or severity of residual findings.
 * `post_remediation_review: false` disables the re-review phase entirely for
   callers that manage their own fix-verify loop.
 
-**Cap reached with residual findings**: When 2 cycles complete, unresolved C1-in-scope findings enter the controller-owned remediation handoff; only C1-failing residuals are recorded as follow-up backlog items with `post_remediation_residual: true`.
+**Out-of-scope residuals**: Only qualifying P0/P1 defects follow P-021 C2/C3/C5 with `post_remediation_residual: true`. P2/P3/advisory findings stay in PR review notes without a stash write.
 
 ## Consensus Assembly
 

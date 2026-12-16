@@ -222,6 +222,63 @@ func TestBriefClampedAndResumeSkip(t *testing.T) {
 	}
 }
 
+func TestAcquireSurvivesUnwritableShipmentBrief(t *testing.T) {
+	ws := sessionWorkspace(t)
+	briefPath := filepath.Join(ws, ".gsd", "runtime", "shipment-brief.md")
+	if err := os.MkdirAll(briefPath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	lease, err := Acquire(context.Background(), ws, AcquireOptions{
+		ShipmentID: "242-S", SessionID: "brief-blocked", Role: RoleShip, PID: os.Getpid(),
+	})
+	if err != nil {
+		t.Fatalf("brief write failure blocked acquire: %v", err)
+	}
+	if lease.BriefEmitted {
+		t.Fatal("failed brief write recorded as emitted")
+	}
+	if _, err := Status(context.Background(), ws, "242-S"); err != nil {
+		t.Fatalf("lease was not persisted: %v", err)
+	}
+	result, err := EmitShipmentBrief(context.Background(), ws, EmitBriefOptions{ShipmentID: "242-S"})
+	if err != nil || !result.Skipped || result.Warning == "" {
+		t.Fatalf("brief retry should warn without failing: result=%+v err=%v", result, err)
+	}
+	writeValidCheckpoint(t, ws, "resume.json", "brief-blocked", "242-S", RoleShip)
+	lease, err = Resume(context.Background(), ws, ResumeOptions{
+		ShipmentID: "242-S", SessionID: "brief-resumed", Role: RoleShip,
+		PID: os.Getpid(), Checkpoint: "resume.json",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err = EmitShipmentBrief(context.Background(), ws, EmitBriefOptions{ShipmentID: lease.ShipmentID})
+	if err != nil || !result.Skipped || result.Warning == "" || result.Emitted {
+		t.Fatalf("resumed lease should skip an unavailable brief: result=%+v err=%v", result, err)
+	}
+
+	if err := os.Remove(briefPath); err != nil {
+		t.Fatal(err)
+	}
+	stale := "# Shipment Brief\n- shipment: 241-S\n\n## Tasks\n- Previous shipment task\n"
+	if err := os.WriteFile(briefPath, []byte(stale), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	result, err = EmitShipmentBrief(context.Background(), ws, EmitBriefOptions{ShipmentID: lease.ShipmentID})
+	if err != nil || !result.Skipped || !strings.Contains(result.Warning, "shipment") || result.Content != "" || result.Emitted {
+		t.Fatalf("resumed lease exposed a stale brief: result=%+v err=%v", result, err)
+	}
+
+	matching := "# Shipment Brief\n- shipment: 242-S\n\n## Tasks\n- Current shipment task\n"
+	if err := os.WriteFile(briefPath, []byte(matching), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	result, err = EmitShipmentBrief(context.Background(), ws, EmitBriefOptions{ShipmentID: lease.ShipmentID})
+	if err != nil || !result.Skipped || result.Warning != "" || result.Content != matching || result.Emitted {
+		t.Fatalf("resumed lease should read a matching brief without rewriting it: result=%+v err=%v", result, err)
+	}
+}
+
 func TestCapabilityHealthProjectionUsesCanonicalCache(t *testing.T) {
 	const marker = "242.003-T:TestCapabilityHealthProjectionUsesCanonicalCache"
 	ws := sessionWorkspace(t)
@@ -245,6 +302,20 @@ func TestCapabilityHealthProjectionUsesCanonicalCache(t *testing.T) {
 	}
 	if !health.Reused.Engram || !health.Reused.KBDB {
 		t.Fatalf("%s: unavailable projections were re-probed: %+v", marker, health)
+	}
+}
+
+func TestCapabilityHealthCacheFailureIsDegraded(t *testing.T) {
+	ws := sessionWorkspace(t)
+	if err := os.MkdirAll(filepath.Join(ws, ".gsd", "runtime", "capability-health-cache.json"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	health, err := ProjectCapabilityHealth(context.Background(), ws, CapabilityHealthOptions{})
+	if err != nil {
+		t.Fatalf("optional sidecar cache failure blocked health: %v", err)
+	}
+	if health.Engram != CapabilityUnavailable || health.KBDB != CapabilityUnavailable {
+		t.Fatalf("missing sidecars should remain unavailable: %+v", health)
 	}
 }
 

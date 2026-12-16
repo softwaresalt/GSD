@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"math"
 	"os"
 	"path/filepath"
@@ -341,10 +342,14 @@ func Acquire(ctx context.Context, workspaceRoot string, options AcquireOptions) 
 		}
 		brief, err := emitBriefLocked(ctx, canonical, root, lease, options.Brief)
 		if err != nil {
-			return nil, err
+			if ctx.Err() != nil {
+				return nil, err
+			}
+			slog.Warn("shipment brief unavailable during session acquire", "error", err)
+		} else {
+			lease.BriefEmitted = true
+			lease.BriefTokens = brief.Tokens
 		}
-		lease.BriefEmitted = true
-		lease.BriefTokens = brief.Tokens
 		if err := writeLease(root, lease); err != nil {
 			return nil, err
 		}
@@ -645,7 +650,11 @@ func reacquireExisting(ctx context.Context, root *os.Root, canonical string, lea
 	if lease.Attempt == 1 && !lease.BriefEmitted {
 		brief, err := emitBriefLocked(ctx, canonical, root, lease, briefOptions)
 		if err != nil {
-			return nil, err
+			if ctx.Err() != nil {
+				return nil, err
+			}
+			slog.Warn("shipment brief unavailable during session reacquire", "error", err)
+			return lease, nil
 		}
 		lease.BriefEmitted = true
 		lease.BriefTokens = brief.Tokens

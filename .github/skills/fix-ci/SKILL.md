@@ -139,8 +139,9 @@ Before fixing a CI check failure, classify it against the **P-021 C1**
 same-contract-surface test (see the operational restatement in
 `.github/instructions/circuit-breaker.instructions.md`'s "Review-Fix Cycle
 Definition" section). A CI check failure whose real fix lies outside the
-approved scope is captured per Step 5.5 as a `DEFERRED SCOPE EXPANSION` entry
-and reported to the operator, never expanded into.
+approved scope is captured per Step 5.5 only when it is a genuine P0/P1
+product/correctness defect; P2/P3/advisory observations stay in PR review
+notes with zero stash writes. Neither is expanded into in this cycle.
 
 ### Step 5.5: P-021 Scope Classification and Defer-Capture
 
@@ -155,9 +156,10 @@ CI check failure or review comment — classify it against the **P-021 C1**
 same-contract-surface test. Only a finding that passes C1 (fixing it requires
 ONLY completing the exact change already authorized) may be fixed directly.
 
-**C2 mandatory capture — six-field payload**: every out-of-scope finding on
-either path MUST be captured, BEFORE the finding is closed in any form, with
-the following six fields:
+**C2 severity-capped capture — six-field payload**: only genuine out-of-scope
+P0/P1 product/correctness defects on either path MUST be captured BEFORE
+closure, with the following six fields. P2/P3/advisory observations stay in
+PR review notes without a stash write:
 
 1. The literal token `DEFERRED SCOPE EXPANSION`.
 2. A one-sentence statement of the expansion.
@@ -186,8 +188,7 @@ the following six fields:
 6. Kind and a PROVISIONAL priority only — re-prioritization and triage remain
    Stage-only (P-021 C5 capture-only carve-out).
 
-**Existence of a PR or a thread is never a precondition for capture** — the
-capture in step 4 above proceeds regardless of what is or is not available.
+**Existence of a PR or a thread is never a precondition for qualifying C2 capture.**
 
 **Threadless discharge (CI check failure)**: no review thread exists for this
 finding kind, so the C3 thread-reply step does not apply. After the C2
@@ -219,13 +220,11 @@ same installed Ship agent section's **Deferred-Entry Discovery** and
 referenced here by name only and is deliberately NOT reproduced, so this
 skill and the Ship agent never carry two divergent copies of it.
 
-**C3 symmetric guard (applies on both paths)**: (i) a same-contract-surface
+**C3 symmetric guard (applies on both paths)**: a same-contract-surface
 completion of the authorized change IS in scope and MUST be fixed, not
-deferred; AND (ii) deferring such a completion WITHOUT a captured deferred
-entry and a residual-risk record is itself a P-021 violation, actioned per
-P-021 C7. Both parts apply regardless of whether the finding arrived with a
-review thread — the threadless path discharges part (ii)'s residual-risk
-requirement through the task/run/closure records rather than a thread reply.
+deferred. A qualifying C2 defect without capture and a residual-risk record
+violates P-021 C7. The threadless path records that risk in task/run/closure
+records rather than a thread reply.
 
 ### Step 6: Address Review Comments
 
@@ -236,8 +235,10 @@ fixed directly:
 * Valid: Apply the suggested fix or an equivalent resolution
 * Partial: Apply relevant parts, reply explaining what was not applied and why
 * Invalid: Reply with a clear rationale for declining
-* **Out of scope (fails P-021 C1)**: follow the required ordered,
-  capture-first disposition below instead of fixing it:
+* **Out of scope (fails P-021 C1)**: capture only a genuine P0/P1
+  product/correctness defect through the ordered disposition below. Reply
+  substantively and retain P2/P3/advisory observations in PR review notes
+  with no stash write:
   * (a) **Capture per Step 5.5's P-021 C2** six-field payload, performed
     BEFORE any thread reply, because C2 makes capture a precondition for
     closing the finding.
@@ -249,7 +250,7 @@ fixed directly:
   * (d) Add a residual-risk record entry in the PR body naming the SAME
     deferred entry ID.
 
-  Replying to or resolving an out-of-scope thread BEFORE the C2 capture exists
+  Replying to or resolving a qualifying C2 thread BEFORE capture exists
   is PROHIBITED, since the reply cannot cite an entry ID that has not been
   generated yet; a reply omitting the deferred entry ID does not satisfy C3.
   This ordering matches the installed Ship agent's own "P-021 Scope

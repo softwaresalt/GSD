@@ -158,6 +158,12 @@ invalid or outside the workspace, the scripts use that default. They accept a
 valid workspace-contained relative or absolute override from the inherited
 environment or `.env.local`, then export the resolved value as
 `AGENT_TEMP_DIR`, `TEMP`, `TMP`, and `TMPDIR`.
+When using the default temp root, startup prunes only known stale temporary
+directories (`go-build*`, `gsd-ci-check-*`, and `tmp-*`) older than seven days.
+Persistent Go and golangci-lint caches, explicit contained overrides, and
+unrelated directories are not pruned. Pre-PR snapshot creation likewise
+prunes abandoned `gsd-ci-check-*` snapshots older than seven days; cleanup
+errors are warnings rather than startup or CI blockers.
 
 Before using the resolved directory, each script validates every component from
 the workspace root to the temp directory. It refuses symlink or reparse-point
@@ -340,7 +346,7 @@ ai_tools:
 
 # Sidecar syncs start.ps1/start.sh perform before launching the tool, derived at
 # merge-install time from the capability packs enabled for this workspace.
-sidecars: ["backlogit", "engram", "kbdb"]
+sidecars: ["backlogit", "engram", "kbdb"] # this repository currently enables backlogit only
 ```
 
 `start.ps1`/`start.sh` load `.env.local`, run the sidecar syncs listed in
