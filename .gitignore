@@ -1,4 +1,5 @@
 # Go binaries and test artifacts
+/gsd.exe
 *.exe
 *.exe~
 *.dll
