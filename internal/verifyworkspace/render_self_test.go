@@ -126,10 +126,30 @@ func TestRenderSelfRejectsUnresolvedPlaceholderBeforeWriting(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "{{UNBOUND}}") {
 		t.Fatalf("expected unresolved-placeholder error, got %v", err)
 	}
+
 	if got := readSelfFixture(t, root, manifest); !bytes.Equal(raw, got) {
 		t.Fatal("invalid render changed the manifest")
 	}
 	if _, err := os.Stat(filepath.Join(root, ".github", "instructions", "generated.md")); !os.IsNotExist(err) {
 		t.Fatalf("invalid render created output: %v", err)
+	}
+}
+
+func TestRenderSelfBundleIgnoresReadmeCheckoutLineEndings(t *testing.T) {
+	root := selfFixture(t, "Hello {{PROJECT_NAME}}\n")
+	ctx := context.Background()
+	const readme = "README.md"
+	writeSelfFixture(t, root, readme, "# Fixture\n\nBundle content.\n")
+	if _, err := RenderSelf(ctx, root, RenderSelfOptions{}); err != nil {
+		t.Fatal(err)
+	}
+
+	const crlf = "# Fixture\r\n\r\nBundle content.\r\n"
+	writeSelfFixture(t, root, readme, crlf)
+	if report, err := RenderSelf(ctx, root, RenderSelfOptions{Check: true}); err != nil || len(report.Changes) != 0 {
+		t.Fatalf("checkout line endings caused bundle drift: %+v, %v", report, err)
+	}
+	if got := readSelfFixture(t, root, readme); string(got) != crlf {
+		t.Errorf("check rewrote %s: %q", readme, got)
 	}
 }

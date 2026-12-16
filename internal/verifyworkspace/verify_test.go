@@ -865,8 +865,50 @@ func TestDeriveTemplateVariablesTypeScriptSourceGlob(t *testing.T) {
 	if vars["SOURCE_GLOB"] != "src/**/*.{ts,tsx}" {
 		t.Errorf("SOURCE_GLOB = %q", vars["SOURCE_GLOB"])
 	}
+
 	if vars["FILE_EXT"] != "ts" {
 		t.Errorf("FILE_EXT = %q, want single extension ts", vars["FILE_EXT"])
+	}
+}
+
+func TestCopilotReviewScopeFollowsProfileSourceRoots(t *testing.T) {
+	templatePath := filepath.Join("..", "..", "templates", "instructions", "copilot-code-review.instructions.md.tmpl")
+	template, err := os.ReadFile(templatePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const reviewPaths = "docs/reviews/**,.github/skills/review/**,.github/skills/plan-review/**,.github/agents/**"
+	for _, tc := range []struct {
+		name        string
+		structure   map[string]any
+		sourceScope string
+	}{
+		{"Go", map[string]any{"source_dirs": []any{"cmd/gsd", "internal/"}}, "cmd/gsd/**,internal/**"},
+		{"TypeScript", map[string]any{"source_layout": "src, packages/web/src"}, "src/**,packages/web/src/**"},
+		{"Python", map[string]any{"source_layout": "python_lib/"}, "python_lib/**"},
+		{"root layout", map[string]any{"source_layout": ". , src"}, ""},
+		{"unknown layout", nil, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			profile := map[string]any{"structure": tc.structure}
+			root := t.TempDir()
+			vars := deriveTemplateVariables(root, nil, nil, profile, nil, false)
+			vars["HARNESS_ENFORCED_SUMMARY"] = "* None"
+			scope := "**"
+			if tc.sourceScope != "" {
+				scope = tc.sourceScope + "," + reviewPaths
+			}
+			out, err := RenderTemplateWithToolScopes(templatePath, string(template), vars, nil)
+			if err != nil || !strings.Contains(out, "applyTo: '"+scope+"'") {
+				t.Fatalf("rendered scope does not match %q (resolved %q): %v", scope, vars["COPILOT_REVIEW_SCOPE"], err)
+			}
+			writeSelfFixture(t, root, ".github/instructions/copilot-code-review.instructions.md", out)
+			checks := map[string]any{}
+			checkCopilotCodeReviewInstruction(map[string]any{"targeted_checks": checks}, root, vars["COPILOT_REVIEW_SCOPE"])
+			if check := checks["copilot_code_review_frontmatter"].(map[string]any); check["ok"] != true {
+				t.Fatalf("verifier rejected rendered scope: %v", check)
+			}
+		})
 	}
 }
 

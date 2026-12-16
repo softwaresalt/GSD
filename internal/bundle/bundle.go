@@ -1319,6 +1319,10 @@ func BuildZipBytes(sourceRoot string, replacements map[string][]byte) ([]byte, B
 		} else if int64(len(raw)) > DefaultMaxBundleFileBytes {
 			return nil, BuildResult{}, fmt.Errorf("%w: %s (> %d)", ErrEntryTooLarge, rel, DefaultMaxBundleFileBytes)
 		}
+		// Unlike the other bundled inputs, README.md is not pinned to LF in Git.
+		if rel == "README.md" {
+			raw = bytes.ReplaceAll(raw, []byte("\r\n"), []byte("\n"))
+		}
 		hdr := &zip.FileHeader{
 			Name:     rel,
 			Method:   zip.Deflate,
