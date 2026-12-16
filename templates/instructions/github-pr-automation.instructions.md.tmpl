@@ -353,9 +353,10 @@ each thread using its `id`.
 A threadless finding has no review thread, so there is nothing to reply to and
 nothing to resolve. Handle it as follows:
 
-1. Fix the finding and push, **or** for an out-of-scope finding run the P-021 C2
-   capture first (the Ship agent's defer-capture procedure), **or** decline it with
-   a rationale.
+1. Fix the finding and push, **or** capture a genuine out-of-scope P0/P1
+   product/correctness defect under P-021 C2 first, **or** decline it with a
+   rationale. Record P2/P3/advisory observations in PR review notes only, with
+   no stash write.
 2. Post **one PR comment per Copilot review** that carries body findings. The
    comment quotes each finding with its disposition (`fixed in <sha>`,
    `deferred to stash <id>`, or `declined: <rationale>`) and contains the exact line
@@ -409,10 +410,12 @@ fix in this autonomous comment-handling loop, classify EVERY comment against the
 **P-021 C1** same-contract-surface test (see also the operational restatement in
 the circuit-breaker instruction's "Review-Fix Cycle Definition" section). Only a
 comment that passes C1 — fixing it requires ONLY completing the exact change
-already authorized — may be fixed directly. Every other comment is out of scope
-and MUST follow the disposition sequence below instead of being fixed.
+already authorized — may be fixed directly. Only genuine out-of-scope P0/P1
+product/correctness defects within the workspace threat model follow the
+capture sequence below. Out-of-scope P2/P3/advisory comments receive a
+substantive reply and PR review-note disposition without any stash write.
 
-Out-of-scope disposition is a REQUIRED ORDERED, capture-first sequence:
+For qualifying C2 defects, disposition is a REQUIRED ORDERED, capture-first sequence:
 
 * (a) **Capture per P-021 C2** with the full payload — the literal
   `DEFERRED SCOPE EXPANSION` token, a one-sentence expansion statement, the
@@ -428,7 +431,7 @@ Out-of-scope disposition is a REQUIRED ORDERED, capture-first sequence:
 * (d) Add a residual-risk record entry in the PR body naming the SAME deferred
   entry ID.
 
-Replying to or resolving an out-of-scope thread BEFORE the C2 capture exists is
+Replying to or resolving a qualifying C2 thread BEFORE the capture exists is
 PROHIBITED, since the reply cannot cite an entry ID that has not been generated
 yet; a reply omitting the deferred entry ID does not satisfy C3. This ordering
 matches the Ship agent's defer-capture sequence (capture → reply citing the ID
@@ -446,10 +449,9 @@ Copilot review has no open Copilot threads **and** every Copilot review with bod
 findings has been dispositioned under §1.6.1. Each fix push re-arms Copilot review,
 so a new round begins after every push.
 
-This classification gate does not change the autonomy language above: an
-autonomous, unattended loop may still resolve every actionable comment without
-operator intervention, it simply resolves out-of-scope comments through capture
-and reference rather than through a fix.
+An autonomous, unattended loop may resolve comments without operator intervention,
+capturing only qualifying C2 defects and retaining P2/P3/advisory observations
+in PR review notes.
 
 ### 1.8 Stop Conditions for Shadow-Review Cycles
 
@@ -459,7 +461,7 @@ and reference rather than through a fix.
 
 | Counter | Limit | Action |
 |---------|-------|--------|
-| Review-fix-push cycles | 2 | For each remaining comment that FAILS P-021 C1: accept as a backlog follow-up via a full P-021 C2 capture (not an informal note). An in-scope comment unresolved solely because this cycle budget is exhausted is NOT captured this way — see the P-021 C4 annotation below. |
+| Review-fix-push cycles | 2 | Capture only genuine out-of-scope P0/P1 product/correctness defects under P-021 C2; keep P2/P3/advisory observations in PR review notes without a stash write. In-scope findings unresolved solely because of the cycle budget require the P-021 C4 handoff. |
 | Same comment re-raised after fix | 2 | Escalate to operator — likely a fundamental disagreement |
 
 A review-body finding fixed by a push counts as a review-fix cycle. An in-scope
@@ -468,10 +470,10 @@ handoff above before any third fix push.
 
 **P-021 C4 annotation**: reaching the review-fix-push cycle limit does not
 authorize expanding into an out-of-scope comment, and neither does an operator
-instruction to continue. "Accept remaining comments as backlog follow-ups"
-means each remaining out-of-scope comment receives the full P-021 C2 capture
-above, not an informal note. Operator authorization at the limit can only open
-a SEPARATE work unit through P-021 C2 capture plus C6 Stage deliberation — it
+instruction to continue. Only genuine out-of-scope P0/P1 product/correctness
+defects receive C2 capture; P2/P3/advisory comments stay in PR review notes
+without a stash write. Operator authorization at the limit can only open
+a SEPARATE work unit for a qualifying defect through C2 capture plus C6 Stage deliberation — it
 never makes the expansion in-scope for the cycle already in flight (P-021 C4).
 An in-scope comment (one that PASSES P-021 C1) left unresolved purely because
 this cycle-count budget is exhausted is a different case: it is never captured
@@ -484,8 +486,8 @@ documented residual risk) before the PR is presented as merge-ready.
 **Cycle limits do not make shadow review merge-blocking by default** — except when
 Copilot review is enabled (P-018). When the review-fix cycle limit is reached and
 Copilot review is NOT enabled for the PR, unresolved Copilot shadow-review comments
-must be surfaced explicitly in the readiness summary and converted into follow-up
-items or operator-visible residual-risk notes. They only remain merge-blocking if
+must be surfaced explicitly in the readiness summary as operator-visible
+review notes or residual-risk notes, without P2/P3/advisory stash writes. They only remain merge-blocking if
 the operator explicitly elevated shadow review to blocking status for the current PR.
 
 When Copilot review **is** enabled (P-018), exhausting the cycle limit with

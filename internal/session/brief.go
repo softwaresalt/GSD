@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -47,6 +48,7 @@ type BriefResult struct {
 	Emitted   bool   `json:"emitted"`
 	Skipped   bool   `json:"skipped,omitempty"`
 	Recovered bool   `json:"recovered,omitempty"`
+	Warning   string `json:"warning,omitempty"`
 }
 
 // CapabilityStatus is the compact R6.1 health projection state.
@@ -109,7 +111,11 @@ func EmitShipmentBrief(ctx context.Context, workspaceRoot string, options EmitBr
 		}
 		result, err := emitBriefLocked(ctx, canonical, root, lease, options.Brief)
 		if err != nil {
-			return BriefResult{}, err
+			if ctx.Err() != nil {
+				return BriefResult{}, err
+			}
+			slog.Warn("shipment brief unavailable", "error", err)
+			return BriefResult{Path: briefRelPath, Skipped: true, Warning: err.Error()}, nil
 		}
 		lease.BriefEmitted = true
 		lease.BriefTokens = result.Tokens
@@ -177,7 +183,12 @@ func ProjectCapabilityHealth(ctx context.Context, workspaceRoot string, options 
 			}, nil
 		})
 		if probeErr != nil {
-			return CapabilityHealth{}, probeErr
+			if ctx.Err() != nil {
+				return CapabilityHealth{}, ctx.Err()
+			}
+			slog.Warn("optional capability health unavailable", "surface", item.surface, "error", probeErr)
+			*item.target = classifyCapability(canonical, item.surface, ops.SurfaceHealthSnapshot{}, probeErr)
+			continue
 		}
 		*item.reused = reused
 		*item.target = classifyCapability(canonical, item.surface, projection.Health, probeErr)
@@ -202,7 +213,9 @@ func emitBriefLocked(ctx context.Context, workspaceRoot string, _ *os.Root, leas
 		return BriefResult{}, leaseInput(SessionPersistenceFailure, "open shipment brief runtime root", err)
 	}
 	defer closeRoot()
-	if err := writeRootedFile(runtimeRoot, "shipment-brief.md", []byte(content), 0o600); err != nil {
+	if err := ops.RetryWindowsFileContention(ctx, func() error {
+		return writeRootedFile(runtimeRoot, "shipment-brief.md", []byte(content), 0o600)
+	}); err != nil {
 		return BriefResult{}, leaseInput(SessionPersistenceFailure, "write shipment brief", err)
 	}
 	return BriefResult{Path: briefRelPath, Content: content, Tokens: outputshape.EstimateTokens(content), Emitted: true}, nil

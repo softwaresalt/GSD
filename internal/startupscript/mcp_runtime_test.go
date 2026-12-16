@@ -33,7 +33,12 @@ func TestWorkspaceMCPLocalExecutables(t *testing.T) {
 	if _, ok := config.Servers["backlogit"]; ok {
 		t.Error("backlogit must use the local CLI, not an automatically started MCP server")
 	}
-	for _, name := range []string{"engram", "kbdb", "context7", "tavily", "github", "gsd"} {
+	for _, name := range []string{"engram", "kbdb"} {
+		if _, ok := config.Servers[name]; ok {
+			t.Errorf("disabled workspace sidecar %s must not launch as MCP", name)
+		}
+	}
+	for _, name := range []string{"context7", "tavily", "github", "gsd"} {
 		t.Run(name, func(t *testing.T) {
 			server, ok := config.Servers[name]
 			if !ok {

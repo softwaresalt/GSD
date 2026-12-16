@@ -169,7 +169,7 @@ breaker.
 | Consecutive same-check failures in fix-ci   | 3     | Halt fix-ci, report check stability issue           |
 | Total fix-ci cycles per PR                  | 5     | Halt, leave PR open for manual intervention (skill-managed) |
 | Consecutive task failures                   | 3     | Halt session, prompt operator for guidance          |
-| Review-fix cycles per task                  | 2     | Halt unresolved C1-in-scope findings for remediation handoff; C1-failing residuals follow P-021 C2 |
+| Review-fix cycles per task                  | 2     | Halt unresolved C1-in-scope findings for remediation handoff; only qualifying out-of-scope P0/P1 defects follow P-021 C2 |
 | Tasks attempted in session                  | 20    | Halt, write memory checkpoint, exit session         |
 | Session stalls                              | 3     | Halt, write checkpoint, prompt operator             |
 
@@ -218,10 +218,11 @@ template.
 
 A review-fix cycle is one complete iteration of: (1) invoke review skill →
 (2) parse findings → (3) apply fixes. Cycle counting starts at 0 (first review).
-After `MaxReviewFixCycles = 2`: every remaining finding that FAILS the P-021 C1
-same-contract-surface test (below) is captured as a new backlog item — a
-P-021 C2 `DEFERRED SCOPE EXPANSION` entry, not an informal note — before the
-task is committed and moved to `done`. A finding that PASSES C1 and
+After `MaxReviewFixCycles = 2`: only a genuine P0/P1 product/correctness
+defect that FAILS the P-021 C1 same-contract-surface test (below) qualifies
+for P-021 C2 `DEFERRED SCOPE EXPANSION` stash capture before the task is
+committed and moved to `done`. Out-of-scope P2/P3/advisory observations stay
+in PR review notes with zero stash writes. A finding that PASSES C1 and
 remains unresolved SOLELY because this 2-cycle budget is exhausted is
 different: per the Symmetric guard below, it is never captured as a deferred
 scope expansion (it was never out of scope) and it MUST NOT be silently closed
@@ -256,18 +257,19 @@ Three worked discrimination cases (provenance:
   different kind of work** (design/decision work, not a mechanical fix) →
   defer.
 
-**Capture requirement (P-021 C2)**: an out-of-scope finding MUST be captured as
-a `DEFERRED SCOPE EXPANSION` stash entry before the finding is closed in any
-form — capture is never conditional on a PR or thread existing.
+**Capture requirement (P-021 C2)**: only a genuine out-of-scope P0/P1
+product/correctness defect within the workspace threat model MUST be captured
+as a `DEFERRED SCOPE EXPANSION` stash entry before closure. This is independent
+of whether a PR or thread exists. P2/P3/advisory and theoretical hardening
+observations remain in PR review notes only; do not write them to the stash.
 
-**Symmetric guard (P-021 C3)**: (i) a same-contract-surface completion of the
-authorized change IS in scope and MUST be fixed, not deferred; AND (ii)
-deferring such a completion WITHOUT a captured entry AND a residual-risk
-record is itself a P-021 violation, actioned per P-021 C7.
+**Symmetric guard (P-021 C3)**: a same-contract-surface completion of the
+authorized change IS in scope and MUST be fixed, not deferred. A qualifying
+C2 defect without capture and a residual-risk record violates P-021 C7.
 
 **Cycle-limit disposition (P-021 C3, hardening H14)**: this is exactly the
 cycle-limit disposition described in the Review-Fix Cycle Definition above —
-the capture-as-backlog-item action attaches only to C1-failing findings, never
+the capture-as-backlog-item action attaches only to qualifying C1-failing P0/P1 defects, never
 to an unresolved in-scope one, which halts and escalates to the operator
 instead.
 

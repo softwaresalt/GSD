@@ -14,6 +14,64 @@ import (
 
 const startupTempMarker = "239.010-T:TestStartupScriptsAndTemplatesEnforceAgentTempDirAndGitCeilingContainment"
 
+func TestStartupPrunesOnlyStaleDefaultTempDirectories(t *testing.T) {
+	root := repoRootForPrePushTest(t)
+	for _, tc := range []struct {
+		path  string
+		isPS1 bool
+	}{
+		{"start.ps1", true},
+		{filepath.FromSlash("templates/scripts/start.ps1.tmpl"), true},
+		{"start.sh", false},
+		{filepath.FromSlash("templates/scripts/start.sh.tmpl"), false},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			raw, err := os.ReadFile(filepath.Join(root, tc.path))
+			if err != nil {
+				t.Fatal(err)
+			}
+			ws := initTempGitRepoForHook(t)
+			tmp := filepath.Join(ws, ".gsd", "runtime", "tmp")
+			stale := filepath.Join(tmp, "go-build-stale")
+			recent := filepath.Join(tmp, "go-build-recent")
+			unrelated := filepath.Join(tmp, "operator-data")
+			for _, dir := range []string{stale, recent, unrelated} {
+				if err := os.MkdirAll(dir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			aged := time.Now().Add(-9 * 24 * time.Hour)
+			for _, dir := range []string{stale, unrelated} {
+				if err := os.Chtimes(dir, aged, aged); err != nil {
+					t.Fatal(err)
+				}
+			}
+			script := string(raw)
+			if strings.Contains(tc.path, ".tmpl") {
+				script = renderStartupScript(script, tc.isPS1)
+			}
+			if tc.isPS1 {
+				if runtime.GOOS == "windows" {
+					installWindowsStartupFixtures(t, ws)
+				}
+				if !runPowerShellStartupProbe(t, findPowerShellForTest(t), script, ws, "", nil) {
+					t.Fatal("PowerShell startup failed")
+				}
+			} else if !runBashStartupProbe(t, findBashForTest(t), script, ws, "", nil) {
+				t.Fatal("Bash startup failed")
+			}
+			if _, err := os.Stat(stale); !os.IsNotExist(err) {
+				t.Fatalf("stale temp remains: %v", err)
+			}
+			for _, dir := range []string{recent, unrelated} {
+				if _, err := os.Stat(dir); err != nil {
+					t.Fatalf("non-stale or unrelated temp removed: %s: %v", dir, err)
+				}
+			}
+		})
+	}
+}
+
 func TestStartupScriptsAndTemplatesEnforceAgentTempDirAndGitCeilingContainment(t *testing.T) {
 	root := repoRootForPrePushTest(t)
 	bash := findBashForTest(t)
@@ -670,7 +728,13 @@ func assertStartupProbeOutput(t *testing.T, output, wantTemp, ws string) {
 
 func normalizeStartupProbePath(value string) string {
 	normalized := strings.ToLower(strings.ReplaceAll(value, `\`, "/"))
-	return regexp.MustCompile(`([a-z]):/`).ReplaceAllString(normalized, `/$1/`)
+	normalized = regexp.MustCompile(`([a-z]):/`).ReplaceAllString(normalized, `/$1/`)
+	if runtime.GOOS == "windows" {
+		temp := strings.ToLower(strings.ReplaceAll(os.TempDir(), `\`, "/"))
+		temp = regexp.MustCompile(`([a-z]):/`).ReplaceAllString(temp, `/$1/`)
+		normalized = strings.ReplaceAll(normalized, "/tmp/", strings.TrimRight(temp, "/")+"/")
+	}
+	return normalized
 }
 
 func installWindowsStartupFixtures(t *testing.T, ws string) {

@@ -26,6 +26,42 @@ func enableConcreteWindowsErrnoForTest(t *testing.T) {
 	t.Cleanup(func() { concreteWindowsErrnoEnabled = original })
 }
 
+func TestRetryWindowsFileContention(t *testing.T) {
+	enableConcreteWindowsErrnoForTest(t)
+	for _, code := range []syscall.Errno{5, 32} {
+		attempts := 0
+		err := RetryWindowsFileContention(context.Background(), func() error {
+			attempts++
+			if attempts == 1 {
+				return &os.PathError{Op: "rename", Path: "brief", Err: code}
+			}
+			return nil
+		})
+		if err != nil || attempts != 2 {
+			t.Fatalf("errno %d: attempts=%d err=%v", code, attempts, err)
+		}
+	}
+	attempts := 0
+	err := RetryWindowsFileContention(context.Background(), func() error {
+		attempts++
+		return fs.ErrNotExist
+	})
+	if !errors.Is(err, fs.ErrNotExist) || attempts != 1 {
+		t.Fatalf("non-transient error retried: attempts=%d err=%v", attempts, err)
+	}
+	originalBackoffs := windowsRenameBackoffs
+	windowsRenameBackoffs = []time.Duration{time.Millisecond, time.Millisecond}
+	t.Cleanup(func() { windowsRenameBackoffs = originalBackoffs })
+	attempts = 0
+	err = RetryWindowsFileContention(context.Background(), func() error {
+		attempts++
+		return &os.PathError{Op: "rename", Path: "brief", Err: syscall.Errno(32)}
+	})
+	if !errors.Is(err, syscall.Errno(32)) || attempts != 3 {
+		t.Fatalf("transient error did not exhaust bounded retries: attempts=%d err=%v", attempts, err)
+	}
+}
+
 func holdWindowsFileShareDelete(t *testing.T, path string) func() []byte {
 	t.Helper()
 	if runtime.GOOS != "windows" {

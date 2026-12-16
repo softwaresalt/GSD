@@ -284,13 +284,14 @@ P-011 Carry-forward commit handling and the P-021 capture-only exception remain 
    attestation while still allowing the fast hygiene checks to execute.
 
    A `ZERO_EDGE_FLAKE_RECOVERED` event is a post-suite recovery signal: pre-PR
-   must finish every host and Linux lane before the generated `P-021 C2` stash
-   entry is created, then Ship carries forward and commits that stash entry
-   plus any cited companion residual-risk document on the feature branch before
-   PR readiness. Never create or mutate `.backlogit/` state mid-suite. Capture
-   failure or an omitted carry-forward commit is a hard pre-PR failure.
+   must finish every host and Linux lane before any qualifying `P-021 C2` stash
+   entry is created. For genuine out-of-scope P0/P1 product/correctness defects,
+   Ship carries forward and commits that entry plus cited residual-risk evidence
+   before PR readiness. P2/P3/advisory observations stay in PR review notes,
+   with no stash write. Never mutate `.backlogit/` state mid-suite. A required
+   capture failure or omitted carry-forward commit is a hard pre-PR failure.
 
-**Out-of-scope findings do not by themselves block readiness**: a finding that fails the P-021 C1 same-contract-surface test (an out-of-scope finding) is captured via P-021 C2 and recorded in `Follow-ups`; the capture does not resolve it, so the `Blocking findings` line keeps reporting the actual unresolved counts for in-scope work, and any independent blocking condition (an unresolved in-scope P0/P1 finding, or the machine-readable gate contradiction in the Stage-Handback Rule below) still yields `Outcome: BLOCKED`. When no independent blocking condition remains, the out-of-scope observation, regardless of whether it was tagged P0, P1, P2, or P3, yields `Outcome: READY_WITH_FOLLOWUPS` rather than `BLOCKED`, so P-021 C1 out-of-scope deferral alone never creates a P-001/P-014 deadlock.
+**Out-of-scope findings do not by themselves block readiness**: apply P-021 C2 capture only to genuine P0/P1 product/correctness defects and cite their IDs in `Follow-ups`. Keep P2/P3/advisory observations in PR review notes without a stash write. Neither disposition clears independent in-scope P0/P1 blockers or machine-readable gate contradictions; absent those blockers, use `READY_WITH_FOLLOWUPS` with explicit review notes or residual-risk handling.
 
 ### Review-Fix Remediation Handoff (`MaxReviewFixCycles = 2`)
 
@@ -303,12 +304,14 @@ Record a Stage-owned stale planning-data gap as a **named blocker routed to Stag
 
 #### P-021 Scope Classification and Defer-Capture Procedure
 
-Apply C1 before every fix. Fix only the exact authorized contract surface; otherwise capture first:
+Apply C1 before every fix. Fix only the exact authorized contract surface. Capture
+only genuine out-of-scope P0/P1 product/correctness defects under C2; record
+P2/P3/advisory observations in PR review notes without a stash write:
 
-1. Search active/archive stash and residual-risk records. Reuse one positively confirmed same-contract entry; ambiguity captures a distinct `DEFERRED SCOPE EXPANSION` with `DISCOVERY-STATUS: AMBIGUOUS`; lookup failure uses `DISCOVERY-STATUS: LOOKUP-UNAVAILABLE`.
+1. For a qualifying defect, search active/archive stash and residual-risk records. Reuse one positively confirmed same-contract entry; ambiguity captures a distinct `DEFERRED SCOPE EXPANSION` with `DISCOVERY-STATUS: AMBIGUOUS`; lookup failure uses `DISCOVERY-STATUS: LOOKUP-UNAVAILABLE`.
 2. Populate token, expansion, C1 rationale, independently available task/feature/shipment/PR/thread refs, `requires deliberation`, and provisional kind/priority. Ship never edits, reprioritizes, or recreates the entry.
 3. With a thread: capture → reply citing the ID → resolve → cite that ID in PR/closure risk. Without one: cite the ID in task/run/closure risk. A late thread uses the existing ID; no second entry/back-fill.
-4. Out-of-scope deferral does not clear in-scope readiness blockers. Unresolved in-scope P0/P1 remains blocking. This is Ship's only stash-write carve-out; Stage owns triage.
+4. Out-of-scope disposition does not clear in-scope readiness blockers. Unresolved in-scope P0/P1 remains blocking. Qualifying C2 capture is Ship's only P-021 stash-write carve-out; Stage owns triage.
 
 
 ### Pre-Readiness Documentation Consistency Audit
@@ -318,7 +321,7 @@ Run this audit **once per shipment**, after all tasks in the derived executable 
 1. **Invoke**: apply the instruction to every documentation and evidence artifact the shipment created or touched, routing the **Evidence Consistency Reviewer** persona (`evidence-consistency-reviewer.agent.md`) for the branch-tree reading with the review caller's candidate revision. When that persona is not installed (for example a `starter` preset without the `review` layer), do not skip the audit: Ship applies the instruction directly, reading the branch tree with `git show <rev>:<path>` and `git grep <pattern> <rev>` rather than the working tree, and records the same outcome. When the shipment demonstrably touches no documentation surface the invocation may fast-path, but the outcome is still recorded.
 2. **Record the outcome** in the shipment's evidence record (and carry only the verdict, an evidence-record pointer and deferred follow-up IDs into the PR body): one of the outcomes the instruction defines, including an explicit no documentation surface touched result, so an unrecorded audit stays distinguishable from one that never ran.
 3. **Fix in-scope findings before readiness**: a finding whose fix only completes the authorized change (P-021 C1) is fixed and the affected check re-applied before readiness is claimed.
-4. **Route out-of-scope findings through P-021**: capture each out-of-scope finding as a deferred entry per the P-021 Scope Classification and Defer-Capture Procedure above before disposition. This step introduces no new deferral mechanism and no new circuit breaker; audit fixes count within the existing review-fix cycle budget.
+4. **Route out-of-scope findings through P-021**: capture only genuine P0/P1 product/correctness defects per C2; keep P2/P3/advisory findings in review notes without a stash write. Audit fixes count within the existing review-fix cycle budget.
 5. **Current-HEAD readiness stays on mutable surfaces**: committed evidence names only an immutable `last_code_affecting_head` or an explicitly named observed revision, never its own commit (the instruction's anti-self-referential rule).
 
 ### Step 4: PR Lifecycle
@@ -410,8 +413,8 @@ Run this audit **once per shipment**, after all tasks in the derived executable 
    until both the unresolved thread count and the undispositioned suppressed count are zero.
 4c. **Runtime validator handoff (NON-NEGOTIABLE)**: When work touches runtime surfaces or rollout-sensitive behavior, read `.gsd/workspace-profile.yaml` and carry `runtime_validation.validator_manifest` plus `runtime_validation.validation_expectations` into `runtime-verification`. Emit validator evidence for probe outcomes, manual checkpoint evidence, and blocked prerequisites. Never fake unsupported automation.
 5. **Operational closure handoff**: Invoke `operational-closure` with the validator evidence plus `runtime_validation.releasability`. In `combined`, use this handoff during Phase 2 before `gh pr ready` and write the in-branch `-closure.md`; in `split`, retain the post-merge mode and `-post-merge-closure.md` path. Both produce explicit releasability evidence (`READY`, `READY_WITH_CONDITIONS`, or `BLOCKED`) covering monitoring, rollback, owner, validation window, and follow-up requirements.
-5a. **Stash follow-up items**: If the closure artifact, runtime-verification report, or local review readiness result identified follow-up tasks, stash every follow-up so it is visible to the Stage agent:
-   * Create a stash entry per follow-up using `backlogit_stash` (CLI fallback `backlogit stash add -- {text}`) with `text` from the follow-up summary linking to the closure artifact, a `kind`, and a provisional `priority`. After creation, re-read each entry (`backlogit_stash_get`) to confirm it persisted correctly.
+5a. **Stash qualifying follow-ups**: Capture only genuine out-of-scope P0/P1 product/correctness defects under P-021 C2; P2/P3/advisory findings in closure, runtime verification, or local review readiness stay in PR review notes with zero stash writes.
+   * Create a qualifying stash entry using `backlogit_stash` (CLI fallback `backlogit stash add -- {text}`) with the C2 payload, `kind`, and provisional `priority`. Re-read it (`backlogit_stash_get`) to confirm persistence.
 6. **Operator approval gate**: After the §1.9 gate passes and the releasability evidence is in hand, present the PR readiness summary
    to the operator and wait for an explicit approval signal. Never treat silence, green CI,
    or a passing §1.9 gate as approval. Never auto-merge.
@@ -487,7 +490,7 @@ Run this audit **once per shipment**, after all tasks in the derived executable 
 | Tasks attempted in session | 20 | Halt, checkpoint, exit |
 | Session stalls | 3 | Halt, write checkpoint, prompt operator |
 
-**P-021 C4 annotation — Review-fix cycles per task / Fix-CI cycles per PR**: Reaching either cycle limit does not authorize expanding into an out-of-scope finding, and neither does an operator instruction to continue. The halt-and-prompt at the limit is exactly where a same-cycle "go ahead" is most likely to be solicited; remaining out-of-scope findings are accepted as captured P-021 deferred entries (per the Step 3 defer-capture procedure above), never as silently expanded fixes. Operator authorization at the limit can only open a SEPARATE work unit through P-021 C2 capture plus C6 Stage deliberation — it never makes the expansion in-scope for the cycle already in flight (P-021 C4).
+**P-021 C4 annotation — Review-fix cycles per task / Fix-CI cycles per PR**: Reaching either cycle limit does not authorize expanding into an out-of-scope finding. Only genuine out-of-scope P0/P1 product/correctness defects receive C2 capture; P2/P3/advisory observations stay in PR review notes without a stash write. Operator authorization can open a separate work unit for a qualifying defect through C2 capture and C6 Stage deliberation, never retroactively expand the active cycle.
 
 ### Escalation Protocol — Consecutive Task Failures
 

@@ -19,6 +19,7 @@ install_layers:
   - "overlays"
 capability_packs:
   - "backlogit"
+  - "agent-engram"
 
 workflow:
   pr_mode: "combined"

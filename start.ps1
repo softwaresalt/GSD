@@ -443,6 +443,24 @@ foreach ($seg in $relTempSegments) {
     }
 }
 
+if ($env:AGENT_TEMP_DIR -eq $DefaultAgentTempDir) {
+    $cutoff = [DateTime]::UtcNow.AddDays(-7)
+    foreach ($candidate in @(Get-ChildItem -LiteralPath $DefaultAgentTempDir -Directory -Force -ErrorAction SilentlyContinue)) {
+        if ($candidate.LastWriteTimeUtc -ge $cutoff -or
+            ($candidate.Name -notmatch '^(go-build|gsd-ci-check-|tmp-)' -and $candidate.Name -notin @('gocache', 'golangci-lint')) -or
+            (($candidate.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0)) { continue }
+        try {
+            $links = @(Get-ChildItem -LiteralPath $candidate.FullName -Recurse -Force -ErrorAction Stop |
+                Where-Object { ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 })
+            if ($links.Count -eq 0) {
+                Remove-Item -LiteralPath $candidate.FullName -Recurse -Force -ErrorAction Stop
+            }
+        } catch {
+            Write-Warning "Unable to prune stale runtime temp directory $($candidate.Name): $_"
+        }
+    }
+}
+
 $env:TEMP = $env:AGENT_TEMP_DIR
 $env:TMP = $env:AGENT_TEMP_DIR
 $env:TMPDIR = $env:AGENT_TEMP_DIR
@@ -545,14 +563,14 @@ if (-not $copilotExe) {
 
 # Sidecar syncs -- derived at install time from the capability packs enabled
 # for this workspace (backlogit/agent-engram/kbdb).
-$enabledSidecars = @("backlogit", "engram", "kbdb")
+$enabledSidecars = @("backlogit")
 
 $sidecarExecutables = @{
     backlogit = (Join-Path $workspaceBinDirectory "backlogit.exe")
     engram = (Join-Path $workspaceBinDirectory "engram.exe")
     kbdb = (Join-Path $workspaceBinDirectory "kbdb.exe")
 }
-foreach ($tool in @("backlogit", "engram", "kbdb", "bun", "bunx", "github-mcp-server", "gsd")) {
+foreach ($tool in @("backlogit", "bun", "bunx", "github-mcp-server", "gsd")) {
     $toolExe = Join-Path $workspaceBinDirectory "$tool.exe"
     if (-not (Test-Path -LiteralPath $toolExe -PathType Leaf)) {
         if ($directorySeparator -eq '\') { Close-GsdPinnedHandles }
