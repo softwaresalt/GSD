@@ -1208,7 +1208,7 @@ func TestDetachedCloseWithDispositionsHasNoSideEffects(t *testing.T) {
 }
 
 func TestNativeCloseRejectsUncertifiedEngineOrUnreadableBaselineBeforeArchival(t *testing.T) {
-	if backlogexec.CloseCommit() == "" {
+	if !backlogexec.CloseBaselineSupported() {
 		t.Skip("this platform has no certified Backlogit close build")
 	}
 	for _, tt := range []struct {
@@ -1221,9 +1221,9 @@ func TestNativeCloseRejectsUncertifiedEngineOrUnreadableBaselineBeforeArchival(t
 			ws, queue, archive := linkedDeliberationWorkspace(t)
 			execs := stubShip(t, queue, archive)
 			if tt.name == "version drift" {
-				stubProbe(t, probeResult{version: "1.14.0", commit: backlogexec.CloseCommit()})
+				stubProbe(t, probeResult{version: "1.14.0", commit: backlogexec.CloseCommit})
 			} else {
-				stubProbe(t, probeResult{version: backlogexec.CloseVersion, commit: backlogexec.CloseCommit()})
+				stubProbe(t, probeResult{version: backlogexec.CloseVersion, commit: backlogexec.CloseCommit})
 				if err := os.Mkdir(filepath.Join(filepath.Dir(queue), "stash.jsonl"), 0o700); err != nil {
 					t.Fatal(err)
 				}

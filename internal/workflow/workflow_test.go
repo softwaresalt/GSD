@@ -3016,6 +3016,13 @@ func TestWorkflowPrePRReusePrerequisitesRootIgnoredRuntimeArtifacts(t *testing.T
 			t.Fatalf("tracked bootstrap binary modification was not detected: %v", err)
 		}
 		mustWorkflowGit(t, workspace, "checkout", "--", rel)
+
+		windowsRel := rel + ".exe"
+		writeWorkflowHarnessFile(t, workspace, ".git/info/exclude", "/"+rel+"\n/"+windowsRel+"\n")
+		writeWorkflowHarnessFile(t, workspace, windowsRel, "MZ-not-the-pinned-release")
+		if err := validateWorkflowPrePRReusePrerequisites(t.Context(), workspace, false, ""); err == nil || !strings.Contains(err.Error(), windowsRel) {
+			t.Fatalf("unrecognized Windows bootstrap executable was not detected: %v", err)
+		}
 	})
 
 	t.Run("tracked root executable", func(t *testing.T) {

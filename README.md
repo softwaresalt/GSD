@@ -175,11 +175,12 @@ larger shipment, `--timeout <seconds>` sets the native command's execution
 budget (30–3600 seconds).
 
 Both close commands require a certified workspace-owned Backlogit `v1.13.0`
-build: Windows amd64 `5d47e8d` or Linux amd64 `2e0de25` (pinned in CI).
-An untested platform, version, or commit is
-refused before shipment archival; upgrade the pinned dependency and its
-integration tests together. The shipment timeout governs the Backlogit
-shipment command. Linked dispositions have a separate, bounded allowance:
+build: the published Windows and Linux amd64 build `2e0de25`, or the tested
+Windows amd64 build `5d47e8d`. Capability-pack provisioning selects the pinned
+release and refuses to downgrade an existing newer installation. An untested
+platform, version, or commit is refused before shipment archival. Upgrade the
+pin and its integration tests together. The shipment timeout governs the
+Backlogit shipment command. Linked dispositions have a separate, bounded allowance:
 30 seconds plus 15 seconds per candidate, capped at 300 seconds, within
 the wrapper's supervision window.
 

@@ -19,12 +19,15 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 
+	"github.com/softwaresalt/GSD/internal/backlogexec"
 	"github.com/softwaresalt/GSD/internal/backlogroot"
 	"github.com/softwaresalt/GSD/internal/bundle"
+	"github.com/softwaresalt/GSD/internal/gates"
 	"github.com/softwaresalt/GSD/internal/ops"
 )
 
@@ -101,8 +104,8 @@ func compiledPackRegistry() []registryEntry {
 			RuntimeDistribution: &RuntimeDistribution{
 				Repo:                "softwaresalt/backlogit",
 				BinaryName:          "backlogit",
-				MinSupportedVersion: "1.13.0",
-				BaselineTag:         "v1.13.0",
+				MinSupportedVersion: backlogexec.CloseVersion,
+				BaselineTag:         "v" + backlogexec.CloseVersion,
 				ArchiveFormat:       "raw",
 				AssetPatterns: map[string][]string{
 					"darwin/amd64":  {"backlogit-darwin-amd64"},
@@ -117,7 +120,7 @@ func compiledPackRegistry() []registryEntry {
 					"backlogit-darwin-arm64":      "e2de482fe4e2bd88d50a41a397221ef1eee0edc84b9d4e8a0936b95baf31a5e8",
 					"backlogit-linux-amd64":       "b79c9e5fa7eaf0ab1d74b4bef1fc902c21cbf4333cf45d0e043151388dc2f6c9",
 					"backlogit-linux-arm64":       "48a36e172c3aaa907a870ce912fd846d0ac16bb0d157eaa5073667743a659878",
-					"backlogit-windows-amd64.exe": "62804242796d3bd7965794218d30bacbb8906b6ed61783c24aa14aa814d969d0",
+					"backlogit-windows-amd64.exe": backlogexec.PublishedWindowsAMD64SHA256,
 					"backlogit-windows-arm64.exe": "b340d59f0d188daa67d1370979154d36c7f5dbaf35a1b48cbdd3700a1f133209",
 				},
 			},
@@ -282,11 +285,34 @@ func ProvisionSelectedPackBinaries(ctx context.Context, workspace string, opts I
 			if err := ValidateExecutableHeader(presentPath, runtime.GOOS); err != nil {
 				return nil, fmt.Errorf("validate present %s executable %s: %w", packID, presentPath, err)
 			}
-			installedVersion, err = probePackBinaryVersion(ctx, workspaceAbs, presentPath)
+			var commit string
+			pinned := dist.BinaryName == "backlogit"
+			if pinned && opts.SkipPackBinaries {
+				reports = append(reports, ProvisionedBinaryReport{
+					Pack: packID, BinaryPath: presentPath, Action: "skip-pack-binaries",
+				})
+				continue
+			}
+			if pinned && backlogexec.CloseBaselineSupported() {
+				installedVersion, commit, _, err = gates.ProbeBacklogitVersionCLI(presentPath, 5*time.Second)
+			} else {
+				installedVersion, err = probePackBinaryVersion(ctx, workspaceAbs, presentPath)
+			}
 			if err != nil {
 				return nil, fmt.Errorf("probe %s %s: %w", packID, presentPath, err)
 			}
-			if bundle.CompareSemver(installedVersion, dist.MinSupportedVersion) >= 0 {
+			comparison := bundle.CompareSemver(installedVersion, dist.MinSupportedVersion)
+			if pinned {
+				if comparison > 0 {
+					return nil, fmt.Errorf("refusing to downgrade workspace Backlogit %s to certified %s", installedVersion, dist.BaselineTag)
+				}
+				if comparison == 0 && backlogexec.CloseBaselineSupported() {
+					if err := backlogexec.VerifyCloseBaseline(installedVersion, commit); err != nil {
+						return nil, err
+					}
+				}
+			}
+			if comparison >= 0 {
 				target := filepath.Join(binDir, platformPackExecutableName(dist.BinaryName))
 				if filepath.Clean(target) != filepath.Clean(presentPath) {
 					if err := ValidateExecutableHeader(presentPath, runtime.GOOS); err != nil {
@@ -688,12 +714,16 @@ func synthesizePackRelease(opts InstallOptions, dist *RuntimeDistribution) packR
 
 func resolvePackRelease(ctx context.Context, opts InstallOptions, dist *RuntimeDistribution) (packRelease, bool, error) {
 	releasesURL := packAPIBase(opts, dist.Repo)
+	pinned := dist.BinaryName == "backlogit"
 	var releases []packRelease
 	status, err := readPackJSON(ctx, releasesURL, opts, &releases)
 	if err != nil {
 		return packRelease{}, false, err
 	}
 	if status == http.StatusOK {
+		if pinned {
+			releases = slices.DeleteFunc(releases, func(release packRelease) bool { return release.TagName != dist.BaselineTag })
+		}
 		if selected, ok := choosePackRelease(releases, dist.MinSupportedVersion); ok {
 			return selected, strings.TrimSpace(opts.PackReleaseBaseURL) == "", nil
 		}
@@ -702,15 +732,18 @@ func resolvePackRelease(ctx context.Context, opts InstallOptions, dist *RuntimeD
 		return synthesizePackRelease(opts, dist), strings.TrimSpace(opts.PackReleaseBaseURL) == "", nil
 	}
 
-	var latest packRelease
-	latestStatus, latestErr := readPackJSON(ctx, releasesURL+"/latest", opts, &latest)
-	if latestErr == nil && latestStatus == http.StatusOK && releaseQualifies(latest, dist.MinSupportedVersion) {
-		return latest, strings.TrimSpace(opts.PackReleaseBaseURL) == "", nil
+	if !pinned {
+		var latest packRelease
+		latestStatus, latestErr := readPackJSON(ctx, releasesURL+"/latest", opts, &latest)
+		if latestErr == nil && latestStatus == http.StatusOK && releaseQualifies(latest, dist.MinSupportedVersion) {
+			return latest, strings.TrimSpace(opts.PackReleaseBaseURL) == "", nil
+		}
 	}
 
 	var baseline packRelease
 	tagStatus, tagErr := readPackJSON(ctx, releasesURL+"/tags/"+url.PathEscape(dist.BaselineTag), opts, &baseline)
-	if tagErr == nil && tagStatus == http.StatusOK && len(baseline.Assets) > 0 {
+	if tagErr == nil && tagStatus == http.StatusOK && len(baseline.Assets) > 0 &&
+		(!pinned || (baseline.TagName == dist.BaselineTag && releaseQualifies(baseline, dist.MinSupportedVersion))) {
 		return baseline, strings.TrimSpace(opts.PackReleaseBaseURL) == "", nil
 	}
 	return synthesizePackRelease(opts, dist), strings.TrimSpace(opts.PackReleaseBaseURL) == "", nil

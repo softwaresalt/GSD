@@ -113,8 +113,8 @@ func testShipRealBacklogitLifecycle(t *testing.T, closeBundle bool) {
 	git("config", "user.email", "lifecycle@example.invalid")
 	git("config", "core.autocrlf", "false")
 	backlog("init")
-	// On Linux, Backlogit init also installs an executable into its storage root.
-	write(".gitignore", ".bin/\n.gsd/runtime/\n.gsd/gates/\n/.backlog/backlogit\n.backlog/*.db*\n.backlog/.locks/\n.backlog/logs/\n.backlog/runtime/\n.backlog/hooks_queue.jsonl\n")
+	// Published Backlogit builds also install a bootstrap binary into their storage root.
+	write(".gitignore", ".bin/\n.gsd/runtime/\n.gsd/gates/\n/.backlog/backlogit\n/.backlog/backlogit.exe\n.backlog/*.db*\n.backlog/.locks/\n.backlog/logs/\n.backlog/runtime/\n.backlog/hooks_queue.jsonl\n")
 	write(".gsd/config.yaml", "schema_version: '1.5.0'\nworkflow:\n  pr_mode: combined\n  enforce_session_per_shipment: true\nbacklog:\n  tool: backlogit\n  directory: .backlog\n")
 	write(".gsd/harness-manifest.yaml", "{}\n")
 	write("go.mod", "module example.invalid/lifecycle\n\ngo 1.24\n")
@@ -242,21 +242,24 @@ func installTestBacklogit(t *testing.T) string {
 	if runtime.GOOS == "windows" {
 		name += ".exe"
 	}
-	source := filepath.Join("..", "..", ".bin", name)
-	if _, err := os.Stat(source); os.IsNotExist(err) {
-		var lookupErr error
-		source, lookupErr = exec.LookPath(name)
-		if lookupErr != nil {
-			t.Skip("no local Backlogit binary in the checkout or on PATH")
+	source := os.Getenv("GSD_TEST_BACKLOGIT")
+	if source == "" {
+		source = filepath.Join("..", "..", ".bin", name)
+		if _, err := os.Stat(source); os.IsNotExist(err) {
+			var lookupErr error
+			source, lookupErr = exec.LookPath(name)
+			if lookupErr != nil {
+				t.Skip("no local Backlogit binary in the checkout or on PATH")
+			}
+		} else if err != nil {
+			t.Fatal(err)
 		}
-	} else if err != nil {
-		t.Fatal(err)
 	}
 	in, err := os.Open(source)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer in.Close()
+	defer func() { _ = in.Close() }()
 	dir := filepath.Join(t.TempDir(), ".bin")
 	if err := os.Mkdir(dir, 0o755); err != nil {
 		t.Fatal(err)

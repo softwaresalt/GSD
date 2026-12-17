@@ -121,32 +121,25 @@ func compilePackVersionBinary(t *testing.T, version string) string {
 	return out
 }
 
-func TestProvisionSelectedPackBinariesRetainsVersionAndSkipsOffline(t *testing.T) {
+func TestProvisionSelectedPackBinariesRefusesBacklogitDowngradeAndHonorsSkip(t *testing.T) {
 	ws := t.TempDir()
 	binDir := filepath.Join(ws, ".bin")
 	if err := os.MkdirAll(binDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	probe := compilePackVersionBinary(t, "backlogit 1.14.0")
+	probe := compilePackVersionBinary(t, `{"version":"1.14.0","commit":"ignored"}`)
 	target := filepath.Join(binDir, platformPackExecutableName("backlogit"))
 	if err := copyFile(probe, target, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	reports, err := ProvisionSelectedPackBinaries(context.Background(), ws, InstallOptions{
+	_, err := ProvisionSelectedPackBinaries(context.Background(), ws, InstallOptions{
 		Offline: true,
 	}, []string{"backlogit"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(reports) != 1 || reports[0].Action != "retain-present" || reports[0].Version != "1.14.0" {
-		t.Fatalf("unexpected retained report: %+v", reports)
+	if err == nil || !strings.Contains(err.Error(), "1.13.0") {
+		t.Fatalf("newer Backlogit must not be silently retained for the pinned baseline: %v", err)
 	}
 
-	older := compilePackVersionBinary(t, "backlogit 1.12.0")
-	if err := copyFile(older, target, 0o755); err != nil && !errors.Is(err, ErrSameSourceAndDestination) {
-		t.Fatal(err)
-	}
-	reports, err = ProvisionSelectedPackBinaries(context.Background(), ws, InstallOptions{
+	reports, err := ProvisionSelectedPackBinaries(context.Background(), ws, InstallOptions{
 		Offline: true, SkipPackBinaries: true,
 	}, []string{"backlogit"})
 	if err != nil {
@@ -154,6 +147,22 @@ func TestProvisionSelectedPackBinariesRetainsVersionAndSkipsOffline(t *testing.T
 	}
 	if len(reports) != 1 || reports[0].Action != "skip-pack-binaries" {
 		t.Fatalf("unexpected skip report: %+v", reports)
+	}
+}
+
+func TestProvisionSelectedPackBinariesRetainsCertifiedBacklogit(t *testing.T) {
+	ws := t.TempDir()
+	target := filepath.Join(ws, ".bin", platformPackExecutableName("backlogit"))
+	if err := os.Mkdir(filepath.Dir(target), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	probe := compilePackVersionBinary(t, `{"version":"1.13.0","commit":"2e0de25"}`)
+	if err := copyFile(probe, target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	reports, err := ProvisionSelectedPackBinaries(context.Background(), ws, InstallOptions{Offline: true}, []string{"backlogit"})
+	if err != nil || len(reports) != 1 || reports[0].Action != "retain-present" {
+		t.Fatalf("retain pinned Backlogit: %+v, %v", reports, err)
 	}
 }
 
@@ -187,6 +196,9 @@ func TestProvisionSelectedPackBinariesVerifiesDownloadAndScopesToken(t *testing.
 			_ = json.NewEncoder(w).Encode([]packRelease{
 				{TagName: "v1.15.0-rc.1", Prerelease: true},
 				{TagName: "v1.14.0", Assets: []packReleaseAsset{{
+					Name: assetFileName, BrowserDownloadURL: api.URL + "/unexpected-newer", Digest: digest,
+				}}},
+				{TagName: "v1.13.0", Assets: []packReleaseAsset{{
 					Name: assetFileName, BrowserDownloadURL: api.URL + "/asset", Digest: digest,
 				}}},
 			})
@@ -211,7 +223,7 @@ func TestProvisionSelectedPackBinariesVerifiesDownloadAndScopesToken(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(reports) != 1 || reports[0].Action != "installed" || reports[0].Version != "1.14.0" {
+	if len(reports) != 1 || reports[0].Action != "installed" || reports[0].Version != "1.13.0" {
 		t.Fatalf("unexpected provision report: %+v", reports)
 	}
 	raw, err := os.ReadFile(filepath.Join(ws, ".bin", platformPackExecutableName("backlogit")))
