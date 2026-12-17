@@ -197,6 +197,23 @@ func TestRenderSelfUpdatesGeneratedFilesAndChecksums(t *testing.T) {
 	}
 }
 
+func TestRenderSelfRefusesBacklogitDestinations(t *testing.T) {
+	root := selfFixture(t, "# Generated\n")
+	writeSelfFixture(t, root, ".gsd/config.yaml", "backlog:\n  tool: backlogit\n")
+	writeSelfFixture(t, root, ".gsd/harness-manifest.yaml", `artifacts:
+  - path: .backlog/queue/item.md
+    template: instructions/example.tmpl
+    checksum: stale
+`)
+	_, err := RenderSelf(t.Context(), root, RenderSelfOptions{NoBundle: true})
+	if err == nil || !strings.Contains(err.Error(), "Backlogit-owned") {
+		t.Fatalf("render-self did not reject the Backlogit destination: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, ".backlog")); !os.IsNotExist(err) {
+		t.Fatalf("render-self touched the backlog root: %v", err)
+	}
+}
+
 func TestRenderSelfRejectsUnresolvedPlaceholderBeforeWriting(t *testing.T) {
 	root := selfFixture(t, "```\n{{UNBOUND}}\n```\n")
 	const manifest = ".gsd/harness-manifest.yaml"

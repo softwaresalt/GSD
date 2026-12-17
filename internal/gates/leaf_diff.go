@@ -274,7 +274,7 @@ func captureLeafDispatchSnapshot(workspace string, requireCleanGitlinks bool) (*
 		if !validLeafPath(entry.Path) {
 			return nil, fmt.Errorf("invalid status path %q", entry.Path)
 		}
-		if _, tracked := snapshot.Paths[entry.Path]; !tracked && !isLeafBacklogPath(entry.Path) && excludedLeafRuntimePath(entry.Path) {
+		if _, tracked := snapshot.Paths[entry.Path]; !tracked && !backlogroot.IsStoragePath(entry.Path) && excludedLeafRuntimePath(entry.Path) {
 			continue
 		}
 		state := snapshot.Paths[entry.Path]
@@ -449,7 +449,7 @@ func VerifyLeafSurfaceBounds(delta *LeafDeltaReport, allowedLeafPaths []string, 
 		// In RED, a directory allowance admits test files only; a production
 		// stub must be explicitly named in the leaf surface.
 		testFile := strings.HasSuffix(name, "_test.go") || strings.HasPrefix(path.Base(name), "test_") || strings.HasSuffix(name, "_test.py")
-		if !validLeafPath(name) || isLeafBacklogPath(name) || !allowed || (!allowProductionDelta && !exact && !testFile) {
+		if !validLeafPath(name) || backlogroot.IsStoragePath(name) || !allowed || (!allowProductionDelta && !exact && !testFile) {
 			outside = append(outside, name)
 		}
 	}
@@ -489,11 +489,6 @@ func excludedLeafRuntimePath(name string) bool {
 	}
 	base := strings.ToLower(path.Base(name))
 	return strings.HasSuffix(base, ".lock") || strings.Contains(base, ".db")
-}
-
-func isLeafBacklogPath(name string) bool {
-	top, _, _ := strings.Cut(name, "/")
-	return strings.EqualFold(top, ".backlog") || strings.EqualFold(top, ".backlogit")
 }
 
 // Backlog files outside Git's status still belong to the leaf observation set.

@@ -140,12 +140,37 @@ func runCloseBundleCommand(args []string, local bool, stdout, stderr io.Writer) 
 	if closureMode == "in_branch" && lastCodeAffectingHead == "" {
 		lastCodeAffectingHead = values["--anchor-sha"]
 	}
+	message, author := values["--message"], values["--author"]
+	if local && !flags["--dry-run"] && flags["--allow-cascade"] && (message == "" || author == "") {
+		sha := mergeSHA
+		if closureMode == "in_branch" {
+			sha = lastCodeAffectingHead
+		}
+		commit, err := ResolveCommit(ctx, workspace, sha)
+		if err != nil {
+			writef(stderr, "resolve close commit: %v\n", err)
+			return 2
+		}
+		payload, err := workflowGitOutput(ctx, workspace, "show", "-s", "--format=%s%x00%ae", commit, "--")
+		subject, email, ok := strings.Cut(payload, "\x00")
+		if err != nil || !ok || subject == "" || email == "" {
+			writef(stderr, "read native close commit subject and author: %v\n", err)
+			return 2
+		}
+		if message == "" {
+			message = subject
+		}
+		if author == "" {
+			author = email
+		}
+	}
 	opts := shipmentclose.CloseBundleOptions{
 		Workspace: workspace, ShipmentID: shipmentID, FeatureID: featureID, MergeSHA: mergeSHA,
 		ClosureMode: closureMode, LastCodeAffectingHead: lastCodeAffectingHead,
 		PRModeOverride: values["--pr-mode"], TargetRef: values["--target-ref"],
-		Message: values["--message"], Author: values["--author"], OperatorReason: values["--operator-reason"],
+		Message: message, Author: author, OperatorReason: values["--operator-reason"],
 		AllowCascade: flags["--allow-cascade"], RequireCascadeApproval: flags["--require-cascade-approval"],
+		NativeShipOnly:   local,
 		ReanchorInBranch: flags["--reanchor-in-branch"], AllowReanchor: flags["--allow-reanchor"],
 		AnchorSHA:        values["--anchor-sha"],
 		DeltaProofPassed: flags["--delta-proof-passed"], ReviewProofPassed: flags["--review-proof-passed"],

@@ -45,6 +45,7 @@ type CloseBundleOptions struct {
 	OperatorReason         string
 	AllowCascade           bool
 	RequireCascadeApproval bool
+	NativeShipOnly         bool
 	ReanchorInBranch       bool
 	AllowReanchor          bool
 	AnchorSHA              string
@@ -163,9 +164,17 @@ func RunCloseBundle(ctx context.Context, opts CloseBundleOptions) CascadeCloseOu
 
 	classification := classifyCloseBundle(opts)
 	selection := classifyCloseSelection(ctx, opts, classification)
+	if opts.NativeShipOnly {
+		plan := gates.ComputeLinkedDeliberationDisposition(opts.Workspace, opts.ShipmentID, selection.EngineVerdict, "")
+		selection, _ = enforceLinkedDeliberationGate(selection, plan)
+		if selection.SelectedClosePath != gates.ClosePathCascade {
+			return closeBundleFailureAt(ExitInput, fmt.Sprintf(
+				"native Backlogit close requires verified cascade eligibility (%s); no shipment or member was changed", selection.ReasonCode), "pre_close")
+		}
+	}
 
-	if selection.SelectedClosePath == gates.ClosePathCascade && !opts.AllowCascade {
-		if opts.RequireCascadeApproval {
+	if selection.SelectedClosePath == gates.ClosePathCascade && !opts.AllowCascade && !(opts.NativeShipOnly && opts.DryRun) {
+		if opts.NativeShipOnly || opts.RequireCascadeApproval {
 			return CascadeCloseOutcome{
 				ExitCode:          ExitInput,
 				Message:           "CASCADE_APPROVAL_REQUIRED: --allow-cascade and --operator-reason are required",
@@ -199,20 +208,21 @@ func RunCloseBundle(ctx context.Context, opts CloseBundleOptions) CascadeCloseOu
 			return closeBundleFailure(ExitInput, err)
 		}
 		return RunCascadeClose(RunCascadeCloseOptions{
-			Workspace:             opts.Workspace,
-			ShipmentID:            opts.ShipmentID,
-			FeatureID:             opts.FeatureID,
-			MergeSHA:              opts.MergeSHA,
-			ClosureMode:           opts.ClosureMode,
-			LastCodeAffectingHead: opts.LastCodeAffectingHead,
-			Message:               opts.Message,
-			Author:                opts.Author,
-			Resolved:              opts.Resolved,
-			Timeout:               opts.Timeout,
-			CallerWaitSeconds:     opts.CallerWaitSeconds,
-			Detach:                opts.Detach,
-			SessionTransitionFunc: opts.SessionTransitionFunc,
-			RunID:                 opts.RunID,
+			Workspace:               opts.Workspace,
+			ShipmentID:              opts.ShipmentID,
+			FeatureID:               opts.FeatureID,
+			MergeSHA:                opts.MergeSHA,
+			ClosureMode:             opts.ClosureMode,
+			LastCodeAffectingHead:   opts.LastCodeAffectingHead,
+			Message:                 opts.Message,
+			Author:                  opts.Author,
+			Resolved:                opts.Resolved,
+			Timeout:                 opts.Timeout,
+			CallerWaitSeconds:       opts.CallerWaitSeconds,
+			Detach:                  opts.Detach,
+			ApplyLinkedDispositions: opts.NativeShipOnly,
+			SessionTransitionFunc:   opts.SessionTransitionFunc,
+			RunID:                   opts.RunID,
 		})
 	}
 
@@ -396,7 +406,7 @@ func runSafeCloseBundle(ctx context.Context, opts CloseBundleOptions, classifica
 	}
 	for _, memberID := range members {
 		operation++
-		argv := []string{resolved.Path, "archive", memberID}
+		argv := []string{resolved.Path, "archive", memberID, "--no-update-check"}
 		result, execErr := runCloseBundleExec(ctx, execFn, opts.Workspace, resolved.Path, argv)
 		if execErr != nil || result.ExitCode != 0 {
 			return fail(formatExecFailure("archive member", argv, result, execErr))
@@ -406,8 +416,8 @@ func runSafeCloseBundle(ctx context.Context, opts CloseBundleOptions, classifica
 		}
 	}
 	for _, argv := range [][]string{
-		{resolved.Path, "move", opts.ShipmentID, "--status", "shipped"},
-		{resolved.Path, "archive", opts.ShipmentID},
+		{resolved.Path, "move", opts.ShipmentID, "--no-update-check", "--status", "shipped"},
+		{resolved.Path, "archive", opts.ShipmentID, "--no-update-check"},
 	} {
 		operation++
 		result, execErr := runCloseBundleExec(ctx, execFn, opts.Workspace, resolved.Path, argv)

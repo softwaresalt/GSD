@@ -14,6 +14,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/softwaresalt/GSD/internal/backlogroot"
 	"github.com/softwaresalt/GSD/internal/bundle"
 	"github.com/softwaresalt/GSD/internal/ops"
 )
@@ -108,6 +109,8 @@ func RenderSelf(ctx context.Context, workspace string, opts RenderSelfOptions) (
 	}
 	scope := LoadToolScopeContext(source)
 	models, authoritative := config["model_routing"].(map[string]any)
+	backlogCfg, _ := config["backlog"].(map[string]any)
+	backlogitOwnsStorage := backlogCfg["tool"] == "backlogit" || registry["tool_name"] == "backlogit"
 	overrides, _ := config["overrides"].(map[string]any)
 	vars := deriveTemplateVariablesContext(ctx, root, manifest, config, profile, registry, authoritative)
 	recorded, _ := manifest["variables_used"].(map[string]any)
@@ -183,6 +186,9 @@ func RenderSelf(ctx context.Context, workspace string, opts RenderSelfOptions) (
 		actualRel, err := filepath.Rel(root, dest)
 		if err != nil {
 			return report, fmt.Errorf("resolve output %s: %w", rel, err)
+		}
+		if backlogitOwnsStorage && (backlogroot.IsStoragePath(rel) || backlogroot.IsStoragePath(filepath.ToSlash(actualRel))) {
+			return report, fmt.Errorf("render-self cannot generate Backlogit-owned artifact %s", rel)
 		}
 		if protectedSelfOutput(rel) || protectedSelfOutput(filepath.ToSlash(actualRel)) {
 			return report, fmt.Errorf("refusing to render over workspace input %s", rel)

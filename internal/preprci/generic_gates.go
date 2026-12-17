@@ -12,6 +12,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/softwaresalt/GSD/internal/backlogroot"
 	"github.com/softwaresalt/GSD/internal/frontmatter"
 	"github.com/softwaresalt/GSD/internal/gates"
 	"github.com/softwaresalt/GSD/internal/ops"
@@ -71,10 +72,7 @@ func RunGenericCIGates(ctx context.Context, workspace, mergeBase string) (Generi
 		if pathAttrs.text == "unset" {
 			continue
 		}
-		isMarkdown := strings.EqualFold(filepath.Ext(rel), ".md") &&
-			!strings.HasPrefix(rel, ".backlogit/") &&
-			!strings.HasPrefix(rel, "references/")
-		if isMarkdown || managedLineText(pathAttrs) {
+		if markdownGatePath(rel) || managedLineText(pathAttrs) {
 			filtered = append(filtered, rel)
 		}
 	}
@@ -149,7 +147,7 @@ func CheckPendingMarkdown(ctx context.Context, workspace string) error {
 
 func markdownGatePath(rel string) bool {
 	return strings.EqualFold(filepath.Ext(rel), ".md") &&
-		!strings.HasPrefix(rel, ".backlogit/") && !strings.HasPrefix(rel, "references/")
+		!backlogroot.IsStoragePath(rel) && !strings.HasPrefix(rel, "references/")
 }
 
 func validatedGenericMergeBase(raw string) (string, error) {

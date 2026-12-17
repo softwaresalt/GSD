@@ -1554,20 +1554,47 @@ func ApplyLinkedDeliberationDispositions(workspace, shipmentID, targetTerminalSt
 func ApplyBacklogitDeliberationPlan(ctx context.Context, workspace, root, binary string, plan DispositionPlanResult, run func(context.Context, ops.ExecSpec) (ops.ExecResult, error)) (DispositionPlanResult, error) {
 	plan.DryRun = false
 	for i, entry := range plan.Entries {
+		fail := func(err error) (DispositionPlanResult, error) {
+			entry.Action, entry.Outcome, entry.ReasonCode = DeliberationActionApplyFailed, LinkedOutcomeRetainedReadError, "apply_failed"
+			entry.Reason = err.Error()
+			plan.Entries[i] = entry
+			for j := i + 1; j < len(plan.Entries); j++ {
+				next := &plan.Entries[j]
+				if next.Action == "transition_and_archive" || next.Action == "repair_archived_metadata" {
+					next.Action, next.Outcome, next.ReasonCode = DeliberationActionNotApplied, LinkedOutcomeRetainedReadError, "not_applied_after_failure"
+					next.Reason = fmt.Sprintf("earlier disposition for %s failed", entry.DeliberationID)
+				}
+			}
+			return plan, err
+		}
 		var commands [][]string
 		switch entry.Action {
 		case "transition_and_archive":
-			commands = [][]string{
-				{"move", entry.DeliberationID, "--status", entry.TargetStatus},
-				{"archive", entry.DeliberationID},
+			// Older plans use presentation labels such as Harvested. The CLI
+			// uses lifecycle enums, and already terminal native states stay intact.
+			switch entry.CurrentStatus {
+			case "done", "accepted", "rejected":
+				entry.TargetStatus = entry.CurrentStatus
+			default:
+				if TerminalDeliberationStatuses[entry.TargetStatus] {
+					entry.TargetStatus = "done"
+				}
 			}
+			if entry.CurrentStatus == "queued" {
+				// Backlogit's transition graph requires activation before completion.
+				commands = append(commands, []string{"move", entry.DeliberationID, "--status", "active"})
+			}
+			if entry.CurrentStatus != entry.TargetStatus {
+				commands = append(commands, []string{"move", entry.DeliberationID, "--status", entry.TargetStatus})
+			}
+			commands = append(commands, []string{"archive", entry.DeliberationID})
 		case "repair_archived_metadata":
 			commands = [][]string{{"reconcile", entry.DeliberationID, "--target-status", entry.TargetStatus, "--actor", "ship", "--reason", entry.Reason}}
 		default:
 			continue
 		}
 		if !deliberationIDRe.MatchString(entry.DeliberationID) {
-			return plan, fmt.Errorf("invalid linked deliberation ID %q", entry.DeliberationID)
+			return fail(fmt.Errorf("invalid linked deliberation ID %q", entry.DeliberationID))
 		}
 		for _, command := range commands {
 			argv := append([]string{binary, "--cwd", workspace, "--no-update-check"}, command...)
@@ -1576,19 +1603,19 @@ func ApplyBacklogitDeliberationPlan(ctx context.Context, workspace, root, binary
 				Env: SanitizedGitEnv(), MaxOutputBytes: 1 << 20,
 			})
 			if err != nil {
-				return plan, fmt.Errorf("backlogit %s %s: %w", command[0], entry.DeliberationID, err)
+				return fail(fmt.Errorf("backlogit %s %s: %w", command[0], entry.DeliberationID, err))
 			}
 			if result.ExitCode != 0 {
 				diagnostic := strings.TrimSpace(string(result.Stderr))
 				if diagnostic == "" {
 					diagnostic = strings.TrimSpace(string(result.Stdout))
 				}
-				return plan, fmt.Errorf("backlogit %s %s exited %d: %.1000s", command[0], entry.DeliberationID, result.ExitCode, diagnostic)
+				return fail(fmt.Errorf("backlogit %s %s exited %d: %.1000s", command[0], entry.DeliberationID, result.ExitCode, diagnostic))
 			}
 		}
 		location, file, fm := LocateItemFile(root, entry.DeliberationID)
 		if location != "archive" || fm["status"] != "archived" || fm["archived_status"] != entry.TargetStatus {
-			return plan, fmt.Errorf("backlogit did not archive %s with archived_status %q (location=%s, status=%v, archived_status=%v)", entry.DeliberationID, entry.TargetStatus, location, fm["status"], fm["archived_status"])
+			return fail(fmt.Errorf("backlogit did not archive %s with archived_status %q (location=%s, status=%v, archived_status=%v)", entry.DeliberationID, entry.TargetStatus, location, fm["status"], fm["archived_status"]))
 		}
 		entry.Location, entry.FilePath, entry.CurrentStatus = location, file, "archived"
 		entry.ArchivedStatus = &entry.TargetStatus

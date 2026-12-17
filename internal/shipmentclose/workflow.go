@@ -892,20 +892,21 @@ func executeShipSubprocessDefault(argv []string, cwd string, timeout time.Durati
 
 // RunCascadeCloseOptions configures a mutating or detached cascade-close run.
 type RunCascadeCloseOptions struct {
-	Workspace             string
-	ShipmentID            string
-	FeatureID             string
-	MergeSHA              string
-	ClosureMode           string
-	LastCodeAffectingHead string
-	Message               string
-	Author                string
-	Resolved              ResolvedBinary
-	Timeout               int
-	CallerWaitSeconds     *int
-	Detach                bool
-	SessionTransitionFunc func(context.Context) error
-	RunID                 string
+	Workspace               string
+	ShipmentID              string
+	FeatureID               string
+	MergeSHA                string
+	ClosureMode             string
+	LastCodeAffectingHead   string
+	Message                 string
+	Author                  string
+	Resolved                ResolvedBinary
+	Timeout                 int
+	CallerWaitSeconds       *int
+	Detach                  bool
+	ApplyLinkedDispositions bool
+	SessionTransitionFunc   func(context.Context) error
+	RunID                   string
 }
 
 // RunCascadeClose executes the mutating (attached or detached) cascade-close workflow.
@@ -1115,6 +1116,9 @@ func RunCascadeClose(opts RunCascadeCloseOptions) CascadeCloseOutcome {
 	}
 
 	shipArgv := []string{opts.Resolved.Path, "shipment", "ship", opts.ShipmentID, "--sha", commandSHA, "--message", opts.Message, "--author", opts.Author}
+	if opts.ApplyLinkedDispositions {
+		shipArgv = append(shipArgv, "--no-update-check")
+	}
 	invokingRecord := map[string]any{
 		"schema_version":      1,
 		"run_id":              runID,
@@ -1327,6 +1331,18 @@ func executeSupervisedClose(s cascadeRunState) CascadeCloseOutcome {
 		}
 	}
 
+	var applied *gates.DispositionPlanResult
+	if !timedOut && rc == 0 && bundle.Passed && opts.ApplyLinkedDispositions {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeout)*time.Second)
+		result, err := gates.ApplyBacklogitDeliberationPlan(ctx, opts.Workspace, storageRoot, opts.Resolved.Path, delibPlan, ops.ExecFixedArgv)
+		cancel()
+		applied = &result
+		if err != nil {
+			bundle.Passed = false
+			bundle.FailureDiagnosisCode = "LINKED_DELIBERATION_DISPOSITION_FAILED"
+			bundle.Summary = shapeCloseBundleOutput("apply linked deliberations: "+err.Error(), opts.Workspace)
+		}
+	}
 	postVerdict := "fail"
 	if !timedOut && rc == 0 && bundle.Passed {
 		postVerdict = "pass"
@@ -1368,6 +1384,9 @@ func executeSupervisedClose(s cascadeRunState) CascadeCloseOutcome {
 	}
 	applyClosureIdentity(postCloseRecord, opts.ClosureMode, shipArgv[5], s.supersedesRunID)
 	post := postCloseRecord["post_close"].(map[string]any)
+	if applied != nil {
+		post["linked_deliberation_disposition"] = applied.ToMap()
+	}
 	if postVerdict == "pass" && opts.SessionTransitionFunc != nil {
 		pendingPath, pendingErr := persistPendingCascadeTransition(opts, postCloseRecord, journal, jDir, nil)
 		if pendingErr != nil {

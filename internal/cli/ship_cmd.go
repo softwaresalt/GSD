@@ -30,6 +30,7 @@ const shipUsage = `Usage:
   gsd ship verify --shipment ID [--task ID | --linux-ci] [--session-id ID]
   gsd ship close SHIPMENT [--feature ID] [--dry-run] [--session-id ID]
                          [--merge-sha COMMIT | --anchor-sha COMMIT]
+                         [--allow-cascade --operator-reason REASON]
 
 All commands accept --workspace PATH and --json or --format toon|json|text.
 Start and verify also accept --base REF (default main).
@@ -56,7 +57,8 @@ func runShip(args []string, stdout, stderr io.Writer) int {
 			values["--owner-pid"] = true
 		} else {
 			values["--feature"], values["--merge-sha"], values["--anchor-sha"] = true, true, true
-			bools["--dry-run"] = true
+			values["--operator-reason"] = true
+			bools["--dry-run"], bools["--allow-cascade"] = true, true
 		}
 	case "verify":
 		values["--shipment"], values["--task"], values["--base"] = true, true, true
@@ -265,7 +267,7 @@ func claimWorkspaceShipment(ctx context.Context, workspace, shipment string) err
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	result, err := ops.ExecFixedArgv(ctx, ops.ExecSpec{
-		Allowlist: []string{binary.Path}, Argv: []string{binary.Path, "shipment", "claim", shipment},
+		Allowlist: []string{binary.Path}, Argv: []string{binary.Path, "--cwd", workspace, "--no-update-check", "shipment", "claim", shipment},
 		Dir: workspace, WorkspaceRoot: workspace, Env: gates.SanitizedGitEnv(),
 		MaxOutputBytes: 64 << 10,
 	})
@@ -372,6 +374,12 @@ func shipClose(ctx context.Context, workspace, shipment, sessionID string, flags
 	merge, anchor := flags.values["--merge-sha"], flags.values["--anchor-sha"]
 	if dryRun {
 		args = append(args, "--dry-run")
+	}
+	if flags.bools["--allow-cascade"] {
+		args = append(args, "--allow-cascade")
+	}
+	if reason := flags.values["--operator-reason"]; reason != "" {
+		args = append(args, "--operator-reason", reason)
 	}
 	if mode == "combined" && merge != "" {
 		report.check("close_proof", nil, errors.New("combined mode closes in-branch; use --anchor-sha instead of --merge-sha"))

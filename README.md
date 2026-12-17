@@ -165,6 +165,13 @@ After a harness is installed, the primary user-facing lifecycle entrypoints are:
 
 These are workflow aliases, not separate pipelines, over the existing Orchestrator workflow. They do not bypass Stage, Ship, the backlog model, or shipment policies. `feature-flow-parallel` does not authorize parallel implementation branches/worktrees; the only extra worktree exception is explicit Stage spike/research investigation with no implementation, template/source/config mutation, shipment claim, PR preparation, or Ship execution. `feature-flow-dark` is not a safety bypass: P-001, P-009, P-014, P-016, P-017, required checks, telemetry, and closure still apply.
 
+For a Backlogit workspace, `gsd ship close <shipment> --dry-run` previews
+whether the installed engine can close the shipment with a verified cascade.
+To authorize that path, run `gsd ship close <shipment> --allow-cascade
+--operator-reason "<reason>"`. If the classifier or engine check cannot prove
+that path is safe, the command refuses before changing shipment members. GSD
+never substitutes a filesystem edit or a generic move to `shipped`.
+
 ## Documentation
 
 | Document | Description |
