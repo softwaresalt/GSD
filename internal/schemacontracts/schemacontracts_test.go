@@ -673,6 +673,7 @@ func TestCheckpointSchemaPaths(t *testing.T) {
 	want := []string{
 		"checkpoints/autoharness-checkpoint-legacy/1.0.0.schema.json",
 		"checkpoints/checkpoint-amendment/1.0.0.schema.json",
+		"checkpoints/checkpoint-amendment/1.1.0.schema.json",
 		"checkpoints/checkpoint-disposition/1.0.0.schema.json",
 		"checkpoints/checkpoint-repair-attestation/1.0.0.schema.json",
 		"checkpoints/gsd-checkpoint/0.0.0.schema.json",

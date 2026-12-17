@@ -338,7 +338,8 @@ Live `checkpoints/` targets remain forbidden. The operation is CLI-only (`MCP: f
 is non-mutating, `--apply` writes an append-only
 `.gsd/checkpoints/amendments/<backlog_root_name>/`, and `--supersede` is permitted
 only with `--apply` for an explicit replacement chain. Re-applying identical
-amendments is idempotent. A replacement records its immediate predecessor hash
+amendments is idempotent. A replacement with a historical anchor uses schema
+`1.1.0` and records its immediate predecessor hash
 separately from any immutable historical amendment hash, so later replacements
 do not require deleting the historical record. The amendment auto-computes and binds the original target's
 raw-byte SHA-256, records its source schema and terminal projection, and must

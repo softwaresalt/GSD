@@ -84,6 +84,7 @@ func TestCheckpointCatalogPinningAndSchemaContinuity(t *testing.T) {
 	expected := []string{
 		".gsd/schemas/checkpoints/autoharness-checkpoint-legacy/1.0.0.schema.json",
 		".gsd/schemas/checkpoints/checkpoint-amendment/1.0.0.schema.json",
+		".gsd/schemas/checkpoints/checkpoint-amendment/1.1.0.schema.json",
 		".gsd/schemas/checkpoints/checkpoint-disposition/1.0.0.schema.json",
 		".gsd/schemas/checkpoints/checkpoint-repair-attestation/1.0.0.schema.json",
 		".gsd/schemas/checkpoints/gsd-checkpoint/0.0.0.schema.json",

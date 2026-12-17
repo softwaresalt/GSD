@@ -18,6 +18,7 @@ func TestCheckpointCatalogPinningAndSchemaContinuity(t *testing.T) {
 	schemaPins := map[string]string{
 		"schemas/checkpoints/autoharness-checkpoint-legacy/1.0.0.schema.json": "92a8829c221085792c89e37961cc44b616116bf15970084ad2c87a0085a5cfb9",
 		"schemas/checkpoints/checkpoint-amendment/1.0.0.schema.json":          "75b30daa346c67da44d36fb8df513aeb7fd13a49322ada213cf033e722d18cef",
+		"schemas/checkpoints/checkpoint-amendment/1.1.0.schema.json":          "4126a83289550efa9463f27388d2002eca156da3ac4e6dda7246001ba7e3854d",
 		"schemas/checkpoints/checkpoint-disposition/1.0.0.schema.json":        "48a9e32912c3a9d83b22d624bce0d1fa82118a79cc8442bc9fe63b9fe7bb2e80",
 		"schemas/checkpoints/checkpoint-repair-attestation/1.0.0.schema.json": "97e12d0d3c6ff51a544228fc200160795a1611bb8b03154444a77fde0a4ad2b1",
 		"schemas/checkpoints/gsd-checkpoint/0.0.0.schema.json":                "9ca38a5e18551820bfa69751f4e5645efd71b0f3f66b0f569ed4086cbdafc903",

@@ -206,6 +206,7 @@ func Amend(ctx context.Context, workspace string, req AmendRequest) ops.Operatio
 			candidate.TargetCompatibilityView = existingRecord.TargetCompatibilityView
 			candidate.SupersedesAmendmentSHA256 = existingRecord.SupersedesAmendmentSHA256
 			candidate.HistoricalAmendmentSHA256 = existingRecord.HistoricalAmendmentSHA256
+			candidate.SchemaVersion = existingRecord.SchemaVersion
 			if reflect.DeepEqual(candidate, existingRecord) {
 				return append([]byte(nil), existing...), true, nil
 			}
@@ -214,6 +215,7 @@ func Amend(ctx context.Context, workspace string, req AmendRequest) ops.Operatio
 			}
 			if legacyExists {
 				candidate.HistoricalAmendmentSHA256 = sha256Hex(legacy)
+				candidate.SchemaVersion = "1.1.0"
 			}
 			candidate.AppliedAtUTC = appliedAt
 			candidate.SupersedesAmendmentSHA256 = sha256Hex(existing)
@@ -834,10 +836,7 @@ func encodeAndValidateAmendment(workspace string, record AmendmentRecord) ([]byt
 	if err := validateCanonicalAmendmentRecord(data, &record); err != nil {
 		return nil, err
 	}
-	if err := validateEmbeddedCatalogRecord(amendmentSchemaRel, data); err != nil {
-		return nil, err
-	}
-	if err := validateCatalogRecord(workspace, amendmentSchemaRel, data); err != nil {
+	if err := validateAmendmentSchema(workspace, record.SchemaVersion, data); err != nil {
 		return nil, err
 	}
 	return data, nil
@@ -845,12 +844,6 @@ func encodeAndValidateAmendment(workspace string, record AmendmentRecord) ([]byt
 
 func decodeAndValidateAmendment(workspace, targetPath string, data []byte) (AmendmentRecord, error) {
 	var record AmendmentRecord
-	if err := validateEmbeddedCatalogRecord(amendmentSchemaRel, data); err != nil {
-		return record, err
-	}
-	if err := validateCatalogRecord(workspace, amendmentSchemaRel, data); err != nil {
-		return record, err
-	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&record); err != nil {
@@ -859,11 +852,30 @@ func decodeAndValidateAmendment(workspace, targetPath string, data []byte) (Amen
 	if err := validateCanonicalAmendmentRecord(data, &record); err != nil {
 		return record, err
 	}
+	if err := validateAmendmentSchema(workspace, record.SchemaVersion, data); err != nil {
+		return record, err
+	}
 	_, expectedPath, err := canonicalAmendmentTarget(record.TargetPath)
 	if err != nil || expectedPath != targetPath {
 		return record, errors.New("amendment target_path does not match its target")
 	}
 	return record, nil
+}
+
+func validateAmendmentSchema(workspace, version string, data []byte) error {
+	var schema string
+	switch version {
+	case "1.0.0":
+		schema = amendmentSchemaRel
+	case "1.1.0":
+		schema = "checkpoint-amendment/1.1.0.schema.json"
+	default:
+		return fmt.Errorf("unsupported checkpoint amendment schema relative version %q", version)
+	}
+	if err := validateEmbeddedCatalogRecord(schema, data); err != nil {
+		return err
+	}
+	return validateCatalogRecord(workspace, schema, data)
 }
 
 func validateCanonicalAmendmentRecord(raw []byte, record *AmendmentRecord) error {
