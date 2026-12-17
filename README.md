@@ -174,8 +174,9 @@ never substitutes a filesystem edit or a generic move to `shipped`. For a
 larger shipment, `--timeout <seconds>` sets the native command's execution
 budget (30–3600 seconds).
 
-Both close commands require the workspace-owned Backlogit `v1.13.0`
-(`5d47e8d`), the release pinned in CI. An untested version or commit is
+Both close commands require a certified workspace-owned Backlogit `v1.13.0`
+build: Windows amd64 `5d47e8d` or Linux amd64 `2e0de25` (pinned in CI).
+An untested platform, version, or commit is
 refused before shipment archival; upgrade the pinned dependency and its
 integration tests together. The shipment timeout governs the Backlogit
 shipment command. Linked dispositions have a separate, bounded allowance:

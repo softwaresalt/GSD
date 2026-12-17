@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/softwaresalt/GSD/internal/backlogexec"
 	"github.com/softwaresalt/GSD/internal/gates"
 )
 
@@ -1207,6 +1208,9 @@ func TestDetachedCloseWithDispositionsHasNoSideEffects(t *testing.T) {
 }
 
 func TestNativeCloseRejectsUncertifiedEngineOrUnreadableBaselineBeforeArchival(t *testing.T) {
+	if backlogexec.CloseCommit() == "" {
+		t.Skip("this platform has no certified Backlogit close build")
+	}
 	for _, tt := range []struct {
 		name, want string
 	}{
@@ -1217,9 +1221,12 @@ func TestNativeCloseRejectsUncertifiedEngineOrUnreadableBaselineBeforeArchival(t
 			ws, queue, archive := linkedDeliberationWorkspace(t)
 			execs := stubShip(t, queue, archive)
 			if tt.name == "version drift" {
-				stubProbe(t, probeResult{version: "1.14.0", commit: "5d47e8d"})
-			} else if err := os.Mkdir(filepath.Join(filepath.Dir(queue), "stash.jsonl"), 0o700); err != nil {
-				t.Fatal(err)
+				stubProbe(t, probeResult{version: "1.14.0", commit: backlogexec.CloseCommit()})
+			} else {
+				stubProbe(t, probeResult{version: backlogexec.CloseVersion, commit: backlogexec.CloseCommit()})
+				if err := os.Mkdir(filepath.Join(filepath.Dir(queue), "stash.jsonl"), 0o700); err != nil {
+					t.Fatal(err)
+				}
 			}
 			result := RunCascadeClose(RunCascadeCloseOptions{
 				Workspace: ws, ShipmentID: "050-S", FeatureID: "050-F",
