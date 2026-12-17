@@ -440,7 +440,26 @@ func applyFixture(t *testing.T) *dlFixture {
 	t.Helper()
 	f := linkedScenario(t, strongLink, "Body\n")
 	f.item("queue", "100-DL", "deliberation", "queued", "", "DL\n")
+	if err := os.MkdirAll(filepath.Join(f.ws, ".gsd"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(f.ws, ".gsd", "config.yaml"), []byte("backlog:\n  tool: none\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	return f
+}
+
+func TestBacklogitDispositionsNeverFallBackToFileWrites(t *testing.T) {
+	f := applyFixture(t)
+	if err := os.WriteFile(filepath.Join(f.ws, ".gsd", "config.yaml"), []byte("backlog:\n  tool: backlogit\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ApplyLinkedDeliberationDispositions(f.ws, "090-S", "", false, ""); err == nil {
+		t.Fatal("apply succeeded without a workspace backlogit binary")
+	}
+	if loc, _, _ := LocateItemFile(f.root, "100-DL"); loc != "queue" {
+		t.Fatalf("deliberation was changed by fallback: location=%s", loc)
+	}
 }
 
 func applyEntry(t *testing.T, plan DispositionPlanResult, id string) (DeliberationDispositionEntry, bool) {
@@ -597,7 +616,7 @@ func TestApplyLinkedDeliberationDispositionsRejectsEmptyParsedFrontmatter(t *tes
 }
 
 func TestApplyLinkedDeliberationDispositionsStopsAfterFirstFailure(t *testing.T) {
-	f := newDLFixture(t)
+	f := applyFixture(t)
 	f.shipment("090-S", "090.001-T", "090.002-T")
 	f.item("queue", "090.001-T", "task", "done", "custom_fields:\n  source_deliberation_id: 100-DL\n", "Body\n")
 	f.item("queue", "090.002-T", "task", "done", "custom_fields:\n  source_deliberation_id: 101-DL\n", "Body\n")

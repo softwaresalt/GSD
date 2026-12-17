@@ -32,7 +32,7 @@ func TestCheckpointAmendLifecycleAndIntegrity(t *testing.T) {
 	if !preview.OK {
 		t.Fatalf("U8:CheckpointAmend:preview: %s", preview.Message)
 	}
-	amendmentAbs := filepath.Join(ws, ".backlogit", "archive", "checkpoint-amendments", targetRel+".amendment.json")
+	amendmentAbs := filepath.Join(ws, ".gsd", "checkpoints", "amendments", targetRel+".amendment.json")
 	if _, err := os.Stat(amendmentAbs); !os.IsNotExist(err) {
 		t.Fatalf("preview wrote amendment: %v", err)
 	}
@@ -44,6 +44,14 @@ func TestCheckpointAmendLifecycleAndIntegrity(t *testing.T) {
 		t.Fatalf("U8:CheckpointAmend:apply: %s", applied.Message)
 	}
 	amendmentBytes := readU8File(t, amendmentAbs)
+	if _, err := os.Stat(filepath.Join(ws, ".backlogit", "archive", "checkpoint-amendments")); !os.IsNotExist(err) {
+		t.Fatalf("amend touched historical backlog amendment namespace: %v", err)
+	}
+	report, err := Scan(ws)
+	if err != nil || report.ExitCode() != 0 || len(report.Records) != 1 ||
+		report.Records[0].AmendmentPath != ".gsd/checkpoints/amendments/old/session.json.amendment.json" {
+		t.Fatalf("scan did not apply workspace amendment: %+v, %v", report, err)
+	}
 	assertU8Bytes(t, targetAbs, targetBytes)
 
 	idempotent := Amend(t.Context(), ws, req)
@@ -97,9 +105,12 @@ func TestCheckpointAmendLifecycleAndIntegrity(t *testing.T) {
 		linkedWS := t.TempDir()
 		linkedTarget := filepath.Join(linkedWS, ".backlogit", "archive", "checkpoints", "linked.json")
 		writeU8File(t, linkedTarget, targetBytes)
-		archive := filepath.Join(linkedWS, ".backlogit", "archive")
+		parent := filepath.Join(linkedWS, ".gsd", "checkpoints")
+		if err := os.MkdirAll(parent, 0o755); err != nil {
+			t.Fatal(err)
+		}
 		outside := t.TempDir()
-		if err := os.Symlink(outside, filepath.Join(archive, "checkpoint-amendments")); err != nil {
+		if err := os.Symlink(outside, filepath.Join(parent, "amendments")); err != nil {
 			t.Skipf("directory symlinks unavailable: %v", err)
 		}
 		linked := req
@@ -118,6 +129,49 @@ func TestCheckpointAmendLifecycleAndIntegrity(t *testing.T) {
 
 	if AmendSpec().MCP {
 		t.Fatal("checkpoint amend must remain CLI-only")
+	}
+}
+
+func TestCheckpointAmendSupersedesLegacyReadOnly(t *testing.T) {
+	ws := t.TempDir()
+	targetPath := "archive/checkpoints/legacy.json"
+	writeU8File(t, filepath.Join(ws, ".backlogit", targetPath), []byte(`{"schema_version":1,"status":"active","resume_hint":"old"}`))
+	req := AmendRequest{
+		TargetPath: targetPath, Overlay: AmendmentOverlay{Status: "resolved"},
+		Actor: "ship", Reason: "historical amendment", Assumptions: []string{"reviewed"},
+		AppliedAtUTC: "2026-12-03T23:00:00Z", Preview: true,
+	}
+	preview := Amend(t.Context(), ws, req)
+	if !preview.OK {
+		t.Fatal(preview.Message)
+	}
+	target := filepath.Join(ws, ".backlogit", targetPath)
+	record := AmendmentRecord{
+		SchemaID: "checkpoint-amendment", SchemaVersion: "1.0.0",
+		TargetPath: targetPath, TargetSHA256: u8SHA256(readU8File(t, target)),
+		TargetRecordType: "checkpoint", SourceSchemaID: "gsd-checkpoint-v1",
+		TargetCompatibilityView: string(CompatArchivedUnresolved), Overlay: req.Overlay,
+		Assumptions: req.Assumptions, Actor: req.Actor, AppliedAtUTC: req.AppliedAtUTC, Reason: req.Reason,
+	}
+	legacyBytes, err := encodeAndValidateAmendment(ws, record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := filepath.Join(ws, ".backlogit", legacyAmendmentDir, "legacy.json.amendment.json")
+	writeU8File(t, legacy, legacyBytes)
+	req.Preview, req.Apply = false, true
+	if outcome := Amend(t.Context(), ws, req); outcome.Outcome != OutcomeAmendNoop {
+		t.Fatalf("identical historical amendment should not be copied: %+v", outcome)
+	}
+	req.Overlay.Status, req.Supersede = "abandoned", true
+	if outcome := Amend(t.Context(), ws, req); !outcome.OK {
+		t.Fatalf("supersede historical amendment: %+v", outcome)
+	}
+	assertU8Bytes(t, legacy, legacyBytes)
+	rep, err := Scan(ws)
+	if err != nil || rep.ExitCode() != 0 || len(rep.Records) != 1 ||
+		rep.Records[0].NormalizedStatus != "abandoned" || rep.Records[0].AmendmentPath != amendmentDir+"/legacy.json.amendment.json" {
+		t.Fatalf("superseding amendment not selected: %+v, %v", rep, err)
 	}
 }
 

@@ -421,14 +421,19 @@ func runSafeCloseBundle(ctx context.Context, opts CloseBundleOptions, classifica
 	if err := verifyArchiveDeletionBound(ctx, execFn, opts.Workspace); err != nil {
 		return fail(err)
 	}
+	appliedDeliberations, err := gates.ApplyBacklogitDeliberationPlan(ctx, opts.Workspace, storageRoot, resolved.Path, delibPlan, execFn)
+	if err != nil {
+		return fail(fmt.Errorf("apply linked deliberation dispositions: %w", err))
+	}
 	if err := verifySafeCloseFinalState(opts, storageRoot, members, preClose); err != nil {
 		return fail(err)
 	}
 	record["phase"] = "post_close"
 	record["mutation_state"] = "complete"
 	record["post_close"] = map[string]any{
-		"postcondition_verdict": "pass",
-		"session_transition":    "pending",
+		"postcondition_verdict":           "pass",
+		"session_transition":              "pending",
+		"linked_deliberation_disposition": appliedDeliberations.ToMap(),
 		"bundle": map[string]any{
 			"verification_mode": "safe_close_verify_after_each",
 			"operations":        operation,

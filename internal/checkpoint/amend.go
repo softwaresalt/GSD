@@ -29,6 +29,8 @@ const (
 	OutcomeAmendNoop      = "CHECKPOINT_AMEND_NOOP"
 
 	amendmentSchemaRel = "checkpoint-amendment/1.0.0.schema.json"
+	amendmentDir       = ".gsd/checkpoints/amendments"
+	legacyAmendmentDir = "archive/checkpoint-amendments"
 )
 
 var testHookBeforeAmendPublication func()
@@ -45,7 +47,7 @@ type AmendmentOverlay struct {
 	Provenance map[string]any `json:"provenance,omitempty"`
 }
 
-// AmendmentRecord is the append-only record written beside archived checkpoints.
+// AmendmentRecord is a compatibility record for an archived checkpoint.
 type AmendmentRecord struct {
 	SchemaID                  string           `json:"schema_id"`
 	SchemaVersion             string           `json:"schema_version"`
@@ -157,12 +159,17 @@ func Amend(ctx context.Context, workspace string, req AmendRequest) ops.Operatio
 		Reason:                  req.Reason,
 		Note:                    req.Note,
 	}
-	amendmentRel := pathpkg.Join("archive", "checkpoint-amendments", targetRel+".amendment.json")
+	amendmentRel := pathpkg.Join(amendmentDir, targetRel+".amendment.json")
+	legacyRel := pathpkg.Join(legacyAmendmentDir, targetRel+".amendment.json")
 	if _, err := encodeAndValidateAmendment(workspace, record); err != nil {
 		return refuse(string(TokenAmendmentIntegrityFailed), "authored amendment is invalid: %v", err)
 	}
-	if err := inspectOutputPath(root, amendmentRel, req.Apply); err != nil {
+	if err := inspectOutputPath(workspace, amendmentRel, req.Apply); err != nil {
 		return refuse(CodePathRejected, "amendment output rejected: %v", err)
+	}
+	legacy, legacyExists, err := readOptionalAmendment(root, legacyRel)
+	if err != nil {
+		return refuse(CodePathRejected, "historical amendment rejected: %v", err)
 	}
 
 	evaluate := func(existing []byte, exists bool) ([]byte, bool, error) {
@@ -203,15 +210,23 @@ func Amend(ctx context.Context, workspace string, req AmendRequest) ops.Operatio
 	}
 
 	if req.Preview {
-		existing, exists, err := readOptionalAmendment(root, amendmentRel)
+		existing, exists, err := readOptionalAmendment(workspace, amendmentRel)
 		if err != nil {
 			return refuse(CodePathRejected, "existing amendment rejected: %v", err)
+		}
+		useLegacy := !exists && legacyExists
+		if useLegacy {
+			existing, exists = legacy, true
 		}
 		encoded, noop, err := evaluate(existing, exists)
 		if err != nil {
 			return refuse(string(TokenAmendmentIntegrityFailed), "%v", err)
 		}
-		data, err := amendmentResultData(req.TargetPath, amendmentRel, encoded, targetHash, noop)
+		resultPath := amendmentRel
+		if noop && useLegacy {
+			resultPath = legacyRel
+		}
+		data, err := amendmentResultData(req.TargetPath, resultPath, encoded, targetHash, noop)
 		if err != nil {
 			return refuse(string(TokenAmendmentIntegrityFailed), "preview result encoding failed: %v", err)
 		}
@@ -224,25 +239,59 @@ func Amend(ctx context.Context, workspace string, req AmendRequest) ops.Operatio
 	if err != nil {
 		return refuse(string(TokenAmendmentIntegrityFailed), "decision evidence rejected: %v", err)
 	}
-	casResult, err := ops.CASWriteWithBackoff(ctx, root, amendmentRel, ops.CASBackoffConfig{
+	guardPaths = append(guardPaths, legacyRel)
+	if legacyExists {
+		guardHashes[legacyRel] = sha256Hex(legacy)
+	} else {
+		guardAbsent[legacyRel] = true
+	}
+	backlogRel, err := filepath.Rel(workspace, root)
+	if err != nil {
+		return refuse(CodePathRejected, "resolve checkpoint store relative to workspace: %v", err)
+	}
+	for i, guard := range guardPaths {
+		rebased := pathpkg.Join(filepath.ToSlash(backlogRel), guard)
+		guardPaths[i] = rebased
+		if hash, ok := guardHashes[guard]; ok {
+			delete(guardHashes, guard)
+			guardHashes[rebased] = hash
+		}
+		if guardAbsent[guard] {
+			delete(guardAbsent, guard)
+			guardAbsent[rebased] = true
+		}
+	}
+	legacyNoop := false
+	casResult, err := ops.CASWriteWithBackoff(ctx, workspace, amendmentRel, ops.CASBackoffConfig{
 		MaxReadBytes:          scanLimits.MaxBytes,
 		BeforeCheck2:          testHookBeforeAmendPublication,
 		AdditionalGuards:      guardPaths,
+		ReadOnlyGuards:        true,
 		AdditionalGuardSHA256: guardHashes,
 		AdditionalGuardAbsent: guardAbsent,
 	}, func(pre ops.FilePreState) ([]byte, error) {
-		encoded, isNoop, err := evaluate(pre.RawBytes, pre.Exists)
+		existing, exists := pre.RawBytes, pre.Exists
+		useLegacy := !exists && legacyExists
+		if useLegacy {
+			existing, exists = legacy, true
+		}
+		encoded, isNoop, err := evaluate(existing, exists)
 		if err != nil {
 			return nil, err
 		}
 		noop = isNoop
+		legacyNoop = useLegacy && isNoop
 		if isNoop {
 			return nil, ops.ErrCASNoop
 		}
 		return encoded, nil
 	})
 	if err == nil && noop {
-		data, resultErr := amendmentResultData(req.TargetPath, amendmentRel, casResult.RawBytes, targetHash, true)
+		resultPath, resultBytes := amendmentRel, casResult.RawBytes
+		if legacyNoop {
+			resultPath, resultBytes = legacyRel, legacy
+		}
+		data, resultErr := amendmentResultData(req.TargetPath, resultPath, resultBytes, targetHash, true)
 		if resultErr != nil {
 			return refuse(string(TokenAmendmentIntegrityFailed), "idempotent result encoding failed: %v", resultErr)
 		}

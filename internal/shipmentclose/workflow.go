@@ -222,12 +222,6 @@ func ValidateTimeout(timeout int) (int, error) {
 	return timeout, nil
 }
 
-// ResolvedBinary describes the resolved backlogit executable and its SHA-256 digest.
-type ResolvedBinary struct {
-	Path   string `json:"path"`
-	SHA256 string `json:"sha256"`
-}
-
 // ResolveBacklogitBinaryFunc is an injectable seam for locating the backlogit binary.
 var ResolveBacklogitBinaryFunc = resolveBacklogitBinaryDefault
 
