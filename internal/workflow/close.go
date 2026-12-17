@@ -16,7 +16,17 @@ import (
 	"github.com/softwaresalt/GSD/internal/shipmentclose"
 )
 
+// RunCloseBundle runs the legacy close-bundle command.
 func RunCloseBundle(args []string, stdout, stderr io.Writer) int {
+	return runCloseBundleCommand(args, false, stdout, stderr)
+}
+
+// RunWorkspaceCloseBundle runs close-bundle with the workspace-pinned backlog tool.
+func RunWorkspaceCloseBundle(args []string, stdout, stderr io.Writer) int {
+	return runCloseBundleCommand(args, true, stdout, stderr)
+}
+
+func runCloseBundleCommand(args []string, local bool, stdout, stderr io.Writer) int {
 	values := map[string]string{}
 	flags := map[string]bool{}
 	valueFlags := map[string]bool{
@@ -29,6 +39,7 @@ func RunCloseBundle(args []string, stdout, stderr io.Writer) int {
 		"--allow-cascade": true, "--require-cascade-approval": true,
 		"--reanchor-in-branch": true, "--allow-reanchor": true, "--in-branch": true,
 		"--delta-proof-passed": true, "--review-proof-passed": true, "--json": true,
+		"--dry-run": true,
 	}
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
@@ -72,7 +83,7 @@ func RunCloseBundle(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if featureID == "" {
-		featureID, err = workflowShipmentFeatureID(workspace, shipmentID)
+		featureID, err = ShipmentFeatureID(workspace, shipmentID)
 		if err != nil {
 			writef(stderr, "resolve shipment feature: %v\n", err)
 			return 2
@@ -93,7 +104,11 @@ func RunCloseBundle(args []string, stdout, stderr io.Writer) int {
 			return 2
 		}
 	}
-	resolved, err := shipmentclose.ResolveBacklogitBinaryFunc(workspace)
+	resolveBinary := shipmentclose.ResolveBacklogitBinaryFunc
+	if local {
+		resolveBinary = shipmentclose.ResolveWorkspaceBacklogit
+	}
+	resolved, err := resolveBinary(workspace)
 	if err != nil {
 		writef(stderr, "resolve backlogit: %v\n", err)
 		return 2
@@ -105,13 +120,21 @@ func RunCloseBundle(args []string, stdout, stderr io.Writer) int {
 	closureMode := ""
 	if flags["--in-branch"] {
 		closureMode = "in_branch"
-	} else if mergeSHA == "" {
+	} else if mergeSHA == "" && !flags["--dry-run"] {
 		writeln(stderr, "split close-bundle requires --merge-sha merge proof")
 		return 2
 	}
-	if err := verifyCloseBundleWorkflowSession(ctx, workspace, shipmentID, effectiveSessionID, closureMode, mergeSHA); err != nil {
-		writef(stderr, "session verification: %v\n", err)
-		return 2
+	if !flags["--dry-run"] {
+		if err := verifyCloseBundleWorkflowSession(ctx, workspace, shipmentID, effectiveSessionID, closureMode, mergeSHA); err != nil {
+			writef(stderr, "session verification: %v\n", err)
+			return 2
+		}
+		if local && mergeSHA != "" {
+			if err := verifyWorkspaceCloseMerge(ctx, workspace, mergeSHA); err != nil {
+				writef(stderr, "merge proof: %v\n", err)
+				return 2
+			}
+		}
 	}
 	lastCodeAffectingHead := values["--last-code-affecting-head"]
 	if closureMode == "in_branch" && lastCodeAffectingHead == "" {
@@ -127,8 +150,9 @@ func RunCloseBundle(args []string, stdout, stderr io.Writer) int {
 		AnchorSHA:        values["--anchor-sha"],
 		DeltaProofPassed: flags["--delta-proof-passed"], ReviewProofPassed: flags["--review-proof-passed"],
 		Resolved: resolved, Timeout: timeout,
+		DryRun: flags["--dry-run"],
 	}
-	if flags["--in-branch"] {
+	if !opts.DryRun && flags["--in-branch"] {
 		validatedClosureHead := ""
 		if !flags["--reanchor-in-branch"] {
 			validatedClosureHead, err = precheckInBranchWorkflowReviewReceipt(
@@ -289,7 +313,8 @@ func RunCompactContextCheck(args []string, stdout, stderr io.Writer) int {
 	return EmitValue(result, format, stdout, stderr)
 }
 
-func workflowShipmentFeatureID(workspace, shipmentID string) (string, error) {
+// ShipmentFeatureID resolves the root feature associated with a shipment.
+func ShipmentFeatureID(workspace, shipmentID string) (string, error) {
 	backlog, err := backlogroot.Resolve(workspace, nil)
 	if err != nil {
 		return "", err
@@ -328,6 +353,52 @@ func workflowShipmentFeatureID(workspace, shipmentID string) (string, error) {
 		}
 	}
 	return "", fmt.Errorf("shipment %s has no parent feature", shipmentID)
+}
+
+func verifyWorkspaceCloseMerge(ctx context.Context, workspace, sha string) error {
+	if !ValidCommitSHA(sha) {
+		return errors.New("merge proof must be a full lowercase commit SHA")
+	}
+	rows, err := workflowGitOutput(ctx, workspace, "--no-replace-objects", "rev-list", "--parents", "-n", "1", sha)
+	if err != nil {
+		return err
+	}
+	if len(strings.Fields(rows)) < 3 {
+		return errors.New("merge proof is not a merge commit")
+	}
+	_, err = workflowGitOutput(ctx, workspace, "--no-replace-objects", "merge-base", "--is-ancestor", sha, "HEAD")
+	return err
+}
+
+// PrePRCloseAnchor returns the verified code commit for an in-branch close
+// without treating a later operational evidence commit as the code anchor.
+func PrePRCloseAnchor(ctx context.Context, workspace, shipment string) (string, error) {
+	if !workflowShipmentPattern.MatchString(shipment) {
+		return "", errors.New("invalid shipment ID")
+	}
+	var receipt workflowPrePRReceipt
+	err := readWorkflowBoundedReceiptJSON(workspace, filepath.Join(".gsd", "runtime", "receipts", "pre-pr", shipment+".json"), &receipt)
+	if err != nil {
+		return "", fmt.Errorf("read pre-PR receipt for close anchor: %w", err)
+	}
+	head, err := ResolveCommit(ctx, workspace, "HEAD")
+	if err != nil {
+		return "", err
+	}
+	if !receipt.Passed || receipt.SkippedRubber || receipt.SchemaVersion != "1.0.0" || receipt.ShipmentID != shipment ||
+		!workflowReceiptHeadIsAncestor(ctx, workspace, receipt.HeadSHA, head) {
+		return "", errors.New("pre-PR receipt does not attest this shipment and code ancestry")
+	}
+	if receipt.HeadSHA != head {
+		oid, err := CodeTreeOID(ctx, workspace, head)
+		if err != nil {
+			return "", err
+		}
+		if oid != receipt.CodeTreeOID {
+			return "", errors.New("code changed since the passing pre-PR receipt")
+		}
+	}
+	return receipt.HeadSHA, nil
 }
 
 func FormatCascadeCloseJSON(mode string, outcome shipmentclose.CascadeCloseOutcome) map[string]any {

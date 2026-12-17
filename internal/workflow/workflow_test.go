@@ -2108,7 +2108,7 @@ func TestCloseBundleResolvesFeatureFromManifest(t *testing.T) {
 	if err := os.WriteFile(shipment, []byte(raw), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	got, err := workflowShipmentFeatureID(workspace, "249-S")
+	got, err := ShipmentFeatureID(workspace, "249-S")
 	if err != nil {
 		t.Fatal(err)
 	}

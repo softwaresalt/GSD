@@ -32,6 +32,9 @@ but not overwritten. The artifact fields `mode: custom` and `template_source`
 require manifest schema version `1.3.0`; older versions remain readable without
 those fields. Use `--check` to detect drift without writing, and
 `gsd verify-workspace --workspace .` to validate the installed harness.
+The checkout's Stage and Ship mirrors use `templates/self-install/agents/`
+to preserve dogfood-specific custody and recovery rules separately from the
+portable agent templates.
 
 Keep universal guardrails small. Scope domain instructions with `applyTo` and
 make the skills that need them explicitly read them at the relevant step.
@@ -53,6 +56,20 @@ backlogit owns backlog traceability: work item IDs, statuses, dependencies, comm
 agent-engram remains the structural/graph ingestion consumer. It may ingest emitted epoch JSONL or roll-ups, but `internal/telemetry/` must not import agent-engram, CozoDB, eval, gates, install/tune, `verify_workspace`, or `schema_contracts`.
 
 ## Execution Lifecycle
+
+Stage and Ship prefer the coarse lifecycle commands: `gsd stage verify`,
+`gsd ship start`, `gsd ship verify`, and `gsd ship close`. They compose the
+existing policy gates and state transitions without having the agent run each
+one separately. The [gates reference](gates-reference.md#coarse-lifecycle-commands)
+describes their inputs and the legacy commands that remain available.
+
+`internal/review` owns review evidence, governance, and fix planning; it uses
+`internal/ops` for file, path, and subprocess operations. `internal/workflow`
+owns task and pre-PR verification, receipt lineage, and test lanes. Passing
+receipts under `.gsd/runtime/receipts/` are local and untracked. Their
+`code_tree_oid` is a digest of committed Git entries excluding operational
+backlog, closure, memory, and review evidence. A descendant commit with the
+same code tree can reuse verification when the other receipt checks still pass.
 
 Ship captures a pre-execution context using `gsd telemetry begin` immediately after task claim and before implementation. The context carries a stable epoch ID, correlation fields, and optional `WorkSizingSnapshot`. At close, Ship records with `gsd telemetry record --context-ref`, preserving the same epoch ID and context digest while adding close-time roll-up metrics.
 

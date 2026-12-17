@@ -92,7 +92,7 @@ func parseWorkflowRunner(command string) ([]string, error) {
 }
 
 func workflowPrePRRunner(workspace, requested string, requestedProvided bool) ([]string, error) {
-	configured, err := workflowConfiguredTestCommand(workspace)
+	configured, err := ConfiguredTestCommand(workspace)
 	if err != nil {
 		return nil, err
 	}
@@ -131,7 +131,8 @@ func workflowArgvEqual(actual, expected []string) bool {
 	return true
 }
 
-func workflowConfiguredTestCommand(workspace string) (string, error) {
+// ConfiguredTestCommand returns the workspace's test runner command.
+func ConfiguredTestCommand(workspace string) (string, error) {
 	const rel = ".gsd/workspace-profile.yaml"
 	profilePath, err := ops.ResolveContainedPath(workspace, rel)
 	if err != nil {

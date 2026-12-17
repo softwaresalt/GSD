@@ -160,6 +160,35 @@ func TestRunCloseBundlePreservesPostMergeAdmissionOnMain(t *testing.T) {
 	}
 }
 
+func TestCloseBundleDryRunDoesNotMutate(t *testing.T) {
+	workspace := t.TempDir()
+	prepareCloseAdmissionWorkspace(t, workspace, []string{"242.001-T"})
+	out := RunCloseBundle(context.Background(), CloseBundleOptions{
+		Workspace: workspace, ShipmentID: "242-S", FeatureID: "242-F", DryRun: true,
+		SelectClosePath: func(gates.CascadeEligibilityResult) gates.ClosePathSelection {
+			return gates.ClosePathSelection{SelectedClosePath: gates.ClosePathCascade}
+		},
+		Exec: func(context.Context, ops.ExecSpec) (ops.ExecResult, error) {
+			t.Fatal("dry-run attempted a backlog mutation")
+			return ops.ExecResult{}, os.ErrInvalid
+		},
+		SessionTransitionFunc: func(context.Context) error {
+			t.Fatal("dry-run attempted to transition the session")
+			return os.ErrInvalid
+		},
+	})
+	if out.ExitCode != ExitOK || !out.DryRun || out.SelectedClosePath == nil || *out.SelectedClosePath != gates.ClosePathSafeClose {
+		t.Fatalf("close preview = %+v, want a non-mutating safe-close selection", out)
+	}
+	evidence, err := BuildEvidencePath(workspace, "242-S", "242-F")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(evidence); !os.IsNotExist(err) {
+		t.Fatalf("dry-run should not publish close evidence: %v", err)
+	}
+}
+
 func TestSafeCloseVerifyAfterEachHaltsOnDrift(t *testing.T) {
 	workspace := t.TempDir()
 	prepareCloseAdmissionWorkspace(t, workspace, []string{"242.001-T", "242.002-T"})
