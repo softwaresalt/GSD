@@ -132,6 +132,7 @@ jobs:
       - name: Run Go vet and test suite
         env:
           GSD_TEST_BACKLOGIT: ${{ runner.temp }}/bin/backlogit
+          GSD_REQUIRE_PUBLISHED_LINUX_BACKLOGIT: 'true'
         run: |
           go vet ./...
           go test -v -count=1 ./...

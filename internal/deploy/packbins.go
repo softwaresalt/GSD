@@ -26,7 +26,6 @@ import (
 	"github.com/softwaresalt/GSD/internal/backlogexec"
 	"github.com/softwaresalt/GSD/internal/backlogroot"
 	"github.com/softwaresalt/GSD/internal/bundle"
-	"github.com/softwaresalt/GSD/internal/gates"
 	"github.com/softwaresalt/GSD/internal/ops"
 )
 
@@ -292,12 +291,15 @@ func ProvisionSelectedPackBinaries(ctx context.Context, workspace string, opts I
 			}
 			var commit string
 			if packID == "backlogit" && backlogexec.CloseBaselineSupported() {
-				installedVersion, commit, _, err = gates.ProbeBacklogitVersionCLI(presentPath, 5*time.Second)
+				installedVersion, commit, err = probeInstalledBacklogit(ctx, workspaceAbs, presentPath)
 			} else {
 				installedVersion, err = probePackBinaryVersion(ctx, workspaceAbs, presentPath)
 			}
 			if err != nil {
 				return nil, fmt.Errorf("probe %s %s: %w", packID, presentPath, err)
+			}
+			if err := ctx.Err(); err != nil {
+				return nil, err
 			}
 			minVersion := dist.MinSupportedVersion
 			if packID == "backlogit" {
@@ -330,6 +332,10 @@ func ProvisionSelectedPackBinaries(ctx context.Context, workspace string, opts I
 					}
 					staged := filepath.Join(adoptDir, platformPackExecutableName(dist.BinaryName))
 					if err := copyFile(presentPath, staged, 0o755); err != nil {
+						_ = os.RemoveAll(adoptDir)
+						return nil, err
+					}
+					if err := ctx.Err(); err != nil {
 						_ = os.RemoveAll(adoptDir)
 						return nil, err
 					}
@@ -547,16 +553,7 @@ func packProbeEnvironment() []string {
 }
 
 func probePackBinaryVersion(ctx context.Context, workspace, binaryPath string) (string, error) {
-	probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	result, err := ops.ExecFixedArgv(probeCtx, ops.ExecSpec{
-		Allowlist:      []string{binaryPath},
-		Argv:           []string{binaryPath, "--version"},
-		Dir:            workspace,
-		Env:            packProbeEnvironment(),
-		WorkspaceRoot:  workspace,
-		MaxOutputBytes: 1 << 20,
-	})
+	result, err := runPackVersionProbe(ctx, workspace, binaryPath, "--version")
 	if err != nil {
 		return "", err
 	}
@@ -569,6 +566,48 @@ func probePackBinaryVersion(ctx context.Context, workspace, binaryPath string) (
 		return "", errors.New("pack --version output did not contain a SemVer")
 	}
 	return bundle.NormalizeSemver(match), nil
+}
+
+func probeInstalledBacklogit(ctx context.Context, workspace, binaryPath string) (string, string, error) {
+	result, err := runPackVersionProbe(ctx, workspace, binaryPath, "version", "--no-update-check", "--format", "json")
+	if err != nil {
+		return "", "", err
+	}
+	if result.ExitCode != 0 {
+		// Older releases only provide --version. Without a build identity they
+		// may be upgraded, but cannot pass certified retention.
+		version, err := probePackBinaryVersion(ctx, workspace, binaryPath)
+		if err != nil {
+			return "", "", fmt.Errorf("Backlogit identity exited %d and legacy version probe failed: %w", result.ExitCode, err)
+		}
+		return version, "", nil
+	}
+	var identity struct {
+		Version string `json:"version"`
+		Current string `json:"current"`
+		Commit  string `json:"commit"`
+	}
+	if err := json.Unmarshal(result.Stdout, &identity); err != nil {
+		return "", "", fmt.Errorf("decode Backlogit identity: %w", err)
+	}
+	version := strings.TrimSpace(identity.Version)
+	if version == "" {
+		version = strings.TrimSpace(identity.Current)
+	}
+	return version, strings.TrimSpace(identity.Commit), nil
+}
+
+func runPackVersionProbe(ctx context.Context, workspace, binaryPath string, args ...string) (ops.ExecResult, error) {
+	probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	return ops.ExecFixedArgv(probeCtx, ops.ExecSpec{
+		Allowlist:      []string{binaryPath},
+		Argv:           append([]string{binaryPath}, args...),
+		Dir:            workspace,
+		Env:            packProbeEnvironment(),
+		WorkspaceRoot:  workspace,
+		MaxOutputBytes: 1 << 20,
+	})
 }
 
 func packAPIBase(opts InstallOptions, repo string) string {
@@ -1096,6 +1135,9 @@ func provisionPackBinary(ctx context.Context, workspace, binDir, stageDir string
 		return ProvisionedBinaryReport{}, fmt.Errorf("validate %s executable: %w", packID, err)
 	}
 	if err := os.Chmod(stagedBinary, 0o755); err != nil {
+		return ProvisionedBinaryReport{}, err
+	}
+	if err := ctx.Err(); err != nil {
 		return ProvisionedBinaryReport{}, err
 	}
 	replaced, err := ActivateSidecarBinaryLocked(binDir, dist.BinaryName, stagedBinary)

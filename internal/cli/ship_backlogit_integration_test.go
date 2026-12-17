@@ -17,7 +17,10 @@ import (
 	"github.com/softwaresalt/GSD/internal/gates"
 )
 
-const testBacklogitProbeTimeout = 5 * time.Second
+const (
+	testBacklogitProbeTimeout = 5 * time.Second
+	requireLinuxBacklogitEnv  = "GSD_REQUIRE_PUBLISHED_LINUX_BACKLOGIT"
+)
 
 var (
 	errTestBacklogitMissing  = errors.New("test Backlogit fixture is missing")
@@ -71,11 +74,13 @@ func TestShipRealBacklogitFixture(t *testing.T) {
 	binary := installTestBacklogit(t)
 	ws := filepath.Dir(filepath.Dir(binary))
 	version, commit, _, err := gates.ProbeBacklogitVersionCLI(binary, testBacklogitProbeTimeout)
-	if err != nil || version != "1.13.0" ||
-		(commit != "2e0de25" && !(runtime.GOOS == "windows" && commit == "5d47e8d")) {
-		t.Fatalf("copied Backlogit fixture reports %q (%q): %v", version, commit, err)
+	if err != nil {
+		t.Fatalf("probe copied Backlogit fixture: %v", err)
 	}
-	if os.Getenv("GITHUB_ACTIONS") == "true" && (runtime.GOOS != "linux" || commit != "2e0de25") {
+	if err := backlogexec.VerifyCloseBaseline(version, commit); err != nil {
+		t.Fatalf("validate copied Backlogit fixture: %v", err)
+	}
+	if os.Getenv(requireLinuxBacklogitEnv) == "true" && (runtime.GOOS != "linux" || runtime.GOARCH != "amd64" || commit != "2e0de25") {
 		t.Fatalf("expected the published Linux Backlogit build in hosted CI, got %s/%s (%s)", runtime.GOOS, runtime.GOARCH, commit)
 	}
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
@@ -138,7 +143,10 @@ func testBacklogitSourceLabel(explicit string) string {
 func installTestBacklogit(t *testing.T) string {
 	t.Helper()
 	explicit := strings.TrimSpace(os.Getenv("GSD_TEST_BACKLOGIT"))
-	required := os.Getenv("GITHUB_ACTIONS") == "true"
+	required := os.Getenv(requireLinuxBacklogitEnv) == "true"
+	if required && explicit == "" {
+		t.Fatal("published Linux Backlogit required: GSD_TEST_BACKLOGIT is unset")
+	}
 	if explicit == "" && !required && !backlogexec.CloseBaselineSupported() {
 		t.Skipf("Backlogit close baseline is unsupported on %s/%s", runtime.GOOS, runtime.GOARCH)
 	}

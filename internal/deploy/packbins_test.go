@@ -22,6 +22,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/softwaresalt/GSD/internal/jsonschema"
 	"github.com/softwaresalt/GSD/internal/ops"
@@ -107,9 +108,14 @@ func TestProvisionSelectedPackBinariesOffline(t *testing.T) {
 
 func compilePackVersionBinary(t *testing.T, version string) string {
 	t.Helper()
+	return compilePackProbeProgram(t, fmt.Sprintf("package main\nimport \"fmt\"\nfunc main(){fmt.Println(%q)}\n", version))
+}
+
+func compilePackProbeProgram(t *testing.T, program string) string {
+	t.Helper()
 	srcDir := t.TempDir()
 	src := filepath.Join(srcDir, "main.go")
-	if err := os.WriteFile(src, []byte(fmt.Sprintf("package main\nimport \"fmt\"\nfunc main(){fmt.Println(%q)}\n", version)), 0o600); err != nil {
+	if err := os.WriteFile(src, []byte(program), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	out := filepath.Join(srcDir, platformPackExecutableName("pack-probe"))
@@ -227,6 +233,23 @@ func TestProvisionSelectedPackBinariesVerifiesDownloadAndScopesToken(t *testing.
 		}
 	}
 	backlog.BaselineSHA256[assetFileName] = strings.TrimPrefix(digest, "sha256:")
+	target := filepath.Join(ws, ".bin", platformPackExecutableName("backlogit"))
+	if err := os.Mkdir(filepath.Dir(target), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	legacy := compilePackProbeProgram(t, `package main
+import ("fmt"; "os")
+func main() {
+	if len(os.Args) == 2 && os.Args[1] == "--version" {
+		fmt.Println("backlogit 1.0.0")
+		return
+	}
+	os.Exit(1)
+}
+`)
+	if err := copyFile(legacy, target, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	reports, err := ProvisionSelectedPackBinaries(context.Background(), ws, InstallOptions{
 		PackReleaseBaseURL: api.URL,
 		PackAuthToken:      "loopback-token",
@@ -237,7 +260,7 @@ func TestProvisionSelectedPackBinariesVerifiesDownloadAndScopesToken(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(reports) != 1 || reports[0].Action != "installed" || reports[0].Version != "1.13.0" {
+	if len(reports) != 1 || reports[0].Action != "upgraded" || reports[0].Version != "1.13.0" {
 		t.Fatalf("unexpected provision report: %+v", reports)
 	}
 	raw, err := os.ReadFile(filepath.Join(ws, ".bin", platformPackExecutableName("backlogit")))
@@ -249,6 +272,48 @@ func TestProvisionSelectedPackBinariesVerifiesDownloadAndScopesToken(t *testing.
 	}
 	if !redirected.Load() || sinkSawAuth.Load() {
 		t.Fatalf("redirect=%v sink saw Authorization=%v", redirected.Load(), sinkSawAuth.Load())
+	}
+}
+
+func TestBacklogitIdentityProbeHonorsCallerCancellation(t *testing.T) {
+	ws := t.TempDir()
+	ready := filepath.Join(ws, "probe-ready")
+	probe := compilePackProbeProgram(t, fmt.Sprintf(`package main
+import ("os"; "time")
+func main() {
+	if err := os.WriteFile(%q, nil, 0600); err != nil {
+		os.Exit(1)
+	}
+	time.Sleep(10 * time.Second)
+}
+`, ready))
+	binary := filepath.Join(ws, platformPackExecutableName("backlogit"))
+	if err := copyFile(probe, binary, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, _, err := probeInstalledBacklogit(ctx, ws, binary)
+		done <- err
+	}()
+	deadline := time.After(5 * time.Second)
+	for {
+		if _, err := os.Stat(ready); err == nil {
+			break
+		} else if !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		select {
+		case <-deadline:
+			t.Fatal("identity probe did not start")
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	cancel()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("probe cancellation was lost: %v", err)
 	}
 }
 
