@@ -97,6 +97,61 @@ func RunGenericCIGates(ctx context.Context, workspace, mergeBase string) (Generi
 	return report, nil
 }
 
+// CheckPendingMarkdown validates the index and worktree versions independently.
+func CheckPendingMarkdown(ctx context.Context, workspace string) error {
+	git := func(args ...string) ([]byte, error) {
+		result, err := ops.ExecFixedArgv(ctx, ops.ExecSpec{
+			Allowlist: []string{"git"}, Argv: append([]string{"git", "--no-optional-locks"}, args...),
+			Dir: workspace, WorkspaceRoot: workspace, Env: gates.SanitizedGitEnv(),
+			MaxOutputBytes: genericGateMaxBlobBytes,
+		})
+		if err != nil {
+			return nil, err
+		}
+		if result.ExitCode != 0 {
+			return nil, fmt.Errorf("git %s: %s", args[0], RedactOutput(result.Stderr))
+		}
+		return result.Stdout, nil
+	}
+	for _, layer := range []struct {
+		name string
+		args []string
+	}{
+		{"staged", []string{"diff", "--cached", "--name-only", "--no-renames", "--diff-filter=ACMTU", "-z", "--"}},
+		{"unstaged", []string{"diff", "--name-only", "--no-renames", "--diff-filter=ACMTU", "-z", "--"}},
+		{"untracked", []string{"ls-files", "--others", "--exclude-standard", "-z", "--"}},
+	} {
+		list, err := git(layer.args...)
+		if err != nil {
+			return fmt.Errorf("%s documents: %w", layer.name, err)
+		}
+		for _, path := range bytes.Split(list, []byte{0}) {
+			rel := string(path)
+			if !markdownGatePath(rel) {
+				continue
+			}
+			var data []byte
+			if layer.name == "staged" {
+				data, err = git("cat-file", "blob", ":"+rel)
+			} else {
+				data, _, err = ops.ReadContainedReviewFile(workspace, rel, genericGateMaxBlobBytes)
+			}
+			if err == nil {
+				err = checkMarkdown([]string{rel}, map[string][]byte{rel: data})
+			}
+			if err != nil {
+				return fmt.Errorf("%s document %q: %w", layer.name, rel, err)
+			}
+		}
+	}
+	return nil
+}
+
+func markdownGatePath(rel string) bool {
+	return strings.EqualFold(filepath.Ext(rel), ".md") &&
+		!strings.HasPrefix(rel, ".backlogit/") && !strings.HasPrefix(rel, "references/")
+}
+
 func validatedGenericMergeBase(raw string) (string, error) {
 	mergeBase := strings.TrimSpace(raw)
 	if mergeBase == "" {
@@ -111,13 +166,10 @@ func validatedGenericMergeBase(raw string) (string, error) {
 func checkMarkdown(paths []string, blobs map[string][]byte) error {
 	seen := map[string]bool{}
 	for _, rel := range paths {
-		if seen[rel] || strings.HasPrefix(rel, ".backlogit/") || strings.HasPrefix(rel, "references/") {
+		if seen[rel] || !markdownGatePath(rel) {
 			continue
 		}
 		seen[rel] = true
-		if !strings.EqualFold(filepath.Ext(rel), ".md") {
-			continue
-		}
 		data, ok := blobs[rel]
 		if !ok {
 			continue

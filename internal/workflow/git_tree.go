@@ -307,6 +307,13 @@ func CodeTreeOID(ctx context.Context, workspace, head string) (string, error) {
 	if !workflowHex40.MatchString(head) {
 		return "", errors.New("code tree requires a resolved commit SHA")
 	}
+	roots, err := review.ResolveReviewProseRoots(workspace)
+	if err != nil {
+		return "", fmt.Errorf("resolve code tree evidence roots: %w", err)
+	}
+	backlogRoots := UniqueStrings(append([]string{".backlog", ".backlogit"}, roots.BacklogRoots...))
+	evidenceRoots := UniqueStrings(append(slices.Clone(backlogRoots), roots.DocsClosureRoot,
+		path.Join(roots.DocsRoot, "memory"), path.Join(roots.DocsRoot, "reviews")))
 	raw, err := workflowGitOutputBytes(ctx, workspace, "--no-replace-objects", "ls-tree", "-r", "-z", "--full-tree", head, "--")
 	if err != nil {
 		return "", fmt.Errorf("read code tree: %w", err)
@@ -323,7 +330,7 @@ func CodeTreeOID(ctx context.Context, workspace, head string) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		if entry.Mode == "100644" && codeTreeEvidenceMarkdown(rel) {
+		if entry.Mode == "100644" && codeTreeEvidenceMarkdown(rel, evidenceRoots) {
 			entries[rel] = entry
 			candidates = append(candidates, rel)
 		}
@@ -340,18 +347,16 @@ func CodeTreeOID(ctx context.Context, workspace, head string) (string, error) {
 			}
 		}
 	}
-	_, _ = digest.Write([]byte("gsd-code-tree-v2\x00"))
+	_, _ = digest.Write([]byte("gsd-code-tree-v3\x00" + strings.Join(evidenceRoots, "\x00") + "\x00"))
 	for _, row := range rows {
 		if len(row) == 0 {
 			continue
 		}
 		rel, entry, _ := workflowParseGitTreeEntry(row) // All rows were validated above.
 		if entry.Mode == "100644" {
-			switch rel {
-			case ".backlog/stash.jsonl", ".backlog/archive/stash.jsonl", ".backlogit/stash.jsonl", ".backlogit/archive/stash.jsonl":
-				continue
-			}
-			if prose[rel] {
+			if prose[rel] || slices.ContainsFunc(backlogRoots, func(root string) bool {
+				return rel == path.Join(root, "stash.jsonl") || rel == path.Join(root, "archive", "stash.jsonl")
+			}) {
 				continue
 			}
 		}
@@ -361,12 +366,16 @@ func CodeTreeOID(ctx context.Context, workspace, head string) (string, error) {
 	return hex.EncodeToString(digest.Sum(nil)), nil
 }
 
-func codeTreeEvidenceMarkdown(rel string) bool {
+func codeTreeEvidenceMarkdown(rel string, roots []string) bool {
 	if filepath.Ext(rel) != ".md" {
 		return false
 	}
-	for _, root := range []string{".backlog/", ".backlogit/", "docs/closure/", "docs/memory/", "docs/reviews/"} {
-		if strings.HasPrefix(rel, root) {
+	first, _, _ := strings.Cut(rel, "/")
+	if slices.Contains([]string{"cmd", "internal", "templates", ".github", ".gsd", "schemas", "scripts"}, first) {
+		return false
+	}
+	for _, root := range roots {
+		if root != "" && strings.HasPrefix(rel, root+"/") {
 			return true
 		}
 	}

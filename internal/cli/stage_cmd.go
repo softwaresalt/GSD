@@ -62,6 +62,9 @@ func runStage(args []string, stdout, stderr io.Writer) int {
 		if runErr == nil && !quality.Pass {
 			runErr = errors.New(strings.Join(quality.Errors, "; "))
 		}
+		if runErr == nil {
+			runErr = preprci.CheckPendingMarkdown(ctx, workspace)
+		}
 		report.check("frontmatter_and_markdown", nil, runErr)
 	} else {
 		report.check("frontmatter_and_markdown", nil, err)

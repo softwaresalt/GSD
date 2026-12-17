@@ -21,6 +21,7 @@ func TestCodeTreeOIDAndPrePRReceiptReuse(t *testing.T) {
 	if err != nil || len(oid) != 64 {
 		t.Fatalf("initial code tree OID = %q, %v", oid, err)
 	}
+
 	receipt := workflowPrePRReceipt{
 		Passed: true, SchemaVersion: "1.0.0", ShipmentID: "17-S",
 		HeadSHA: head, CodeTreeOID: oid, CodeTreeDigest: "legacy",
@@ -62,5 +63,29 @@ func TestCodeTreeOIDAndPrePRReceiptReuse(t *testing.T) {
 				t.Fatalf("pre-PR receipt reusable = %t, %v, want %t", reused, err, want)
 			}
 		})
+	}
+}
+
+func TestCodeTreeOIDRespectsConfiguredEvidenceRoots(t *testing.T) {
+	root := t.TempDir()
+	mustWorkflowGit(t, root, "init", "-q")
+	mustWorkflowGit(t, root, "config", "user.name", "test")
+	mustWorkflowGit(t, root, "config", "user.email", "test@example.invalid")
+	writeWorkflowHarnessFile(t, root, ".gsd/config.yaml", "docs:\n  root: knowledge\n  subdirectories:\n    closure: outcomes\nbacklog:\n  directory: work-items\n")
+	mustWorkflowGit(t, root, "add", ".")
+	mustWorkflowGit(t, root, "commit", "-qm", "config")
+	ctx := context.Background()
+	initial, err := CodeTreeOID(ctx, root, mustWorkflowGit(t, root, "rev-parse", "HEAD"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"knowledge/memory/run.md", "knowledge/outcomes/note.md", "work-items/stash.jsonl"} {
+		writeWorkflowHarnessFile(t, root, path, "# Evidence\n")
+	}
+	mustWorkflowGit(t, root, "add", ".")
+	mustWorkflowGit(t, root, "commit", "-qm", "evidence only")
+	next, err := CodeTreeOID(ctx, root, mustWorkflowGit(t, root, "rev-parse", "HEAD"))
+	if err != nil || next != initial {
+		t.Fatalf("configured evidence changed the code tree: %q -> %q (%v)", initial, next, err)
 	}
 }

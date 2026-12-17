@@ -35,6 +35,31 @@ func TestStageVerifyRejectsAmbiguousBacklog(t *testing.T) {
 	}
 }
 
+func TestStageVerifyRejectsInvalidPendingMarkdown(t *testing.T) {
+	root := topoFixture(t, "main", "")
+	for _, layer := range []string{"untracked", "staged", "unstaged"} {
+		t.Run(layer, func(t *testing.T) {
+			rel := layer + ".md"
+			if layer == "unstaged" {
+				holdWriteFile(t, root, rel, "# Valid\n")
+				mustReviewWorkflowGit(t, root, "add", rel)
+			}
+			holdWriteFile(t, root, rel, "---\nvalue: [bad\n---\n# Invalid\n")
+			if layer == "staged" {
+				mustReviewWorkflowGit(t, root, "add", rel)
+				holdWriteFile(t, root, rel, "# Valid working copy\n")
+			}
+			var out, diagnostics bytes.Buffer
+			rc := Run([]string{"stage", "verify", "--workspace", root, "--json"}, &out, &diagnostics)
+			if rc != 1 || !strings.Contains(out.String(), layer+" document") {
+				t.Fatalf("stage accepted invalid %s content: exit %d: %s %s", layer, rc, &out, &diagnostics)
+			}
+			holdWriteFile(t, root, rel, "# Valid\n")
+			mustReviewWorkflowGit(t, root, "add", rel)
+		})
+	}
+}
+
 func TestShipStartTopologyRejectsWrongPreClaimBranch(t *testing.T) {
 	root := topoFixture(t, "main", "    implementation_branch: feat/nine\n")
 	report := lifecycleReport{}

@@ -33,7 +33,7 @@ These commands accept `--workspace PATH` and either `--json` or
 
 | Command | What it does |
 | --- | --- |
-| `gsd stage verify [--shipment ID] [--plan PATH]` | Checks frontmatter and Markdown on the candidate diff, self-install render drift, backlog DAG readiness, and plan cadence when a plan is supplied. Does not authorize a claim. |
+| `gsd stage verify [--shipment ID] [--plan PATH]` | Checks frontmatter and Markdown on the committed diff and pending documents, self-install render drift, backlog DAG readiness, and plan cadence when a plan is supplied. Does not authorize a claim. |
 | `gsd ship start SHIPMENT [--session-id ID]` | Validates branch and topology, verifies or acquires a Ship lease, claims a queued shipment, and refreshes the test graph. An already-active target is not claimed again. Checkpoint recovery still requires its existing approval path. |
 | `gsd ship verify --shipment ID [--task ID \| --linux-ci]` | Runs selective checks over a task's File Budget, or the pre-PR lanes plus workspace hygiene and pre-review detectors for the entire shipment. Detector findings are reported as review signals. |
 | `gsd ship close SHIPMENT [--feature ID] [--dry-run]` | Selects the normal SAFE_CLOSE path and reports compaction thresholds without running compaction. Supply `--anchor-sha` for in-branch closure or `--merge-sha` for post-merge closure when the lease does not already record the proof. `--dry-run` previews without closing. Cascade approval and reanchor remain on `gsd shipment close-bundle`. |
