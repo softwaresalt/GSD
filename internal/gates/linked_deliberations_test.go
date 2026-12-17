@@ -481,6 +481,23 @@ func TestFileOnlyDeliberationDispositionsIgnoreLeftoverBacklogit(t *testing.T) {
 	}
 }
 
+func TestFileDispositionAcceptsManualAdapterCustomRoot(t *testing.T) {
+	f := applyFixture(t)
+	custom := filepath.Join(f.ws, "backlog")
+	if err := os.Rename(f.root, custom); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(f.ws, ".gsd", "config.yaml"), []byte("backlog:\n  tool: manual\n  directory: backlog\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, dryRun := range []bool{true, false} {
+		plan, err := ApplyLinkedDeliberationDispositions(f.ws, "090-S", "", dryRun, custom)
+		if err != nil || len(plan.Entries) != 1 || (plan.AppliedCount == 0) != dryRun {
+			t.Fatalf("custom-root disposition dry-run=%v: %+v, %v", dryRun, plan, err)
+		}
+	}
+}
+
 func TestBacklogitDeliberationPlanCommandsAndFailure(t *testing.T) {
 	tests := []struct {
 		name, action, location, current, target, observed string
@@ -492,6 +509,8 @@ func TestBacklogitDeliberationPlanCommandsAndFailure(t *testing.T) {
 		}},
 		{"terminal", "transition_and_archive", "queue", "accepted", "Harvested", "accepted", 0,
 			[][]string{{"archive", "100-DL"}}},
+		{"explicit target differs from terminal", "transition_and_archive", "queue", "rejected", "accepted", "", 1,
+			[][]string{{"move", "100-DL", "--status", "accepted"}}},
 		{"repair", "repair_archived_metadata", "archive", "archived", "rejected", "rejected", 0,
 			[][]string{{"reconcile", "100-DL", "--target-status", "rejected", "--actor", "ship", "--reason", "fixture reason"}}},
 		{"partial transition", "transition_and_archive", "queue", "queued", "done", "", 2,
@@ -542,6 +561,10 @@ func TestBacklogitDeliberationPlanCommandsAndFailure(t *testing.T) {
 			}
 			got := result.Entries[0]
 			switch tt.name {
+			case "explicit target differs from terminal":
+				if err == nil || got.Action != DeliberationActionApplyFailed || got.CurrentStatus != "rejected" {
+					t.Fatalf("unsupported target transition was not refused: %+v, %v", result, err)
+				}
 			case "partial transition":
 				if err == nil || got.Action != DeliberationActionApplyFailed || got.CurrentStatus != "active" ||
 					got.Location != "queue" || !strings.Contains(got.Reason, "transition refused") ||
@@ -596,7 +619,7 @@ func TestBacklogitDispositionRequiresCurrentManifestProvenance(t *testing.T) {
 						if err := os.Remove(filepath.Join(f.root, "queue", "100-DL.md")); err != nil {
 							t.Fatal(err)
 						}
-						f.item("archive", "100-DL", "deliberation", "archived", "archived_from: queue\narchived_status: accepted\n", "Decision\n")
+						f.item("archive", "100-DL", "deliberation", "archived", "archived_from: .backlogit/queue/100-DL.md\narchived_status: accepted\n", "Decision\n")
 					default:
 						t.Fatalf("unexpected command %v", args)
 					}

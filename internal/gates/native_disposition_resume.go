@@ -5,16 +5,19 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"path/filepath"
+	"strings"
 )
 
 // NativeDispositionState records the identity and lifecycle of a linked record.
 type NativeDispositionState struct {
-	Location       string `json:"location"`
-	Status         string `json:"status"`
-	ArchivedStatus string `json:"archived_status,omitempty"`
-	ArchivedFrom   string `json:"archived_from,omitempty"`
-	ContentSHA256  string `json:"content_sha256"`
-	RecordSHA256   string `json:"record_sha256"`
+	Location               string `json:"location"`
+	Status                 string `json:"status"`
+	ArchivedStatus         string `json:"archived_status,omitempty"`
+	ArchivedFrom           string `json:"archived_from,omitempty"`
+	ContentSHA256          string `json:"content_sha256"`
+	ReconcileContentSHA256 string `json:"reconcile_content_sha256"`
+	RecordSHA256           string `json:"record_sha256"`
 }
 
 // ObserveNativeDisposition reads a record and hashes its stable metadata and body.
@@ -30,10 +33,18 @@ func ObserveNativeDisposition(root, id string) (NativeDispositionState, error) {
 	if err != nil || len(fields) == 0 {
 		return NativeDispositionState{}, fmt.Errorf("cannot read deliberation %s: %v", id, err)
 	}
-	payload, err := json.Marshal(struct {
-		Fields map[string]any
-		Body   string
-	}{dispositionStableFields(fields), body})
+	hashContent := func(fields map[string]any) (string, error) {
+		payload, err := json.Marshal(struct {
+			Fields map[string]any
+			Body   string
+		}{fields, body})
+		return nativeDispositionSHA(payload), err
+	}
+	content, err := hashContent(dispositionStableFields(fields))
+	if err != nil {
+		return NativeDispositionState{}, err
+	}
+	reconcileContent, err := hashContent(dispositionReconcileFields(fields))
 	if err != nil {
 		return NativeDispositionState{}, err
 	}
@@ -46,7 +57,7 @@ func ObserveNativeDisposition(root, id string) (NativeDispositionState, error) {
 	archivedFrom, _ := metadata["archived_from"].(string)
 	return NativeDispositionState{
 		Location: location, Status: status, ArchivedStatus: archivedStatus, ArchivedFrom: archivedFrom,
-		ContentSHA256: nativeDispositionSHA(payload), RecordSHA256: record,
+		ContentSHA256: content, ReconcileContentSHA256: reconcileContent, RecordSHA256: record,
 	}, nil
 }
 
@@ -70,7 +81,7 @@ func nativeDispositionSHA(payload []byte) string {
 
 // ResumeNativeDisposition binds a pending operation to proven observed bytes.
 // Only an in-flight item may be in an intermediate state.
-func ResumeNativeDisposition(entry DeliberationDispositionEntry, before, now NativeDispositionState, inFlight bool) (DeliberationDispositionEntry, bool, error) {
+func ResumeNativeDisposition(root string, entry DeliberationDispositionEntry, before, now NativeDispositionState, inFlight bool) (DeliberationDispositionEntry, bool, error) {
 	entry.plannedSHA256 = now.RecordSHA256
 	if before == now {
 		return entry, false, nil
@@ -78,16 +89,20 @@ func ResumeNativeDisposition(entry DeliberationDispositionEntry, before, now Nat
 	bad := func() (DeliberationDispositionEntry, bool, error) {
 		return entry, false, fmt.Errorf("deliberation %s changed outside the recorded disposition", entry.DeliberationID)
 	}
-	if !inFlight || before.ContentSHA256 != now.ContentSHA256 {
+	sameContent := before.ContentSHA256 == now.ContentSHA256
+	if entry.Action == "repair_archived_metadata" {
+		sameContent = before.ReconcileContentSHA256 != "" && before.ReconcileContentSHA256 == now.ReconcileContentSHA256
+	}
+	if !inFlight || !sameContent {
 		return bad()
 	}
 	target := nativeDispositionTarget(entry)
 	if now.Location == "archive" && now.Status == "archived" && now.ArchivedStatus == target {
 		provenance := before.ArchivedFrom
-		if provenance == "" && entry.Action == "transition_and_archive" {
-			provenance = before.Location
+		if entry.Action == "transition_and_archive" {
+			provenance = nativeDispositionQueuePath(root, entry.DeliberationID)
 		}
-		if now.ArchivedFrom != provenance {
+		if normalizeNativeProvenance(now.ArchivedFrom) != normalizeNativeProvenance(provenance) {
 			return bad()
 		}
 		entry.Location, entry.CurrentStatus, entry.ArchivedStatus = now.Location, now.Status, &target
@@ -107,14 +122,20 @@ func ResumeNativeDisposition(entry DeliberationDispositionEntry, before, now Nat
 }
 
 func nativeDispositionTarget(entry DeliberationDispositionEntry) string {
-	if entry.Action == "transition_and_archive" {
+	if entry.Action == "transition_and_archive" && TerminalDeliberationStatuses[entry.TargetStatus] {
 		switch entry.CurrentStatus {
 		case "done", "accepted", "rejected":
 			return entry.CurrentStatus
 		}
-		if TerminalDeliberationStatuses[entry.TargetStatus] {
-			return "done"
-		}
+		return "done"
 	}
 	return entry.TargetStatus
+}
+
+func nativeDispositionQueuePath(root, id string) string {
+	return filepath.ToSlash(filepath.Join(filepath.Base(root), "queue", id+".md"))
+}
+
+func normalizeNativeProvenance(path string) string {
+	return strings.ReplaceAll(path, `\`, "/")
 }

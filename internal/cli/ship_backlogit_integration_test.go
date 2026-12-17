@@ -73,6 +73,19 @@ func TestShipRealBacklogitLifecycle(t *testing.T) {
 		}
 		return item.ID
 	}
+	artifactResultID := func(args ...string) string {
+		t.Helper()
+		out := backlog(args...)
+		var result struct {
+			Artifact struct {
+				ID string `json:"id"`
+			} `json:"artifact"`
+		}
+		if err := json.Unmarshal([]byte(out), &result); err != nil || result.Artifact.ID == "" {
+			t.Fatalf("Backlogit %v did not return an artifact: %v\n%s", args, err, out)
+		}
+		return result.Artifact.ID
+	}
 	gsd := func(want int, args ...string) string {
 		t.Helper()
 		var stdout, stderr bytes.Buffer
@@ -103,7 +116,14 @@ func TestShipRealBacklogitLifecycle(t *testing.T) {
 	write("value.go", "package lifecycle\n\nconst Value = 0\n")
 	write("value_test.go", "package lifecycle\n\nimport \"testing\"\n\nfunc TestValue(t *testing.T) {\n\tif Value != 1 {\n\t\tt.Fatal(\"lifecycle implementation did not land\")\n\t}\n}\n")
 
-	feature := backlogID("add", "--type", "feature", "--title", "Lifecycle")
+	var stash struct {
+		ID string `json:"id"`
+	}
+	if out := backlog("stash", "add", "Plan the native lifecycle", "--kind", "feature"); json.Unmarshal([]byte(out), &stash) != nil || stash.ID == "" {
+		t.Fatalf("could not create source stash: %s", out)
+	}
+	sourceDelib := artifactResultID("deliberate", stash.ID, "--title", "Lifecycle design", "--problem-frame", "Choose the lifecycle design")
+	feature := artifactResultID("stash", "harvest", stash.ID, "--type", "feature", "--title", "Lifecycle")
 	delib := backlogID("add", "--type", "deliberation", "--title", "Adopt lifecycle", "--section", "problem-frame=Settle the lifecycle decision")
 	task := backlogID("add", "--type", "task", "--parent", feature, "--title", "Implement lifecycle",
 		"--dependencies", delib, "--section", "description=Implement the lifecycle.\n\n## File Budget\n\n- value.go")
@@ -183,6 +203,16 @@ func TestShipRealBacklogitLifecycle(t *testing.T) {
 	if loc, _, fm := gates.LocateItemFile(root, delib); loc != "queue" || fm["status"] != "queued" {
 		t.Fatalf("dependency-only deliberation was modified by close: location=%s, status=%v", loc, fm["status"])
 	}
+	provenance := ".backlog/queue/" + sourceDelib + ".md"
+	if loc, _, fm := gates.LocateItemFile(root, sourceDelib); loc != "archive" || fm["archived_status"] != "done" ||
+		fm["archived_from"] != provenance {
+		t.Fatalf("explicitly linked deliberation not archived by Backlogit: location=%s, metadata=%v", loc, fm)
+	}
+	repair, err := gates.ApplyLinkedDeliberationDispositions(ws, shipment, "accepted", false, "")
+	if err != nil || repair.AppliedCount != 1 {
+		t.Fatalf("native archived deliberation repair: %+v, %v", repair, err)
+	}
+	requireText(backlog("get", sourceDelib, "--format", "json"), `"archived_status": "accepted"`)
 	index := backlog("query", "SELECT id FROM items WHERE status = 'archived'")
 	for id := range archived {
 		requireText(index, id)

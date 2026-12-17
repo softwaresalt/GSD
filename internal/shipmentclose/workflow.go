@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"sort"
 	"strings"
@@ -1094,18 +1095,16 @@ func RunCascadeClose(opts RunCascadeCloseOptions) CascadeCloseOutcome {
 	}
 
 	// Revalidate classification, deliberation plan, and engine identity before invoking
+	reDec, _, reProbeErr := probeEngineSemantics(opts.Workspace, opts.Resolved.Path)
+	if reProbeErr != nil || !sameEngineIdentity(engineDec, reDec) {
+		return driftOutcome()
+	}
 	reClass := gates.EvaluateShipmentCascadeEligibility(opts.Workspace, opts.ShipmentID, "")
 	if !reClass.EligibleForCascadeShip || reClass.ReasonCode != preClass.ReasonCode {
 		return driftOutcome()
 	}
 	rePlan := gates.ComputeLinkedDeliberationDisposition(opts.Workspace, opts.ShipmentID, engineVerdict, storageRoot)
-	planBefore, _ := json.Marshal(delibPlan.ToMap())
-	planAfter, _ := json.Marshal(rePlan.ToMap())
-	if !bytes.Equal(planBefore, planAfter) {
-		return driftOutcome()
-	}
-	reDec, _, reProbeErr := probeEngineSemantics(opts.Workspace, opts.Resolved.Path)
-	if reProbeErr != nil || !sameEngineIdentity(engineDec, reDec) {
+	if !reflect.DeepEqual(delibPlan, rePlan) {
 		return driftOutcome()
 	}
 

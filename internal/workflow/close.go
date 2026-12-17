@@ -5,13 +5,17 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 
+	"gopkg.in/yaml.v3"
+
 	"github.com/softwaresalt/GSD/internal/backlogroot"
 	"github.com/softwaresalt/GSD/internal/docsonlycheck"
 	"github.com/softwaresalt/GSD/internal/gates"
+	"github.com/softwaresalt/GSD/internal/ops"
 	"github.com/softwaresalt/GSD/internal/session"
 	"github.com/softwaresalt/GSD/internal/shipmentclose"
 )
@@ -104,15 +108,12 @@ func runCloseBundleCommand(args []string, local bool, stdout, stderr io.Writer) 
 			return 2
 		}
 	}
-	resolveBinary := shipmentclose.ResolveBacklogitBinaryFunc
-	if local {
-		resolveBinary = shipmentclose.ResolveWorkspaceBacklogit
-	}
-	resolved, err := resolveBinary(workspace)
+	resolved, err := resolveCloseCommandBacklogit(workspace, local)
 	if err != nil {
 		writef(stderr, "resolve backlogit: %v\n", err)
 		return 2
 	}
+
 	mergeSHA := values["--merge-sha"]
 	if mergeSHA == "" {
 		mergeSHA = values["--sha"]
@@ -253,6 +254,36 @@ func runCloseBundleCommand(args []string, local bool, stdout, stderr io.Writer) 
 		format = "text"
 	}
 	return emitCloseBundleOutcome(format, outcome, stdout, stderr)
+}
+
+func resolveCloseCommandBacklogit(workspace string, requireLocal bool) (shipmentclose.ResolvedBinary, error) {
+	if requireLocal {
+		return shipmentclose.ResolveWorkspaceBacklogit(workspace)
+	}
+	_, _, err := ops.ReadContainedReviewFile(workspace, filepath.Join(".gsd", "backlog-registry.yaml"), 1<<20)
+	if err == nil {
+		return shipmentclose.ResolveWorkspaceBacklogit(workspace)
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return shipmentclose.ResolvedBinary{}, fmt.Errorf("read close backlog registry: %w", err)
+	}
+	raw, _, err := ops.ReadContainedReviewFile(workspace, filepath.Join(".gsd", "config.yaml"), 1<<20)
+	if err == nil {
+		var config struct {
+			Backlog struct {
+				Tool string `yaml:"tool"`
+			} `yaml:"backlog"`
+		}
+		if err := yaml.Unmarshal(raw, &config); err != nil {
+			return shipmentclose.ResolvedBinary{}, fmt.Errorf("parse close backlog configuration: %w", err)
+		}
+		if config.Backlog.Tool == "backlogit" {
+			return shipmentclose.ResolveWorkspaceBacklogit(workspace)
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return shipmentclose.ResolvedBinary{}, fmt.Errorf("read close backlog configuration: %w", err)
+	}
+	return shipmentclose.ResolveBacklogitBinaryFunc(workspace)
 }
 
 func RunCompactContextCheck(args []string, stdout, stderr io.Writer) int {

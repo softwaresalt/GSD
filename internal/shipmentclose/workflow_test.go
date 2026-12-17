@@ -1622,6 +1622,36 @@ func TestCorruptOrDualHomedLinkedDeliberationForcesSafeClosePreMutation(t *testi
 	}
 }
 
+func TestLinkedDeliberationBodyDriftHaltsBeforeCascadeInvocation(t *testing.T) {
+	ws, queue, archive := linkedDeliberationWorkspace(t)
+	probe := gates.ProbeBacklogitVersionFunc
+	t.Cleanup(func() { gates.ProbeBacklogitVersionFunc = probe })
+	calls := 0
+	gates.ProbeBacklogitVersionFunc = func(path string, timeout time.Duration) (string, string, time.Duration, error) {
+		calls++
+		if calls == 2 {
+			path := filepath.Join(queue, "100-DL.md")
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, append(raw, []byte("\nDecision text changed without changing status.\n")...), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return probe(path, timeout)
+	}
+	execs := stubShip(t, queue, archive)
+	out := RunCascadeClose(RunCascadeCloseOptions{
+		Workspace: ws, ShipmentID: "050-S", FeatureID: "050-F",
+		MergeSHA: strings.Repeat("b", 40), Message: "Ship", Author: "ship",
+		Resolved: testResolvedBinary(), Timeout: 60,
+	})
+	if calls != 2 || out.ExitCode != ExitRevalidationDrift || *execs != 0 {
+		t.Fatalf("body drift did not block the engine: probes=%d execs=%d outcome=%+v", calls, *execs, out)
+	}
+}
+
 func TestCorruptLinkedDeliberationAfterPreCloseHaltsOnDriftBeforeInvocation(t *testing.T) {
 	sha := strings.Repeat("b", 40)
 	for _, kind := range []string{"corrupt", "dual-homed"} {

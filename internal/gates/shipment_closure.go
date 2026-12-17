@@ -1479,26 +1479,11 @@ var (
 
 // ApplyLinkedDeliberationDispositions plans and optionally applies linked-deliberation dispositions.
 func ApplyLinkedDeliberationDispositions(workspace, shipmentID, targetTerminalStatus string, dryRun bool, storageRoot string) (DispositionPlanResult, error) {
-	resolvedRoot, err := backlogroot.Resolve(workspace, nil)
-	if err != nil {
-		return DispositionPlanResult{}, err
-	}
-	root := storageRoot
-	if root == "" {
-		root = resolvedRoot
-	}
-	plan, err := PlanLinkedDeliberationDispositions(workspace, shipmentID, targetTerminalStatus, root)
-	if err != nil {
-		return DispositionPlanResult{}, err
-	}
-	if dryRun {
-		return plan, nil
-	}
-
 	raw, _, configErr := ops.ReadContainedReviewFile(workspace, filepath.Join(".gsd", "config.yaml"), 1<<20)
 	var config struct {
 		Backlog struct {
-			Tool string `yaml:"tool"`
+			Tool      string `yaml:"tool"`
+			Directory string `yaml:"directory"`
 		} `yaml:"backlog"`
 	}
 	if configErr == nil {
@@ -1508,10 +1493,11 @@ func ApplyLinkedDeliberationDispositions(workspace, shipmentID, targetTerminalSt
 	} else if !os.IsNotExist(configErr) {
 		return DispositionPlanResult{}, fmt.Errorf("read backlog adapter config: %w", configErr)
 	}
-	tool := config.Backlog.Tool
+	tool, directory := config.Backlog.Tool, config.Backlog.Directory
 	if raw, _, err := ops.ReadContainedReviewFile(workspace, filepath.Join(".gsd", "backlog-registry.yaml"), 1<<20); err == nil {
 		var registry struct {
-			Tool string `yaml:"tool_name"`
+			Tool      string `yaml:"tool_name"`
+			Directory string `yaml:"directory"`
 		}
 		if err := yaml.Unmarshal(raw, &registry); err != nil {
 			return DispositionPlanResult{}, fmt.Errorf("parse backlog registry: %w", err)
@@ -1520,34 +1506,76 @@ func ApplyLinkedDeliberationDispositions(workspace, shipmentID, targetTerminalSt
 			return DispositionPlanResult{}, fmt.Errorf("backlog config and registry disagree; refusing direct deliberation dispositions")
 		}
 		tool = registry.Tool
+		if registry.Directory != "" {
+			directory = registry.Directory
+		}
 	} else if !os.IsNotExist(err) {
 		return DispositionPlanResult{}, fmt.Errorf("read backlog registry: %w", err)
 	}
-	absRoot, err := filepath.Abs(root)
-	if err != nil {
-		return DispositionPlanResult{}, err
-	}
-	ownedRoot, err := filepath.Abs(resolvedRoot)
-	if err != nil || absRoot != ownedRoot {
-		return DispositionPlanResult{}, fmt.Errorf("disposition storage root must match the resolved workspace backlog root")
-	}
+	var root string
 	switch tool {
-	case "none", "backlog-md":
+	case "none", "manual", "backlog-md":
 		if targetTerminalStatus != "" && !TerminalDeliberationStatuses[targetTerminalStatus] {
 			return DispositionPlanResult{}, fmt.Errorf("native Backlogit disposition target %q requires the Backlogit adapter", targetTerminalStatus)
 		}
-		return applyFileDeliberationPlan(root, plan)
-	case "", "backlogit":
-		binary, err := backlogexec.ResolveWorkspaceBacklogit(workspace)
-		if err != nil {
-			return DispositionPlanResult{}, fmt.Errorf("resolve Backlogit for linked deliberations: %w", err)
+		root = storageRoot
+		if root == "" {
+			root = directory
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-		defer cancel()
-		return ApplyBacklogitDeliberationPlan(ctx, workspace, root, binary.Path, plan, ops.ExecFixedArgv)
+		if root == "" {
+			// Legacy file-only fixtures follow the former default storage names.
+			var err error
+			root, err = backlogroot.Resolve(workspace, nil)
+			if err != nil {
+				return DispositionPlanResult{}, err
+			}
+			root, err = filepath.Abs(root)
+			if err != nil {
+				return DispositionPlanResult{}, err
+			}
+		}
+		var err error
+		root, err = ops.ResolveContainedPath(workspace, root)
+		if err != nil {
+			return DispositionPlanResult{}, fmt.Errorf("resolve file-only disposition root: %w", err)
+		}
+		workspaceRoot, err := ops.ResolveContainedPath(workspace, ".")
+		if err != nil || root == workspaceRoot {
+			return DispositionPlanResult{}, fmt.Errorf("file-only disposition root must be a contained subdirectory")
+		}
+	case "", "backlogit":
+		var err error
+		root, err = backlogroot.Resolve(workspace, nil)
+		if err != nil {
+			return DispositionPlanResult{}, err
+		}
+		if storageRoot != "" {
+			supplied, err := filepath.Abs(storageRoot)
+			if err != nil {
+				return DispositionPlanResult{}, err
+			}
+			owned, err := filepath.Abs(root)
+			if err != nil || supplied != owned {
+				return DispositionPlanResult{}, fmt.Errorf("disposition storage root must match the resolved workspace backlog root")
+			}
+		}
 	default:
 		return DispositionPlanResult{}, fmt.Errorf("unsupported backlog tool %q for linked deliberation dispositions", tool)
 	}
+	plan, err := PlanLinkedDeliberationDispositions(workspace, shipmentID, targetTerminalStatus, root)
+	if err != nil || dryRun {
+		return plan, err
+	}
+	if tool == "manual" || tool == "none" || tool == "backlog-md" {
+		return applyFileDeliberationPlan(root, plan)
+	}
+	binary, err := backlogexec.ResolveWorkspaceBacklogit(workspace)
+	if err != nil {
+		return DispositionPlanResult{}, fmt.Errorf("resolve Backlogit for linked deliberations: %w", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	return ApplyBacklogitDeliberationPlan(ctx, workspace, root, binary.Path, plan, ops.ExecFixedArgv)
 }
 
 // ApplyBacklogitDeliberationPlan gives a pinned Backlogit executable exclusive
@@ -1703,12 +1731,17 @@ func ApplyBacklogitDeliberationPlan(ctx context.Context, workspace, root, binary
 				}
 				_, file, after := LocateItemFile(root, entry.DeliberationID)
 				_, afterBody, err := ParseMarkdownFrontmatter(file)
-				wantArchivedFrom := before["archived_from"]
-				if command[0] == "archive" && wantArchivedFrom == nil {
-					wantArchivedFrom = beforeLocation
+				wantArchivedFrom, _ := before["archived_from"].(string)
+				if command[0] == "archive" {
+					wantArchivedFrom = nativeDispositionQueuePath(root, entry.DeliberationID)
 				}
-				if err != nil || afterBody != body || !reflect.DeepEqual(after["archived_from"], wantArchivedFrom) ||
-					!reflect.DeepEqual(dispositionStableFields(before), dispositionStableFields(after)) {
+				actualArchivedFrom, _ := after["archived_from"].(string)
+				beforeFields, afterFields := dispositionStableFields(before), dispositionStableFields(after)
+				if command[0] == "reconcile" {
+					beforeFields, afterFields = dispositionReconcileFields(before), dispositionReconcileFields(after)
+				}
+				if err != nil || afterBody != body || normalizeNativeProvenance(actualArchivedFrom) != normalizeNativeProvenance(wantArchivedFrom) ||
+					!reflect.DeepEqual(beforeFields, afterFields) {
 					return fail(fmt.Errorf("Backlogit %s changed deliberation body, metadata, or archive provenance for %s", command[0], entry.DeliberationID))
 				}
 			}
@@ -1745,6 +1778,26 @@ func dispositionStableFields(fields map[string]any) map[string]any {
 		case "status", "archived_status", "archived_from", "archived_at", "updated_at":
 		default:
 			out[k] = v
+		}
+	}
+	return out
+}
+
+func dispositionReconcileFields(fields map[string]any) map[string]any {
+	out := dispositionStableFields(fields)
+	if custom, ok := out["custom_fields"].(map[string]any); ok {
+		stable := make(map[string]any, len(custom))
+		for key, value := range custom {
+			switch key {
+			case "reconciled_at", "reconciliation_reason", "reconciliation_actor", "original_archived_status", "reconciliation_idempotency_key":
+			default:
+				stable[key] = value
+			}
+		}
+		if len(stable) == 0 {
+			delete(out, "custom_fields")
+		} else {
+			out["custom_fields"] = stable
 		}
 	}
 	return out

@@ -123,7 +123,7 @@ func finishNativeDispositions(ctx context.Context, opts RunCascadeCloseOptions, 
 			return failed(err)
 		}
 		resumed := p.InFlight && actual != before
-		entry, finished, err := gates.ResumeNativeDisposition(entry, before, actual, p.InFlight)
+		entry, finished, err := gates.ResumeNativeDisposition(root, entry, before, actual, p.InFlight)
 		if err != nil {
 			return failed(err)
 		}

@@ -90,7 +90,7 @@ func TestNativeDispositionsResumeWithoutReplayingShipment(t *testing.T) {
 					action = args[3]
 					write(queue, "100-DL", "artifact_type: deliberation\nstatus: "+action)
 				case "archive":
-					write(archive, "100-DL", "artifact_type: deliberation\nstatus: archived\narchived_status: done\narchived_from: queue")
+					write(archive, "100-DL", "artifact_type: deliberation\nstatus: archived\narchived_status: done\narchived_from: .backlogit/queue/100-DL.md")
 					if err := os.Remove(filepath.Join(queue, "100-DL.md")); err != nil {
 						t.Fatal(err)
 					}

@@ -138,6 +138,10 @@
     "supersedes_amendment_sha256": {
       "type": "string",
       "pattern": "^[0-9a-f]{64}$"
+    },
+    "historical_amendment_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
     }
   }
 }

@@ -765,7 +765,7 @@ func classifyAmendments(workspace string, artifacts []scanArtifact, targets map[
 	}
 	for targetPath, currentIndex := range current {
 		legacyIndex, exists := legacy[targetPath]
-		if !exists || byTarget[targetPath].SupersedesAmendmentSHA256 == results[legacyIndex].AmendmentSHA256 {
+		if !exists || byTarget[targetPath].supersedesHistorical(results[legacyIndex].AmendmentSHA256) {
 			continue
 		}
 		targets[targetPath].integrity = true
@@ -1242,10 +1242,7 @@ func resolveCheckpointStore(workspace string) (string, error) {
 		return "", err
 	}
 	raw, _, err := ops.ReadContainedReviewFile(workspace, filepath.Join(".gsd", "config.yaml"), scanLimits.MaxBytes)
-	if errors.Is(err, os.ErrNotExist) {
-		return root, nil
-	}
-	if err != nil {
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return "", fmt.Errorf("read established checkpoint store config: %w", err)
 	}
 	var config struct {
@@ -1257,10 +1254,28 @@ func resolveCheckpointStore(workspace string) (string, error) {
 	if err := yaml.Unmarshal(raw, &config); err != nil {
 		return "", fmt.Errorf("parse established checkpoint store config: %w", err)
 	}
-	if config.Backlog.Tool == "backlogit" && config.Backlog.Directory != "" &&
-		config.Backlog.Directory != filepath.Base(root) {
+	established := ""
+	if config.Backlog.Tool == "backlogit" {
+		established = config.Backlog.Directory
+	}
+	var registry struct {
+		Tool      string `yaml:"tool_name"`
+		Directory string `yaml:"directory"`
+	}
+	raw, _, err = ops.ReadContainedReviewFile(workspace, filepath.Join(".gsd", "backlog-registry.yaml"), scanLimits.MaxBytes)
+	if err == nil {
+		if err := yaml.Unmarshal(raw, &registry); err != nil {
+			return "", fmt.Errorf("parse established checkpoint store registry: %w", err)
+		}
+		if registry.Tool == "backlogit" && registry.Directory != "" {
+			established = registry.Directory
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", fmt.Errorf("read established checkpoint store registry: %w", err)
+	}
+	if established != "" && filepath.Clean(filepath.FromSlash(established)) != filepath.Base(root) {
 		return "", fmt.Errorf("resolved backlog root %q differs from the established root %q",
-			filepath.Base(root), config.Backlog.Directory)
+			filepath.Base(root), established)
 	}
 	return root, nil
 }

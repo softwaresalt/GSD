@@ -173,6 +173,20 @@ func TestCheckpointAmendSupersedesLegacyReadOnly(t *testing.T) {
 		rep.Records[0].NormalizedStatus != "abandoned" || rep.Records[0].AmendmentPath != rootAmendmentDir(".backlogit")+"/legacy.json.amendment.json" {
 		t.Fatalf("superseding amendment not selected: %+v, %v", rep, err)
 	}
+	previous := readU8File(t, filepath.Join(ws, rep.Records[0].AmendmentPath))
+	req.Overlay.Status, req.Reason = "resolved", "second supersession"
+	if outcome := Amend(t.Context(), ws, req); !outcome.OK {
+		t.Fatalf("second supersession failed: %+v", outcome)
+	}
+	rep, err = Scan(ws)
+	if err != nil || rep.ExitCode() != 0 || rep.Records[0].NormalizedStatus != "resolved" {
+		t.Fatalf("could not scan a second supersession: %+v, %v", rep, err)
+	}
+	var latest AmendmentRecord
+	if err := json.Unmarshal(readU8File(t, filepath.Join(ws, rep.Records[0].AmendmentPath)), &latest); err != nil ||
+		latest.SupersedesAmendmentSHA256 != u8SHA256(previous) {
+		t.Fatalf("second supersession did not retain the immediate predecessor: %+v, %v", latest, err)
+	}
 	writeU8File(t, legacy, append(append([]byte(nil), legacyBytes...), '\n'))
 	rep, err = Scan(ws)
 	if err != nil || rep.ExitCode() != ScanExitBlocking {
@@ -195,6 +209,15 @@ func TestCheckpointAmendSupersedesLegacyReadOnly(t *testing.T) {
 	}
 	if outcome := Amend(t.Context(), ws, req); outcome.OK {
 		t.Fatal("amend accepted an override of the established root")
+	}
+	writeU8File(t, filepath.Join(ws, ".gsd", "config.yaml"), []byte("backlog:\n  tool: backlogit\n  directory: .backlog\n"))
+	writeU8File(t, filepath.Join(ws, ".gsd", "backlog-registry.yaml"), []byte("tool_name: backlogit\ndirectory: .backlogit\n"))
+	if _, err = Scan(ws); err == nil {
+		t.Fatal("override switched away from the registry's established root")
+	}
+	t.Setenv("BACKLOGIT_WORKSPACE_DIR", ".backlogit")
+	if _, err = Scan(ws); err != nil {
+		t.Fatalf("config fallback overrode the established registry root: %v", err)
 	}
 }
 
