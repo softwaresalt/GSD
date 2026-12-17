@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/softwaresalt/GSD/internal/backlogroot"
 	"github.com/softwaresalt/GSD/internal/gates"
@@ -20,13 +19,13 @@ const (
 )
 
 type nativeDispositionProgress struct {
-	Backlog   string                         `json:"backlog"`
-	StashSHA  string                         `json:"stash_sha256"`
-	Next      int                            `json:"next"`
-	InFlight  bool                           `json:"in_flight"`
-	Plan      gates.DispositionPlanResult    `json:"plan"`
-	Snapshots []gates.NativeDispositionState `json:"snapshots"`
-	Baseline  map[string]string              `json:"baseline"`
+	Backlog     string                         `json:"backlog"`
+	StashSHA    string                         `json:"stash_sha256"`
+	Next        int                            `json:"next"`
+	InFlight    bool                           `json:"in_flight"`
+	Plan        gates.DispositionPlanResult    `json:"plan"`
+	Snapshots   []gates.NativeDispositionState `json:"snapshots"`
+	BaselineSHA string                         `json:"baseline_sha256"`
 }
 
 func hasPendingNativeDispositions(record map[string]any) bool {
@@ -62,6 +61,23 @@ func initializeNativeDispositionProgress(ctx context.Context, root string, p *na
 	if err != nil {
 		return err
 	}
+	if pre, _ := record["pre_close"].(map[string]any); pre["outside_shipment_sha256"] != nil {
+		rawMembers, err := json.Marshal(bundle["pre_member_snapshots"])
+		if err != nil {
+			return err
+		}
+		var members []gates.MemberEvidenceSnapshot
+		if err := json.Unmarshal(rawMembers, &members); err != nil {
+			return err
+		}
+		ids := make([]string, 0, len(members))
+		for _, member := range members {
+			ids = append(ids, member.ItemID)
+		}
+		if dispositionOutsideShipmentSHA(baseline, p.Plan.ShipmentID, ids) != pre["outside_shipment_sha256"] {
+			return errors.New("backlog artifacts outside the shipment changed before disposition")
+		}
+	}
 	snapshots := make([]gates.NativeDispositionState, len(p.Plan.Entries))
 	for i, entry := range p.Plan.Entries {
 		if nativeDispositionCandidate(entry) {
@@ -77,7 +93,7 @@ func initializeNativeDispositionProgress(ctx context.Context, root string, p *na
 			}
 		}
 	}
-	p.StashSHA, p.Snapshots, p.Baseline = stash, snapshots, baseline
+	p.StashSHA, p.Snapshots, p.BaselineSHA = stash, snapshots, dispositionBaselineSHA(baseline)
 	return nil
 }
 
@@ -98,10 +114,10 @@ func finishNativeDispositions(ctx context.Context, opts RunCascadeCloseOptions, 
 	if err != nil || journal.RunID != runID || journal.State != "spawned" {
 		return failed(errors.New("native disposition journal does not match the verified shipment invocation"))
 	}
-	uninitialized := p.StashSHA == "" && len(p.Snapshots) == 0 && p.Next == 0 && !p.InFlight
+	uninitialized := p.StashSHA == "" && p.BaselineSHA == "" && len(p.Snapshots) == 0 && p.Next == 0 && !p.InFlight
 	if p.Plan.ShipmentID != opts.ShipmentID || p.Backlog != filepath.Base(root) ||
 		p.Next < 0 || p.Next > len(p.Plan.Entries) ||
-		(!uninitialized && (p.StashSHA == "" || len(p.Plan.Entries) != len(p.Snapshots))) ||
+		(!uninitialized && (p.StashSHA == "" || p.BaselineSHA == "" || len(p.Plan.Entries) != len(p.Snapshots))) ||
 		(p.InFlight && p.Next == len(p.Plan.Entries)) {
 		return failed(errors.New("invalid native disposition checkpoint identity or cursor"))
 	}
@@ -127,16 +143,17 @@ func finishNativeDispositions(ctx context.Context, opts RunCascadeCloseOptions, 
 		if err := initializeNativeDispositionProgress(ctx, root, p, record); err != nil {
 			return failed(fmt.Errorf("initialize linked disposition snapshots: %w", err))
 		}
-		allowed := ""
-		if p.InFlight {
-			allowed = p.Plan.Entries[p.Next].DeliberationID
-		}
-		if _, err := verifyDispositionBaseline(ctx, root, p.Baseline, allowed); err != nil {
-			return failed(err)
-		}
 		if err := persist(); err != nil {
 			return failed(err)
 		}
+	}
+	var inFlightID string
+	var inFlightState gates.NativeDispositionState
+	if p.InFlight {
+		inFlightID, inFlightState = p.Plan.Entries[p.Next].DeliberationID, p.Snapshots[p.Next]
+	}
+	if _, err := verifyDispositionBaseline(ctx, root, p.BaselineSHA, inFlightID, inFlightState); err != nil {
+		return failed(err)
 	}
 	for i := 0; i < p.Next; i++ {
 		if p.Snapshots[i].RecordSHA256 == "" {
@@ -177,14 +194,14 @@ func finishNativeDispositions(ctx context.Context, opts RunCascadeCloseOptions, 
 			}
 			single := gates.DispositionPlanResult{ShipmentID: opts.ShipmentID, Entries: []gates.DeliberationDispositionEntry{entry}}
 			checkedRun := func(ctx context.Context, spec ops.ExecSpec) (ops.ExecResult, error) {
-				if _, err := verifyDispositionBaseline(ctx, root, p.Baseline, entry.DeliberationID); err != nil {
+				if _, err := verifyDispositionBaseline(ctx, root, p.BaselineSHA, entry.DeliberationID, before); err != nil {
 					return ops.ExecResult{}, err
 				}
 				if err := checkStash(); err != nil {
 					return ops.ExecResult{}, err
 				}
 				result, runErr := run(ctx, spec)
-				if _, err := verifyDispositionBaseline(ctx, root, p.Baseline, entry.DeliberationID); err != nil {
+				if _, err := verifyDispositionBaseline(ctx, root, p.BaselineSHA, entry.DeliberationID, before); err != nil {
 					return result, errors.Join(runErr, err)
 				}
 				if runErr == nil && result.ExitCode == 0 && len(spec.Argv) > 4 && spec.Argv[4] == "move" {
@@ -212,14 +229,15 @@ func finishNativeDispositions(ctx context.Context, opts RunCascadeCloseOptions, 
 		if err := checkStash(); err != nil {
 			return failed(err)
 		}
-		after, err := verifyDispositionBaseline(ctx, root, p.Baseline, entry.DeliberationID)
+		after, err := verifyDispositionBaseline(ctx, root, p.BaselineSHA, entry.DeliberationID, before)
 		if err != nil {
 			return failed(err)
 		}
-		if after[actual.Location+"/"+entry.DeliberationID+".md"] != actual.RecordSHA256 {
+		verified, err := gates.ObserveNativeDisposition(root, entry.DeliberationID)
+		if err != nil || verified != actual {
 			return failed(fmt.Errorf("deliberation %s changed after verification", entry.DeliberationID))
 		}
-		p.Baseline = after
+		p.BaselineSHA = after
 		if finished {
 			p.Plan.AppliedCount++
 			_, entry.FilePath, _ = gates.LocateItemFile(root, entry.DeliberationID)
@@ -237,7 +255,7 @@ func finishNativeDispositions(ctx context.Context, opts RunCascadeCloseOptions, 
 	if err := verifyNativeArchive(root, opts.ShipmentID, record); err != nil {
 		return failed(err)
 	}
-	if _, err := verifyDispositionBaseline(ctx, root, p.Baseline, ""); err != nil {
+	if _, err := verifyDispositionBaseline(ctx, root, p.BaselineSHA, "", gates.NativeDispositionState{}); err != nil {
 		return failed(err)
 	}
 	p.Plan.DryRun = false
@@ -289,7 +307,7 @@ func verifyFinalNativeDispositions(ctx context.Context, workspace, shipment stri
 	if err := verifyNativeArchive(root, shipment, record); err != nil {
 		return err
 	}
-	if _, err := verifyDispositionBaseline(ctx, root, p.Baseline, ""); err != nil {
+	if _, err := verifyDispositionBaseline(ctx, root, p.BaselineSHA, "", gates.NativeDispositionState{}); err != nil {
 		return err
 	}
 	if stash, err := gates.NativeDispositionStashSHA(root); err != nil || stash != p.StashSHA {
@@ -366,7 +384,7 @@ func resumeNativeDispositions(ctx context.Context, opts CloseBundleOptions, evPa
 	if err := appendCloseBundleAudit(opts, "resume_native_dispositions"); err != nil {
 		return closeBundleFailure(ExitInput, err)
 	}
-	ctx, cancel := context.WithTimeout(ctx, time.Duration(SupervisionMarginSeconds/2)*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, nativeDispositionBudget(p.Plan))
 	defer cancel()
 	run := opts.Exec
 	if run == nil {

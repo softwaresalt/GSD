@@ -1654,7 +1654,7 @@ func ApplyBacklogitDeliberationPlan(ctx context.Context, workspace, root, binary
 				retain(LinkedOutcomeRetainedSharedReference, "retained_shared_reference", "source stash or live work still refers to the deliberation, or references could not be verified")
 				continue
 			}
-			if status == "Deferred" || status == "Superseded" {
+			if status == "Deferred" || status == "Superseded" || entry.TargetStatus == "Deferred" || entry.TargetStatus == "Superseded" {
 				retain(LinkedOutcomeRetainedLiveStatus, "retained_unmapped_legacy_status", "legacy disposition has no lossless Backlogit terminal mapping")
 				continue
 			}

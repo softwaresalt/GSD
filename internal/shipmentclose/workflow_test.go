@@ -1206,6 +1206,33 @@ func TestDetachedCloseWithDispositionsHasNoSideEffects(t *testing.T) {
 	}
 }
 
+func TestNativeCloseRejectsUncertifiedEngineOrUnreadableBaselineBeforeArchival(t *testing.T) {
+	for _, tt := range []struct {
+		name, want string
+	}{
+		{"version drift", "requires workspace Backlogit"},
+		{"unreadable stash", "preflight backlog evidence"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ws, queue, archive := linkedDeliberationWorkspace(t)
+			execs := stubShip(t, queue, archive)
+			if tt.name == "version drift" {
+				stubProbe(t, probeResult{version: "1.14.0", commit: "5d47e8d"})
+			} else if err := os.Mkdir(filepath.Join(filepath.Dir(queue), "stash.jsonl"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			result := RunCascadeClose(RunCascadeCloseOptions{
+				Workspace: ws, ShipmentID: "050-S", FeatureID: "050-F",
+				MergeSHA: strings.Repeat("b", 40), Message: "Ship", Author: "ship",
+				Resolved: testResolvedBinary(), Timeout: 60, ApplyLinkedDispositions: true,
+			})
+			if result.ExitCode != ExitInput || !strings.Contains(result.Message, tt.want) || *execs != 0 {
+				t.Fatalf("preflight = %+v, engine invocations = %d", result, *execs)
+			}
+		})
+	}
+}
+
 func TestNativeCloseBundleRefusesOlderPendingEvidenceWithoutReplaying(t *testing.T) {
 	tmp, qDir, aDir := engineProbeWorkspace(t)
 	execs := stubShip(t, qDir, aDir)

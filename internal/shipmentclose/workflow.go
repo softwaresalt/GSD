@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/softwaresalt/GSD/internal/backlogexec"
 	"github.com/softwaresalt/GSD/internal/backlogroot"
 	"github.com/softwaresalt/GSD/internal/gates"
 	"github.com/softwaresalt/GSD/internal/ops"
@@ -939,8 +940,12 @@ func RunCascadeClose(opts RunCascadeCloseOptions) CascadeCloseOutcome {
 		return CascadeCloseOutcome{ExitCode: ExitInput, Message: err.Error(), Failures: []string{err.Error()}}
 	}
 	if !opts.Detach && opts.CallerWaitSeconds != nil {
-		if *opts.CallerWaitSeconds < timeout+SupervisionMarginSeconds {
-			msg := fmt.Sprintf("--caller-wait (%ds) is shorter than --timeout + %ds (%ds); use a longer wait or --detach with --poll", *opts.CallerWaitSeconds, SupervisionMarginSeconds, timeout+SupervisionMarginSeconds)
+		margin := SupervisionMarginSeconds
+		if opts.ApplyLinkedDispositions {
+			margin += maxNativeDispositionSeconds
+		}
+		if *opts.CallerWaitSeconds < timeout+margin {
+			msg := fmt.Sprintf("--caller-wait (%ds) is shorter than --timeout + %ds (%ds)", *opts.CallerWaitSeconds, margin, timeout+margin)
 			return CascadeCloseOutcome{ExitCode: ExitInput, Message: msg, Failures: []string{msg}}
 		}
 	}
@@ -1033,6 +1038,14 @@ func RunCascadeClose(opts RunCascadeCloseOptions) CascadeCloseOutcome {
 	preSnaps := gates.CaptureMemberSnapshots(storageRoot, preClass.ManifestItemIDs)
 	classifierVerdict := classifierVerdictOf(preClass)
 	engineDec, probeLatency, probeErr := probeEngineSemantics(opts.Workspace, opts.Resolved.Path)
+	if opts.ApplyLinkedDispositions {
+		if probeErr != nil {
+			return closeBundleFailure(ExitInput, fmt.Errorf("probe workspace Backlogit for close: %w", probeErr))
+		}
+		if err := backlogexec.VerifyCloseBaseline(engineDec.Version, engineDec.Commit); err != nil {
+			return closeBundleFailure(ExitInput, err)
+		}
+	}
 	closeSel := gates.SelectClosePath(classifierVerdict, preClass.ReasonCode, engineDec)
 	delibPlan := gates.ComputeLinkedDeliberationDisposition(opts.Workspace, opts.ShipmentID, engineDec.EngineVerdict, storageRoot)
 	closeSel, corruptIDs := enforceLinkedDeliberationGate(closeSel, delibPlan)
@@ -1110,6 +1123,7 @@ func RunCascadeClose(opts RunCascadeCloseOptions) CascadeCloseOutcome {
 	if !reflect.DeepEqual(delibPlan, rePlan) {
 		return driftOutcome()
 	}
+	overhead := cascadeFinalOverheadEstimate
 	if opts.ApplyLinkedDispositions {
 		digests := make(map[string]string, len(delibSnaps))
 		for _, snapshot := range delibSnaps {
@@ -1121,6 +1135,14 @@ func RunCascadeClose(opts RunCascadeCloseOptions) CascadeCloseOutcome {
 				return driftOutcome()
 			}
 		}
+		ctx, cancel := context.WithTimeout(context.Background(), engineProbeTimeout)
+		digest, reserve, err := preflightNativeDispositions(ctx, storageRoot, delibPlan, preClass.ManifestItemIDs)
+		cancel()
+		if err != nil {
+			return closeBundleFailure(ExitInput, fmt.Errorf("preflight backlog evidence before archival: %w", err))
+		}
+		preClose["outside_shipment_sha256"] = digest
+		overhead += reserve
 	}
 
 	if _, statErr := os.Stat(filepath.Join(opts.Workspace, ".git")); statErr == nil {
@@ -1153,8 +1175,13 @@ func RunCascadeClose(opts RunCascadeCloseOptions) CascadeCloseOutcome {
 		invokingRecord["linked_disposition_pending"] = true
 	}
 	applyClosureIdentity(invokingRecord, opts.ClosureMode, commandSHA, supersedesRunID)
-	if err := checkCascadeFinalSizeBudget(evPath, invokingRecord, preClose, cascadeFinalOverheadEstimate); err != nil {
+	if err := checkCascadeFinalSizeBudget(evPath, invokingRecord, preClose, overhead); err != nil {
 		return CascadeCloseOutcome{ExitCode: ExitInput, Message: err.Error(), Failures: []string{err.Error()}}
+	}
+	if opts.ApplyLinkedDispositions {
+		if err := VerifyBinarySHA256Func(opts.Resolved.Path, opts.Resolved.SHA256); err != nil {
+			return closeBundleFailure(ExitInput, fmt.Errorf("verify workspace Backlogit before archival: %w", err))
+		}
 	}
 	journal, jDir, err := CreateJournal(opts.Workspace, opts.ShipmentID, opts.FeatureID, commandSHA, mode, timeout, opts.CallerWaitSeconds, shipArgv)
 	if err != nil {
@@ -1394,7 +1421,7 @@ func executeSupervisedClose(s cascadeRunState) CascadeCloseOutcome {
 		post["postcondition_verdict"] = "fail"
 		postCloseRecord["mutation_state"] = "indeterminate"
 		postCloseRecord["tool"] = map[string]any{"binary_sha256": opts.Resolved.SHA256}
-		ctx, cancel := context.WithTimeout(context.Background(), time.Duration(SupervisionMarginSeconds/2)*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), nativeDispositionBudget(delibPlan))
 		defer cancel()
 		return finishNativeDispositions(ctx, opts, storageRoot, evPath, postCloseRecord, p, ops.ExecFixedArgv)
 	}

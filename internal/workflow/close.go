@@ -153,15 +153,27 @@ func runCloseBundleCommand(args []string, local bool, stdout, stderr io.Writer) 
 			return 2
 		}
 		payload, err := workflowGitOutput(ctx, workspace, "show", "-s", "--format=%s%x00%ae", commit, "--")
-		subject, email, ok := strings.Cut(payload, "\x00")
-		if err != nil || !ok || subject == "" || email == "" {
+		if err != nil {
 			writef(stderr, "read native close commit subject and author: %v\n", err)
 			return 2
 		}
+		subject, email, ok := strings.Cut(payload, "\x00")
+		if !ok {
+			writeln(stderr, "invalid commit metadata; supply --message and --author")
+			return 2
+		}
 		if message == "" {
+			if strings.TrimSpace(subject) == "" {
+				writeln(stderr, "commit subject is empty; supply --message")
+				return 2
+			}
 			message = subject
 		}
 		if author == "" {
+			if strings.TrimSpace(email) == "" {
+				writeln(stderr, "commit author email is empty; supply --author")
+				return 2
+			}
 			author = email
 		}
 	}

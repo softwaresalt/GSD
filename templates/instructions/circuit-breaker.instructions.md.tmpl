@@ -208,10 +208,10 @@ child's expiry: it kills the child's process group and records the timeout
 itself. The engine probes, preflight, and revalidation run before that timer
 starts, and child cleanup, postcondition checks, evidence persistence, and
 lock release run after it, so the wrapper is supervised by its supervision
-budget, `--timeout` + 600 s, instead. The 600 s supervision margin covers two
-30 s engine probes, the bounded kill and reader-join cleanup of each spawned
-process (at most 70 s each), and headroom for the untimed workspace reads and
-writes. The agent MUST NOT terminate the wrapper before the supervision budget
+budget, `--timeout` + 600 s, instead. That margin includes bounded engine
+probes, backlog evidence preflight, child cleanup, and a linked-disposition
+budget of 30 seconds plus 15 seconds per candidate (up to 300 seconds).
+The agent MUST NOT terminate the wrapper before the supervision budget
 elapses: a wrapper killed early can leave `backlogit` running unsupervised, the
 evidence record at `invoking`, and the pair lock in place. Only a wrapper still
 running after the full supervision budget is terminated, counted as a failed

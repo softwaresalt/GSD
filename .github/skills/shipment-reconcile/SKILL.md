@@ -370,8 +370,9 @@ creates the sole Draft PR, and waits for green Phase 1 CI on immutable `last_cod
 The Phase 2 entry point is the attached, session-bound
 `gsd shipment close-bundle --shipment {shipment_id} --session-id {session_id} --in-branch
 --anchor-sha {last_code_affecting_head} --format toon`. Preview with `--dry-run`.
-If the pinned Backlogit engine cannot execute the individual `SAFE_CLOSE` steps,
-the command refuses before mutation. Never self-authorize `--allow-cascade`, and use it only after a separate live,
+Both close commands require the workspace Backlogit release certified by GSD
+and a verified cascade. The unsupported individual `SAFE_CLOSE` route
+refuses before mutation. Never self-authorize `--allow-cascade`, and use it only after a separate live,
 per-closure operator approval with `--operator-reason`. Never self-authorize
 `--skip-rubber-duck-check` either: the workflow-owned rubber-duck receipt must exist over the same
 owned-path digest.

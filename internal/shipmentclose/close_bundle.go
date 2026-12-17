@@ -16,6 +16,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/softwaresalt/GSD/internal/backlogexec"
 	"github.com/softwaresalt/GSD/internal/backlogroot"
 	"github.com/softwaresalt/GSD/internal/gates"
 	"github.com/softwaresalt/GSD/internal/ops"
@@ -202,14 +203,50 @@ func RunCloseBundle(ctx context.Context, opts CloseBundleOptions) CascadeCloseOu
 	}
 
 	classification := classifyCloseBundle(opts)
-	selection := classifyCloseSelection(ctx, opts, classification)
-	if opts.NativeShipOnly {
+	var selection gates.ClosePathSelection
+	if opts.ApplyLinkedDispositions {
+		resolved, err := resolveCloseBundleBinary(opts.Workspace, opts.Resolved)
+		if err != nil {
+			return closeBundleFailure(ExitInput, err)
+		}
+		verify := opts.VerifyBinary
+		if verify == nil {
+			verify = VerifyBinarySHA256Func
+		}
+		if err := verify(resolved.Path, resolved.SHA256); err != nil {
+			return closeBundleFailure(ExitInput, err)
+		}
+		versionCtx, cancel := context.WithTimeout(ctx, engineProbeTimeout)
+		engine, err := probeCloseBundleEngine(versionCtx, opts, resolved)
+		cancel()
+		if err == nil {
+			err = backlogexec.VerifyCloseBaseline(engine.Version, engine.Commit)
+		}
+		if err != nil {
+			return closeBundleFailure(ExitInput, err)
+		}
+		opts.Resolved = resolved
+		selection = gates.SelectClosePath(classifierVerdictOf(classification), classification.ReasonCode, engine)
 		plan := gates.ComputeLinkedDeliberationDisposition(opts.Workspace, opts.ShipmentID, selection.EngineVerdict, "")
 		selection, _ = enforceLinkedDeliberationGate(selection, plan)
-		if selection.SelectedClosePath != gates.ClosePathCascade {
+		if opts.NativeShipOnly && selection.SelectedClosePath != gates.ClosePathCascade {
 			return closeBundleFailureAt(ExitInput, fmt.Sprintf(
 				"native Backlogit close requires verified cascade eligibility (%s); no shipment or member was changed", selection.ReasonCode), "pre_close")
 		}
+		if opts.DryRun && selection.SelectedClosePath == gates.ClosePathCascade {
+			root, err := backlogroot.Resolve(opts.Workspace, nil)
+			if err != nil {
+				return closeBundleFailure(ExitInput, err)
+			}
+			preflightCtx, cancel := context.WithTimeout(ctx, engineProbeTimeout)
+			_, _, err = preflightNativeDispositions(preflightCtx, root, plan, classification.ManifestItemIDs)
+			cancel()
+			if err != nil {
+				return closeBundleFailure(ExitInput, fmt.Errorf("preflight backlog evidence before archival: %w", err))
+			}
+		}
+	} else {
+		selection = classifyCloseSelection(ctx, opts, classification)
 	}
 
 	if selection.SelectedClosePath == gates.ClosePathCascade && !opts.AllowCascade && (!opts.ApplyLinkedDispositions || !opts.DryRun) {
