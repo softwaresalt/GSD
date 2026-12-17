@@ -19,11 +19,18 @@ func TestNativeDispositionsResumeWithoutReplayingShipment(t *testing.T) {
 		name     string
 		fail     string
 		expected []string
-		drift    bool
+		drift    string
 	}{
-		{"interrupted after activation", "active", []string{"done", "archive"}, false},
-		{"interrupted after archive", "archive", nil, false},
-		{"refuses an edited pending record", "active", nil, true},
+		{"interrupted after activation", "active", []string{"done", "archive"}, ""},
+		{"interrupted after archive", "archive", nil, ""},
+		{"refuses an edited pending record", "active", nil, "in-flight"},
+		{"initialization retries a temporary stash read error", "initialize", []string{"active", "done", "archive"}, ""},
+		{"initialization refuses drift from original digest", "initialize", nil, "pre-initialization"},
+		{"session retry accepts unchanged proof", "session", nil, ""},
+		{"session retry rejects changed deliberation", "session", nil, "deliberation"},
+		{"session retry rejects changed shipment", "session", nil, "shipment"},
+		{"session retry rejects changed member", "session", nil, "member"},
+		{"session retry rejects changed stash", "session", nil, "stash"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			ws, queue, archive := engineProbeWorkspace(t)
@@ -45,10 +52,7 @@ func TestNativeDispositionsResumeWithoutReplayingShipment(t *testing.T) {
 			if err != nil || len(plan.Entries) != 1 {
 				t.Fatalf("plan = %+v, err = %v", plan, err)
 			}
-			p, err := newNativeDispositionProgress(root, plan)
-			if err != nil {
-				t.Fatal(err)
-			}
+			p := &nativeDispositionProgress{Backlog: filepath.Base(root), Plan: plan}
 			commit := strings.Repeat("a", 40)
 			journal, jDir, err := CreateJournal(ws, "050-S", "050-F", commit, "mutating", 60, nil, []string{"backlogit", "shipment", "ship"})
 			if err != nil {
@@ -70,13 +74,32 @@ func TestNativeDispositionsResumeWithoutReplayingShipment(t *testing.T) {
 				"tool": map[string]any{"binary_sha256": binary.SHA256},
 				"post_close": map[string]any{
 					"postcondition_verdict": "fail",
-					"bundle":                map[string]any{"passed": true, "post_shipment_sha256": ObserveShipmentState(root, "050-S", nil).ShipmentSHA256},
+					"bundle": map[string]any{
+						"passed": true, "post_shipment_sha256": ObserveShipmentState(root, "050-S", nil).ShipmentSHA256,
+						"pre_deliberation_snapshots": snapshotMaps(gates.CaptureMemberSnapshots(root, []string{"100-DL"})),
+						"post_member_snapshots":      snapshotMaps(gates.CaptureMemberSnapshots(root, []string{"050.001-T"})),
+					},
 				},
 			}
+			stashPath := filepath.Join(root, "stash.jsonl")
+			if test.fail == "initialize" {
+				if test.drift == "pre-initialization" {
+					write(queue, "100-DL", "artifact_type: deliberation\nstatus: queued\npriority: low")
+				} else if err := os.Mkdir(stashPath, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
 			transitionCalls := 0
+			failSession := test.fail == "session"
 			cascade := RunCascadeCloseOptions{
 				Workspace: ws, ShipmentID: "050-S", FeatureID: "050-F", MergeSHA: commit, Resolved: binary,
-				SessionTransitionFunc: func(context.Context) error { transitionCalls++; return nil },
+				SessionTransitionFunc: func(context.Context) error {
+					transitionCalls++
+					if failSession {
+						return errors.New("session callback unavailable")
+					}
+					return nil
+				},
 			}
 			var commands []string
 			failAt := test.fail
@@ -107,8 +130,22 @@ func TestNativeDispositionsResumeWithoutReplayingShipment(t *testing.T) {
 				return ops.ExecResult{}, nil
 			}
 			first := finishNativeDispositions(t.Context(), cascade, root, evPath, record, p, run)
-			if first.ExitCode != ExitPostconditionFailed || transitionCalls != 0 {
+			wantCalls := 0
+			if failSession {
+				wantCalls = 1
+			}
+			if first.ExitCode != ExitPostconditionFailed || transitionCalls != wantCalls {
 				t.Fatalf("interrupted close = %+v, session transitions = %d", first, transitionCalls)
+			}
+			if test.fail == "initialize" {
+				if len(commands) != 0 || !hasPendingNativeDispositions(loadEvidenceRecordMap(evPath)) {
+					t.Fatalf("initialization failure lost the archive boundary or ran commands: %v", commands)
+				}
+				if test.drift == "" {
+					if err := os.Remove(stashPath); err != nil {
+						t.Fatal(err)
+					}
+				}
 			}
 			if test.fail == "archive" {
 				lock, err := AcquirePairLock(ws, "050-S", "050-F", journal.RunID, "mutating")
@@ -142,25 +179,38 @@ func TestNativeDispositionsResumeWithoutReplayingShipment(t *testing.T) {
 					t.Fatal("lock recovery finalized the pending dispositions")
 				}
 			}
-			if test.drift {
+			switch test.drift {
+			case "in-flight":
 				write(queue, "100-DL", "artifact_type: deliberation\nstatus: active\npriority: low")
+			case "deliberation":
+				write(archive, "100-DL", "artifact_type: deliberation\nstatus: archived\narchived_status: done\narchived_from: .backlogit/queue/100-DL.md\npriority: low")
+			case "shipment":
+				write(archive, "050-S", "artifact_type: shipment\nstatus: archived\narchived_status: shipped\ntitle: edited")
+			case "member":
+				write(archive, "050.001-T", "artifact_type: task\nstatus: archived\narchived_status: done\ntitle: edited")
+			case "stash":
+				if err := os.WriteFile(stashPath, []byte("{}\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
 			}
-			commands, failAt = nil, ""
+			commands, failAt, failSession = nil, "", false
 			retry := CloseBundleOptions{
 				Workspace: ws, ShipmentID: "050-S", FeatureID: "050-F", MergeSHA: commit, NativeShipOnly: true,
 				Resolved: binary, Exec: run, VerifyBinary: func(string, string) error { return nil },
 				SessionTransitionFunc: cascade.SessionTransitionFunc,
 			}
-			if out := RunCloseBundle(t.Context(), retry); out.ExitCode != ExitInput || !strings.Contains(out.Message, "CASCADE_APPROVAL_REQUIRED") || len(commands) != 0 {
-				t.Fatalf("unapproved retry = %+v, commands = %v", out, commands)
+			if test.fail != "session" {
+				if out := RunCloseBundle(t.Context(), retry); out.ExitCode != ExitInput || !strings.Contains(out.Message, "CASCADE_APPROVAL_REQUIRED") || len(commands) != 0 {
+					t.Fatalf("unapproved retry = %+v, commands = %v", out, commands)
+				}
 			}
 			retry.AllowCascade, retry.OperatorReason = true, "operator verified recovery"
 			resumed := RunCloseBundle(t.Context(), retry)
-			if test.drift {
-				if resumed.ExitCode != ExitPostconditionFailed || transitionCalls != 0 {
+			if test.drift != "" {
+				if resumed.ExitCode != ExitPostconditionFailed || transitionCalls != wantCalls {
 					t.Fatalf("retry accepted an edited pending item: %+v", resumed)
 				}
-			} else if resumed.ExitCode != ExitOK || !resumed.Recovered || transitionCalls != 1 {
+			} else if resumed.ExitCode != ExitOK || !resumed.Recovered || transitionCalls != wantCalls+1 {
 				t.Fatalf("approved restart = %+v, session transitions = %d", resumed, transitionCalls)
 			}
 			if !reflect.DeepEqual(commands, test.expected) {

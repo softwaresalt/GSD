@@ -375,7 +375,10 @@ per-closure operator approval with `--operator-reason`. Never self-authorize
 `--skip-rubber-duck-check` either: the workflow-owned rubber-duck receipt must exist over the same
 owned-path digest.
 
-After close-bundle, retire and de-duplicate every non-empty `custom_fields.source_stash_id` from
+After a successful close-bundle verdict, run the Linked-Deliberation Disposition
+step using the close evidence and require `recommendation: DISPOSITION_COMPLETE`.
+Do not repeat this step after a successful native `gsd ship close`, which already
+records its disposition results. Only then retire and de-duplicate every non-empty `custom_fields.source_stash_id` from
 explicit `items(S)`, run `gsd compact-context --check --format toon`, invoke compact-context only
 when `candidates_found: true`, validate
 `docs/closure/{shipment_id}-{feature_id}-closure.md`, and run a bounded candidate-tree Delta

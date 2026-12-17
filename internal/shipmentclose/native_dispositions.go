@@ -14,7 +14,10 @@ import (
 	"github.com/softwaresalt/GSD/internal/ops"
 )
 
-const nativeDispositionKey = "native_dispositions_pending"
+const (
+	nativeDispositionKey      = "native_dispositions_pending"
+	nativeDispositionFinalKey = "native_dispositions_final"
+)
 
 type nativeDispositionProgress struct {
 	Backlog   string                         `json:"backlog"`
@@ -35,24 +38,39 @@ func nativeDispositionCandidate(entry gates.DeliberationDispositionEntry) bool {
 	return entry.Action == "transition_and_archive" || entry.Action == "repair_archived_metadata"
 }
 
-func newNativeDispositionProgress(root string, plan gates.DispositionPlanResult) (*nativeDispositionProgress, error) {
+func initializeNativeDispositionProgress(root string, p *nativeDispositionProgress, record map[string]any) error {
+	post, _ := record["post_close"].(map[string]any)
+	bundle, _ := post["bundle"].(map[string]any)
+	raw, err := json.Marshal(bundle["pre_deliberation_snapshots"])
+	if err != nil {
+		return err
+	}
+	var original []gates.MemberEvidenceSnapshot
+	if err := json.Unmarshal(raw, &original); err != nil {
+		return err
+	}
+	expected := make(map[string]string, len(original))
+	for _, snapshot := range original {
+		expected[snapshot.ItemID] = snapshot.SHA256
+	}
 	stash, err := gates.NativeDispositionStashSHA(root)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	p := &nativeDispositionProgress{
-		Backlog: filepath.Base(root), StashSHA: stash, Plan: plan,
-		Snapshots: make([]gates.NativeDispositionState, len(plan.Entries)),
-	}
-	for i, entry := range plan.Entries {
+	snapshots := make([]gates.NativeDispositionState, len(p.Plan.Entries))
+	for i, entry := range p.Plan.Entries {
 		if nativeDispositionCandidate(entry) {
-			p.Snapshots[i], err = gates.ObserveNativeDisposition(root, entry.DeliberationID)
+			snapshots[i], err = gates.ObserveNativeDisposition(root, entry.DeliberationID)
 			if err != nil {
-				return nil, err
+				return err
+			}
+			if want := expected[entry.DeliberationID]; want == "" || snapshots[i].RecordSHA256 != want {
+				return fmt.Errorf("deliberation %s no longer matches its verified pre-cascade digest", entry.DeliberationID)
 			}
 		}
 	}
-	return p, nil
+	p.StashSHA, p.Snapshots = stash, snapshots
+	return nil
 }
 
 // This function never invokes the shipment command. Each write to the evidence
@@ -72,8 +90,10 @@ func finishNativeDispositions(ctx context.Context, opts RunCascadeCloseOptions, 
 	if err != nil || journal.RunID != runID || journal.State != "spawned" {
 		return failed(errors.New("native disposition journal does not match the verified shipment invocation"))
 	}
+	uninitialized := p.StashSHA == "" && len(p.Snapshots) == 0 && p.Next == 0 && !p.InFlight
 	if p.Plan.ShipmentID != opts.ShipmentID || p.Backlog != filepath.Base(root) ||
-		p.Next < 0 || p.Next > len(p.Plan.Entries) || len(p.Plan.Entries) != len(p.Snapshots) ||
+		p.Next < 0 || p.Next > len(p.Plan.Entries) ||
+		(!uninitialized && (p.StashSHA == "" || len(p.Plan.Entries) != len(p.Snapshots))) ||
 		(p.InFlight && p.Next == len(p.Plan.Entries)) {
 		return failed(errors.New("invalid native disposition checkpoint identity or cursor"))
 	}
@@ -94,6 +114,14 @@ func finishNativeDispositions(ctx context.Context, opts RunCascadeCloseOptions, 
 	}
 	if err := persist(); err != nil {
 		return failed(err)
+	}
+	if uninitialized {
+		if err := initializeNativeDispositionProgress(root, p, record); err != nil {
+			return failed(fmt.Errorf("initialize linked disposition snapshots: %w", err))
+		}
+		if err := persist(); err != nil {
+			return failed(err)
+		}
 	}
 	for i := 0; i < p.Next; i++ {
 		if p.Snapshots[i].RecordSHA256 == "" {
@@ -169,6 +197,7 @@ func finishNativeDispositions(ctx context.Context, opts RunCascadeCloseOptions, 
 	}
 	p.Plan.DryRun = false
 	delete(post, nativeDispositionKey)
+	post[nativeDispositionFinalKey] = p
 	post["linked_deliberation_disposition"] = p.Plan.ToMap()
 	post["postcondition_verdict"] = "pass"
 	record["mutation_state"] = "completed"
@@ -176,6 +205,49 @@ func finishNativeDispositions(ctx context.Context, opts RunCascadeCloseOptions, 
 		return failed(err)
 	}
 	return resumePendingCascadeTransition(opts, evPath, record)
+}
+
+func verifyFinalNativeDispositions(workspace, shipment string, record map[string]any, raw any) error {
+	p, err := decodeNativeDispositionProgress(raw)
+	if err != nil {
+		return err
+	}
+	root, err := backlogroot.Resolve(workspace, nil)
+	if err != nil {
+		return err
+	}
+	if p.Backlog != filepath.Base(root) || p.Plan.ShipmentID != shipment || p.StashSHA == "" ||
+		p.InFlight || p.Next != len(p.Plan.Entries) || len(p.Snapshots) != p.Next {
+		return errors.New("invalid final native disposition checkpoint")
+	}
+	if err := verifyNativeArchive(root, shipment, record); err != nil {
+		return err
+	}
+	if stash, err := gates.NativeDispositionStashSHA(root); err != nil || stash != p.StashSHA {
+		return errors.New("stash changed after linked dispositions")
+	}
+	for i, entry := range p.Plan.Entries {
+		if p.Snapshots[i].RecordSHA256 == "" {
+			continue
+		}
+		actual, err := gates.ObserveNativeDisposition(root, entry.DeliberationID)
+		if err != nil || actual != p.Snapshots[i] {
+			return fmt.Errorf("completed disposition %s changed before session finalization", entry.DeliberationID)
+		}
+	}
+	return nil
+}
+
+func decodeNativeDispositionProgress(value any) (*nativeDispositionProgress, error) {
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return nil, err
+	}
+	var p nativeDispositionProgress
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return nil, err
+	}
+	return &p, nil
 }
 
 func verifyNativeArchive(root, shipment string, record map[string]any) error {
@@ -218,12 +290,8 @@ func resumeNativeDispositions(ctx context.Context, opts CloseBundleOptions, evPa
 		return closeBundleFailure(ExitInput, err)
 	}
 	post, _ := record["post_close"].(map[string]any)
-	raw, err := json.Marshal(post[nativeDispositionKey])
+	p, err := decodeNativeDispositionProgress(post[nativeDispositionKey])
 	if err != nil {
-		return closeBundleFailure(ExitLocked, err)
-	}
-	var p nativeDispositionProgress
-	if err := json.Unmarshal(raw, &p); err != nil {
 		return closeBundleFailure(ExitLocked, err)
 	}
 	if err := appendCloseBundleAudit(opts, "resume_native_dispositions"); err != nil {
@@ -239,7 +307,7 @@ func resumeNativeDispositions(ctx context.Context, opts CloseBundleOptions, evPa
 		Workspace: opts.Workspace, ShipmentID: opts.ShipmentID, FeatureID: opts.FeatureID, MergeSHA: opts.MergeSHA,
 		ClosureMode: opts.ClosureMode, LastCodeAffectingHead: opts.LastCodeAffectingHead, Resolved: opts.Resolved,
 		SessionTransitionFunc: opts.SessionTransitionFunc,
-	}, root, evPath, record, &p, run)
+	}, root, evPath, record, p, run)
 }
 
 func recoverNativeDispositionLock(workspace, shipment, feature, evPath string, record map[string]any, opts RecoverOptions) CascadeCloseOutcome {

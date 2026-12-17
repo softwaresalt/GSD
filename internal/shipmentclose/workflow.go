@@ -1107,6 +1107,18 @@ func RunCascadeClose(opts RunCascadeCloseOptions) CascadeCloseOutcome {
 	if !reflect.DeepEqual(delibPlan, rePlan) {
 		return driftOutcome()
 	}
+	if opts.ApplyLinkedDispositions {
+		digests := make(map[string]string, len(delibSnaps))
+		for _, snapshot := range delibSnaps {
+			digests[snapshot.ItemID] = snapshot.SHA256
+		}
+		for _, entry := range delibPlan.Entries {
+			if nativeDispositionCandidate(entry) &&
+				(entry.PlannedRecordSHA256() == "" || digests[entry.DeliberationID] != entry.PlannedRecordSHA256()) {
+				return driftOutcome()
+			}
+		}
+	}
 
 	if _, statErr := os.Stat(filepath.Join(opts.Workspace, ".git")); statErr == nil {
 		if err := PrewriteCommitGraph(context.Background(), opts.Workspace); err != nil {
@@ -1375,10 +1387,7 @@ func executeSupervisedClose(s cascadeRunState) CascadeCloseOutcome {
 	applyClosureIdentity(postCloseRecord, opts.ClosureMode, shipArgv[5], s.supersedesRunID)
 	post := postCloseRecord["post_close"].(map[string]any)
 	if postVerdict == "pass" && opts.ApplyLinkedDispositions {
-		p, err := newNativeDispositionProgress(storageRoot, delibPlan)
-		if err != nil {
-			return closeBundleFailure(ExitPostconditionFailed, fmt.Errorf("checkpoint linked dispositions: %w", err))
-		}
+		p := &nativeDispositionProgress{Backlog: filepath.Base(storageRoot), Plan: delibPlan}
 		post["postcondition_verdict"] = "fail"
 		postCloseRecord["mutation_state"] = "indeterminate"
 		postCloseRecord["tool"] = map[string]any{"binary_sha256": opts.Resolved.SHA256}
@@ -1607,10 +1616,16 @@ func resumePendingCascadeTransition(opts RunCascadeCloseOptions, evPath string, 
 	}
 	written := evPath
 	if !transitionComplete {
+		if final := post[nativeDispositionFinalKey]; final != nil {
+			if err := verifyFinalNativeDispositions(opts.Workspace, opts.ShipmentID, record, final); err != nil {
+				return closeBundleFailureAt(ExitPostconditionFailed, "native closure proof changed before session finalization: "+err.Error(), "post_close")
+			}
+		}
 		if err := opts.SessionTransitionFunc(context.Background()); err != nil {
 			return finalizeCascadeTransitionFailure(opts, record, evPath, journal, jDir, err)
 		}
 		post["session_transition"] = "complete"
+		delete(post, nativeDispositionFinalKey)
 		delete(post, "session_transition_error")
 		delete(post, "failures")
 		record["completed_at"] = UTCNow()

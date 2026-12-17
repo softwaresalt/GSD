@@ -20,6 +20,11 @@ type NativeDispositionState struct {
 	RecordSHA256           string `json:"record_sha256"`
 }
 
+// PlannedRecordSHA256 returns the record digest captured when planning the disposition.
+func (entry DeliberationDispositionEntry) PlannedRecordSHA256() string {
+	return entry.plannedSHA256
+}
+
 // ObserveNativeDisposition reads a record and hashes its stable metadata and body.
 func ObserveNativeDisposition(root, id string) (NativeDispositionState, error) {
 	if !deliberationIDRe.MatchString(id) {
