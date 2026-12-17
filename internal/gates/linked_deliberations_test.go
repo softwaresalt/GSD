@@ -462,6 +462,22 @@ func TestBacklogitDispositionsNeverFallBackToFileWrites(t *testing.T) {
 	}
 }
 
+func TestFileOnlyDeliberationDispositionsIgnoreLeftoverBacklogit(t *testing.T) {
+	f := applyFixture(t)
+	if err := os.Mkdir(filepath.Join(f.ws, ".bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"backlogit", "backlogit.exe"} {
+		if err := os.WriteFile(filepath.Join(f.ws, ".bin", name), []byte("stale installer artifact"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	plan, err := ApplyLinkedDeliberationDispositions(f.ws, "090-S", "", false, "")
+	if err != nil || plan.AppliedCount != 1 {
+		t.Fatalf("configured file-only adapter was not used: %+v, %v", plan, err)
+	}
+}
+
 func applyEntry(t *testing.T, plan DispositionPlanResult, id string) (DeliberationDispositionEntry, bool) {
 	t.Helper()
 	for _, e := range plan.Entries {

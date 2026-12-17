@@ -2997,6 +2997,27 @@ func TestWorkflowPrePRReusePrerequisitesRootIgnoredRuntimeArtifacts(t *testing.T
 		}
 	})
 
+	t.Run("Backlogit bootstrap binary", func(t *testing.T) {
+		const rel = ".backlog/backlogit"
+		writeWorkflowHarnessFile(t, workspace, ".git/info/exclude", "/"+rel+"\n")
+		writeWorkflowHarnessFile(t, workspace, rel, "\x7fELF\x02\x01\x01\x00")
+		if err := validateWorkflowPrePRReusePrerequisites(t.Context(), workspace, false, ""); err != nil {
+			t.Fatalf("ignored Backlogit bootstrap binary blocked reuse: %v", err)
+		}
+		writeWorkflowHarnessFile(t, workspace, rel, "#!/bin/sh\nexit 0\n")
+		if err := validateWorkflowPrePRReusePrerequisites(t.Context(), workspace, false, ""); err == nil || !strings.Contains(err.Error(), rel) {
+			t.Fatalf("source at the bootstrap binary path was not detected: %v", err)
+		}
+		writeWorkflowHarnessFile(t, workspace, rel, "\x7fELF\x02\x01\x01\x00")
+		mustWorkflowGit(t, workspace, "add", "-f", rel)
+		mustWorkflowGit(t, workspace, "commit", "-qm", "track bootstrap executable")
+		writeWorkflowHarnessFile(t, workspace, rel, "\x7fELF\x02\x01\x01\x00changed")
+		if err := validateWorkflowPrePRReusePrerequisites(t.Context(), workspace, false, ""); err == nil || !strings.Contains(err.Error(), rel) {
+			t.Fatalf("tracked bootstrap binary modification was not detected: %v", err)
+		}
+		mustWorkflowGit(t, workspace, "checkout", "--", rel)
+	})
+
 	t.Run("tracked root executable", func(t *testing.T) {
 		const rel = "tracked.exe"
 		writeWorkflowHarnessFile(t, workspace, rel, "baseline\n")

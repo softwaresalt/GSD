@@ -1495,20 +1495,6 @@ func ApplyLinkedDeliberationDispositions(workspace, shipmentID, targetTerminalSt
 		return plan, nil
 	}
 
-	binary, resolveErr := backlogexec.ResolveWorkspaceBacklogit(workspace)
-	if resolveErr == nil {
-		rootAbs, err := filepath.Abs(root)
-		if err != nil {
-			return DispositionPlanResult{}, err
-		}
-		expected, err := filepath.Abs(resolvedRoot)
-		if err != nil || rootAbs != expected {
-			return DispositionPlanResult{}, fmt.Errorf("disposition storage root must match the workspace backlogit root")
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-		defer cancel()
-		return ApplyBacklogitDeliberationPlan(ctx, workspace, root, binary.Path, plan, ops.ExecFixedArgv)
-	}
 	raw, _, configErr := ops.ReadContainedReviewFile(workspace, filepath.Join(".gsd", "config.yaml"), 1<<20)
 	var config struct {
 		Backlog struct {
@@ -1522,9 +1508,7 @@ func ApplyLinkedDeliberationDispositions(workspace, shipmentID, targetTerminalSt
 	} else if !os.IsNotExist(configErr) {
 		return DispositionPlanResult{}, fmt.Errorf("read backlog adapter config: %w", configErr)
 	}
-	if config.Backlog.Tool != "none" && config.Backlog.Tool != "backlog-md" {
-		return DispositionPlanResult{}, fmt.Errorf("linked deliberation dispositions require workspace backlogit (no authorized file-only adapter): %w", resolveErr)
-	}
+	tool := config.Backlog.Tool
 	if raw, _, err := ops.ReadContainedReviewFile(workspace, filepath.Join(".gsd", "backlog-registry.yaml"), 1<<20); err == nil {
 		var registry struct {
 			Tool string `yaml:"tool_name"`
@@ -1532,9 +1516,10 @@ func ApplyLinkedDeliberationDispositions(workspace, shipmentID, targetTerminalSt
 		if err := yaml.Unmarshal(raw, &registry); err != nil {
 			return DispositionPlanResult{}, fmt.Errorf("parse backlog registry: %w", err)
 		}
-		if registry.Tool != config.Backlog.Tool {
+		if tool != "" && registry.Tool != tool {
 			return DispositionPlanResult{}, fmt.Errorf("backlog config and registry disagree; refusing direct deliberation dispositions")
 		}
+		tool = registry.Tool
 	} else if !os.IsNotExist(err) {
 		return DispositionPlanResult{}, fmt.Errorf("read backlog registry: %w", err)
 	}
@@ -1544,9 +1529,22 @@ func ApplyLinkedDeliberationDispositions(workspace, shipmentID, targetTerminalSt
 	}
 	ownedRoot, err := filepath.Abs(resolvedRoot)
 	if err != nil || absRoot != ownedRoot {
-		return DispositionPlanResult{}, fmt.Errorf("file-only disposition root must match the resolved workspace backlog root")
+		return DispositionPlanResult{}, fmt.Errorf("disposition storage root must match the resolved workspace backlog root")
 	}
-	return applyFileDeliberationPlan(root, plan)
+	switch tool {
+	case "none", "backlog-md":
+		return applyFileDeliberationPlan(root, plan)
+	case "", "backlogit":
+		binary, err := backlogexec.ResolveWorkspaceBacklogit(workspace)
+		if err != nil {
+			return DispositionPlanResult{}, fmt.Errorf("resolve Backlogit for linked deliberations: %w", err)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+		defer cancel()
+		return ApplyBacklogitDeliberationPlan(ctx, workspace, root, binary.Path, plan, ops.ExecFixedArgv)
+	default:
+		return DispositionPlanResult{}, fmt.Errorf("unsupported backlog tool %q for linked deliberation dispositions", tool)
+	}
 }
 
 // ApplyBacklogitDeliberationPlan gives a pinned Backlogit executable exclusive

@@ -1339,7 +1339,7 @@ func executeSupervisedClose(s cascadeRunState) CascadeCloseOutcome {
 		applied = &result
 		if err != nil {
 			bundle.Passed = false
-			bundle.FailureDiagnosisCode = "LINKED_DELIBERATION_DISPOSITION_FAILED"
+			bundle.FailureDiagnosisCode = "POSTCONDITION_DELIBERATION_UNARCHIVED"
 			bundle.Summary = shapeCloseBundleOutput("apply linked deliberations: "+err.Error(), opts.Workspace)
 		}
 	}

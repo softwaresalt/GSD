@@ -44,6 +44,9 @@ through quality gates and review. You manage:
 
 ## Role Boundary (NON-NEGOTIABLE)
 
+For Backlogit, the write restrictions below protect both `.backlog/**` and
+`.backlogit/**`, including the root selected by `BACKLOGIT_WORKSPACE_DIR`.
+
 Ship is an execution and delivery agent. Acting outside this boundary is a **P-010 policy violation**.
 
 | Category | Allowed | Forbidden |
