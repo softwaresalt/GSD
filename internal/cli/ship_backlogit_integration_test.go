@@ -20,6 +20,11 @@ import (
 )
 
 func TestShipRealBacklogitLifecycle(t *testing.T) {
+	t.Run("coarse close", func(t *testing.T) { testShipRealBacklogitLifecycle(t, false) })
+	t.Run("close bundle", func(t *testing.T) { testShipRealBacklogitLifecycle(t, true) })
+}
+
+func testShipRealBacklogitLifecycle(t *testing.T, closeBundle bool) {
 	binary := installTestBacklogit(t)
 	ws := filepath.Dir(filepath.Dir(binary))
 	gitPath, err := exec.LookPath("git")
@@ -187,8 +192,18 @@ func TestShipRealBacklogitLifecycle(t *testing.T) {
 		t.Fatalf("dry-run changed the workspace: %+v, %v", delta, err)
 	}
 	requireText(gsd(1, "ship", "close", shipment, "--session-id", owner), "CASCADE_APPROVAL_REQUIRED")
-	requireText(gsd(0, "ship", "close", shipment, "--session-id", owner,
-		"--allow-cascade", "--operator-reason", "isolated lifecycle fixture"), `"status": "PASS"`)
+	legacyArgs := []string{"shipment", "close-bundle", "--shipment", shipment, "--session-id", owner, "--in-branch", "--anchor-sha", head}
+	if closeBundle {
+		requireText(gsd(2, legacyArgs...), "cannot safely execute SAFE_CLOSE")
+		unchanged, err := gates.ComputeLeafDelta(ws, before)
+		if err != nil || len(unchanged.ChangedPaths) != 0 {
+			t.Fatalf("unsupported SAFE_CLOSE changed the workspace: %+v, %v", unchanged, err)
+		}
+		requireText(gsd(0, append(legacyArgs, "--allow-cascade", "--operator-reason", "isolated lifecycle fixture")...), `"postcondition_verdict": "pass"`)
+	} else {
+		requireText(gsd(0, "ship", "close", shipment, "--session-id", owner,
+			"--allow-cascade", "--operator-reason", "isolated lifecycle fixture"), `"status": "PASS"`)
+	}
 	closedLease, err := session.Status(t.Context(), ws, shipment)
 	if err != nil || closedLease.Phase != session.PhaseInBranchClosed || closedLease.AnchorSHA != head {
 		t.Fatalf("closed lease = %+v, %v", closedLease, err)

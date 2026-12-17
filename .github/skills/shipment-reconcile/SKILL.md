@@ -369,16 +369,16 @@ uses `gsd session acquire` for a fresh lease (or checkpoint-attested `gsd sessio
 creates the sole Draft PR, and waits for green Phase 1 CI on immutable `last_code_affecting_head`.
 The Phase 2 entry point is the attached, session-bound
 `gsd shipment close-bundle --shipment {shipment_id} --session-id {session_id} --in-branch
---anchor-sha {last_code_affecting_head} --format toon`. It defaults to verify-after-each
-`SAFE_CLOSE`; never self-authorize `--allow-cascade`, and use it only after a separate live,
+--anchor-sha {last_code_affecting_head} --format toon`. Preview with `--dry-run`.
+If the pinned Backlogit engine cannot execute the individual `SAFE_CLOSE` steps,
+the command refuses before mutation. Never self-authorize `--allow-cascade`, and use it only after a separate live,
 per-closure operator approval with `--operator-reason`. Never self-authorize
 `--skip-rubber-duck-check` either: the workflow-owned rubber-duck receipt must exist over the same
 owned-path digest.
 
-After a successful close-bundle verdict, run the Linked-Deliberation Disposition
-step using the close evidence and require `recommendation: DISPOSITION_COMPLETE`.
-Do not repeat this step after a successful native `gsd ship close`, which already
-records its disposition results. Only then retire and de-duplicate every non-empty `custom_fields.source_stash_id` from
+Both combined-mode close commands record the linked-deliberation disposition
+results before finalizing the session. Do not repeat that step after successful
+close. Only then retire and de-duplicate every non-empty `custom_fields.source_stash_id` from
 explicit `items(S)`, run `gsd compact-context --check --format toon`, invoke compact-context only
 when `candidates_found: true`, validate
 `docs/closure/{shipment_id}-{feature_id}-closure.md`, and run a bounded candidate-tree Delta

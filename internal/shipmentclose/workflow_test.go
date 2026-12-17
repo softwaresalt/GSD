@@ -1190,7 +1190,23 @@ func TestRunCascadeClosePersistsFailedSessionTransition(t *testing.T) {
 	}
 }
 
-func TestNativeCloseBundleResumesArchivedShipmentSessionWithoutReplaying(t *testing.T) {
+func TestDetachedCloseWithDispositionsHasNoSideEffects(t *testing.T) {
+	ws := t.TempDir()
+	for _, out := range []CascadeCloseOutcome{
+		RunCascadeClose(RunCascadeCloseOptions{Workspace: ws, Detach: true, ApplyLinkedDispositions: true}),
+		RunCloseBundle(t.Context(), CloseBundleOptions{Workspace: ws, Detach: true, ApplyLinkedDispositions: true}),
+	} {
+		if out.ExitCode != ExitInput || !strings.Contains(out.Message, "detached close") {
+			t.Fatalf("unsupported detached close = %+v", out)
+		}
+	}
+	entries, err := os.ReadDir(ws)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("unsupported close wrote state: %v, %v", entries, err)
+	}
+}
+
+func TestNativeCloseBundleRefusesOlderPendingEvidenceWithoutReplaying(t *testing.T) {
 	tmp, qDir, aDir := engineProbeWorkspace(t)
 	execs := stubShip(t, qDir, aDir)
 	merge := strings.Repeat("b", 40)
@@ -1208,8 +1224,9 @@ func TestNativeCloseBundleResumesArchivedShipmentSessionWithoutReplaying(t *test
 		Workspace: tmp, ShipmentID: "050-S", FeatureID: "050-F", MergeSHA: merge, NativeShipOnly: true,
 		SessionTransitionFunc: func(context.Context) error { transitioned++; return nil },
 	})
-	if out.ExitCode != ExitOK || !out.Recovered || transitioned != 1 || *execs != 1 {
-		t.Fatalf("closure recovery = %+v, session transitions = %d, engine invocations = %d", out, transitioned, *execs)
+	if out.ExitCode != ExitPostconditionFailed || !strings.Contains(out.Message, "lacks verified linked dispositions") ||
+		transitioned != 0 || *execs != 1 {
+		t.Fatalf("old evidence was not refused: %+v, session transitions = %d, engine invocations = %d", out, transitioned, *execs)
 	}
 }
 

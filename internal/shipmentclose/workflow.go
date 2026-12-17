@@ -912,6 +912,9 @@ type RunCascadeCloseOptions struct {
 
 // RunCascadeClose executes the mutating (attached or detached) cascade-close workflow.
 func RunCascadeClose(opts RunCascadeCloseOptions) CascadeCloseOutcome {
+	if opts.Detach && opts.ApplyLinkedDispositions {
+		return closeBundleFailure(ExitInput, errors.New("detached close does not support linked deliberation dispositions"))
+	}
 	commandSHA := opts.MergeSHA
 	if opts.ClosureMode == "in_branch" {
 		if opts.Detach {
@@ -1607,6 +1610,11 @@ func resumePendingCascadeTransition(opts RunCascadeCloseOptions, evPath string, 
 	}
 	post := record["post_close"].(map[string]any)
 	transitionComplete := post["session_transition"] == "complete"
+	if opts.ApplyLinkedDispositions && ((!transitionComplete && post[nativeDispositionFinalKey] == nil) ||
+		(transitionComplete && post["linked_deliberation_disposition"] == nil)) {
+		return closeBundleFailureAt(ExitPostconditionFailed,
+			"older close evidence lacks verified linked dispositions; reconcile explicitly without replaying shipment archival", "post_close")
+	}
 	if !transitionComplete && opts.SessionTransitionFunc == nil {
 		message := "pending CASCADE transition requires a session transition callback on rerun"
 		return CascadeCloseOutcome{
@@ -1617,7 +1625,10 @@ func resumePendingCascadeTransition(opts RunCascadeCloseOptions, evPath string, 
 	written := evPath
 	if !transitionComplete {
 		if final := post[nativeDispositionFinalKey]; final != nil {
-			if err := verifyFinalNativeDispositions(opts.Workspace, opts.ShipmentID, record, final); err != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), time.Duration(SupervisionMarginSeconds/2)*time.Second)
+			err := verifyFinalNativeDispositions(ctx, opts.Workspace, opts.ShipmentID, record, final)
+			cancel()
+			if err != nil {
 				return closeBundleFailureAt(ExitPostconditionFailed, "native closure proof changed before session finalization: "+err.Error(), "post_close")
 			}
 		}
@@ -2143,6 +2154,9 @@ func RecoverCascadeClose(workspaceRoot, shipmentID, featureID string, opts Recov
 		}
 	}
 	if hasPendingCascadeTransition(rec) {
+		if post, _ := rec["post_close"].(map[string]any); post[nativeDispositionFinalKey] != nil {
+			return recoverNativeDispositionLock(workspaceRoot, shipmentID, featureID, evPath, rec, opts)
+		}
 		return CascadeCloseOutcome{
 			ExitCode:             ExitPostconditionFailed,
 			Message:              "CASCADE mutation completed; session transition remains pending",

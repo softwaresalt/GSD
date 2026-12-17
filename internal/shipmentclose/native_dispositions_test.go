@@ -31,6 +31,8 @@ func TestNativeDispositionsResumeWithoutReplayingShipment(t *testing.T) {
 		{"session retry rejects changed shipment", "session", nil, "shipment"},
 		{"session retry rejects changed member", "session", nil, "member"},
 		{"session retry rejects changed stash", "session", nil, "stash"},
+		{"unexpected delegated mutation halts the run", "foreign mutation", nil, "foreign"},
+		{"target body change during move halts the run", "body mutation", nil, "in-flight"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			ws, queue, archive := engineProbeWorkspace(t)
@@ -112,6 +114,12 @@ func TestNativeDispositionsResumeWithoutReplayingShipment(t *testing.T) {
 				case "move":
 					action = args[3]
 					write(queue, "100-DL", "artifact_type: deliberation\nstatus: "+action)
+					if failAt == "foreign mutation" {
+						write(queue, "999-T", "artifact_type: task\nstatus: queued")
+					}
+					if failAt == "body mutation" {
+						write(queue, "100-DL", "artifact_type: deliberation\nstatus: "+action+"\npriority: low")
+					}
 				case "archive":
 					write(archive, "100-DL", "artifact_type: deliberation\nstatus: archived\narchived_status: done\narchived_from: .backlogit/queue/100-DL.md")
 					if err := os.Remove(filepath.Join(queue, "100-DL.md")); err != nil {
@@ -137,6 +145,9 @@ func TestNativeDispositionsResumeWithoutReplayingShipment(t *testing.T) {
 			if first.ExitCode != ExitPostconditionFailed || transitionCalls != wantCalls {
 				t.Fatalf("interrupted close = %+v, session transitions = %d", first, transitionCalls)
 			}
+			if (test.drift == "foreign" || test.fail == "body mutation") && !reflect.DeepEqual(commands, []string{"active"}) {
+				t.Fatalf("unexpected mutation did not stop before the next command: %v", commands)
+			}
 			if test.fail == "initialize" {
 				if len(commands) != 0 || !hasPendingNativeDispositions(loadEvidenceRecordMap(evPath)) {
 					t.Fatalf("initialization failure lost the archive boundary or ran commands: %v", commands)
@@ -147,7 +158,7 @@ func TestNativeDispositionsResumeWithoutReplayingShipment(t *testing.T) {
 					}
 				}
 			}
-			if test.fail == "archive" {
+			if test.fail == "archive" || test.name == "session retry accepts unchanged proof" {
 				lock, err := AcquirePairLock(ws, "050-S", "050-F", journal.RunID, "mutating")
 				if err != nil {
 					t.Fatal(err)
@@ -175,7 +186,8 @@ func TestNativeDispositionsResumeWithoutReplayingShipment(t *testing.T) {
 				if out := RecoverCascadeClose(ws, "050-S", "050-F", RecoverOptions{ConfirmEngineStopped: true}); out.ExitCode != ExitOK || out.Recovered {
 					t.Fatalf("did not release the dead owner's lock without finalizing: %+v", out)
 				}
-				if snapshot := loadEvidenceRecordMap(evPath); !hasPendingNativeDispositions(snapshot) {
+				snapshot := loadEvidenceRecordMap(evPath)
+				if !hasPendingNativeDispositions(snapshot) && !hasPendingCascadeTransition(snapshot) {
 					t.Fatal("lock recovery finalized the pending dispositions")
 				}
 			}

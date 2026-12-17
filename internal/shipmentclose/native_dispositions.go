@@ -26,6 +26,7 @@ type nativeDispositionProgress struct {
 	InFlight  bool                           `json:"in_flight"`
 	Plan      gates.DispositionPlanResult    `json:"plan"`
 	Snapshots []gates.NativeDispositionState `json:"snapshots"`
+	Baseline  map[string]string              `json:"baseline"`
 }
 
 func hasPendingNativeDispositions(record map[string]any) bool {
@@ -38,7 +39,7 @@ func nativeDispositionCandidate(entry gates.DeliberationDispositionEntry) bool {
 	return entry.Action == "transition_and_archive" || entry.Action == "repair_archived_metadata"
 }
 
-func initializeNativeDispositionProgress(root string, p *nativeDispositionProgress, record map[string]any) error {
+func initializeNativeDispositionProgress(ctx context.Context, root string, p *nativeDispositionProgress, record map[string]any) error {
 	post, _ := record["post_close"].(map[string]any)
 	bundle, _ := post["bundle"].(map[string]any)
 	raw, err := json.Marshal(bundle["pre_deliberation_snapshots"])
@@ -57,6 +58,10 @@ func initializeNativeDispositionProgress(root string, p *nativeDispositionProgre
 	if err != nil {
 		return err
 	}
+	baseline, err := captureDispositionBaseline(ctx, root)
+	if err != nil {
+		return err
+	}
 	snapshots := make([]gates.NativeDispositionState, len(p.Plan.Entries))
 	for i, entry := range p.Plan.Entries {
 		if nativeDispositionCandidate(entry) {
@@ -67,9 +72,12 @@ func initializeNativeDispositionProgress(root string, p *nativeDispositionProgre
 			if want := expected[entry.DeliberationID]; want == "" || snapshots[i].RecordSHA256 != want {
 				return fmt.Errorf("deliberation %s no longer matches its verified pre-cascade digest", entry.DeliberationID)
 			}
+			if baseline[snapshots[i].Location+"/"+entry.DeliberationID+".md"] != snapshots[i].RecordSHA256 {
+				return fmt.Errorf("deliberation %s changed while initializing the disposition baseline", entry.DeliberationID)
+			}
 		}
 	}
-	p.StashSHA, p.Snapshots = stash, snapshots
+	p.StashSHA, p.Snapshots, p.Baseline = stash, snapshots, baseline
 	return nil
 }
 
@@ -81,7 +89,7 @@ func finishNativeDispositions(ctx context.Context, opts RunCascadeCloseOptions, 
 		message := shapeCloseBundleOutput("linked dispositions pending: "+Redact(err.Error()), opts.Workspace)
 		return CascadeCloseOutcome{
 			ExitCode: ExitPostconditionFailed, Message: message, EvidencePath: strPtr(evPath), JournalPath: strPtr(jDir),
-			PhaseWritten: strPtr("post_close"), SelectedClosePath: strPtr("cascade"),
+			PhaseWritten: strPtr("post_close"), SelectedClosePath: recordString(record, "selected_close_path"),
 			PostconditionVerdict: strPtr("fail"), RecoveryAvailable: boolPtr(true), Failures: []string{message},
 		}
 	}
@@ -116,8 +124,15 @@ func finishNativeDispositions(ctx context.Context, opts RunCascadeCloseOptions, 
 		return failed(err)
 	}
 	if uninitialized {
-		if err := initializeNativeDispositionProgress(root, p, record); err != nil {
+		if err := initializeNativeDispositionProgress(ctx, root, p, record); err != nil {
 			return failed(fmt.Errorf("initialize linked disposition snapshots: %w", err))
+		}
+		allowed := ""
+		if p.InFlight {
+			allowed = p.Plan.Entries[p.Next].DeliberationID
+		}
+		if _, err := verifyDispositionBaseline(ctx, root, p.Baseline, allowed); err != nil {
+			return failed(err)
 		}
 		if err := persist(); err != nil {
 			return failed(err)
@@ -161,7 +176,26 @@ func finishNativeDispositions(ctx context.Context, opts RunCascadeCloseOptions, 
 				return failed(err)
 			}
 			single := gates.DispositionPlanResult{ShipmentID: opts.ShipmentID, Entries: []gates.DeliberationDispositionEntry{entry}}
-			result, err := gates.ApplyBacklogitDeliberationPlan(ctx, opts.Workspace, root, opts.Resolved.Path, single, run)
+			checkedRun := func(ctx context.Context, spec ops.ExecSpec) (ops.ExecResult, error) {
+				if _, err := verifyDispositionBaseline(ctx, root, p.Baseline, entry.DeliberationID); err != nil {
+					return ops.ExecResult{}, err
+				}
+				if err := checkStash(); err != nil {
+					return ops.ExecResult{}, err
+				}
+				result, runErr := run(ctx, spec)
+				if _, err := verifyDispositionBaseline(ctx, root, p.Baseline, entry.DeliberationID); err != nil {
+					return result, errors.Join(runErr, err)
+				}
+				if runErr == nil && result.ExitCode == 0 && len(spec.Argv) > 4 && spec.Argv[4] == "move" {
+					moved, err := gates.ObserveNativeDisposition(root, entry.DeliberationID)
+					if err != nil || moved.ContentSHA256 != before.ContentSHA256 {
+						return result, fmt.Errorf("backlogit move changed deliberation body or metadata: %s", entry.DeliberationID)
+					}
+				}
+				return result, errors.Join(runErr, checkStash())
+			}
+			result, err := gates.ApplyBacklogitDeliberationPlan(ctx, opts.Workspace, root, opts.Resolved.Path, single, checkedRun)
 			if err != nil {
 				return failed(err)
 			}
@@ -178,6 +212,14 @@ func finishNativeDispositions(ctx context.Context, opts RunCascadeCloseOptions, 
 		if err := checkStash(); err != nil {
 			return failed(err)
 		}
+		after, err := verifyDispositionBaseline(ctx, root, p.Baseline, entry.DeliberationID)
+		if err != nil {
+			return failed(err)
+		}
+		if after[actual.Location+"/"+entry.DeliberationID+".md"] != actual.RecordSHA256 {
+			return failed(fmt.Errorf("deliberation %s changed after verification", entry.DeliberationID))
+		}
+		p.Baseline = after
 		if finished {
 			p.Plan.AppliedCount++
 			_, entry.FilePath, _ = gates.LocateItemFile(root, entry.DeliberationID)
@@ -195,19 +237,43 @@ func finishNativeDispositions(ctx context.Context, opts RunCascadeCloseOptions, 
 	if err := verifyNativeArchive(root, opts.ShipmentID, record); err != nil {
 		return failed(err)
 	}
+	if _, err := verifyDispositionBaseline(ctx, root, p.Baseline, ""); err != nil {
+		return failed(err)
+	}
 	p.Plan.DryRun = false
 	delete(post, nativeDispositionKey)
 	post[nativeDispositionFinalKey] = p
 	post["linked_deliberation_disposition"] = p.Plan.ToMap()
 	post["postcondition_verdict"] = "pass"
 	record["mutation_state"] = "completed"
+	if opts.SessionTransitionFunc == nil {
+		post["session_transition"] = "not_applicable"
+		delete(post, nativeDispositionFinalKey)
+		record["completed_at"] = UTCNow()
+		written, err := WriteEvidenceRecord(opts.Workspace, opts.ShipmentID, opts.FeatureID, record)
+		if err != nil {
+			return failed(err)
+		}
+		exit := ExitOK
+		journal.State, journal.Outcome, journal.ExitCode = "complete", OutcomeCompleted, &exit
+		journal.FinishedAtUTC, journal.PhaseWritten = UTCNow(), "post_close"
+		journal.PostconditionVerdict, journal.EvidencePath = "pass", written
+		if err := SaveJournal(jDir, journal); err != nil {
+			return failed(err)
+		}
+		return CascadeCloseOutcome{
+			ExitCode: ExitOK, Message: "verified close and linked deliberation dispositions",
+			EvidencePath: strPtr(written), JournalPath: strPtr(jDir), PhaseWritten: strPtr("post_close"),
+			SelectedClosePath: recordString(record, "selected_close_path"), PostconditionVerdict: strPtr("pass"),
+		}
+	}
 	if _, err := persistPendingCascadeTransition(opts, record, journal, jDir, nil); err != nil {
 		return failed(err)
 	}
 	return resumePendingCascadeTransition(opts, evPath, record)
 }
 
-func verifyFinalNativeDispositions(workspace, shipment string, record map[string]any, raw any) error {
+func verifyFinalNativeDispositions(ctx context.Context, workspace, shipment string, record map[string]any, raw any) error {
 	p, err := decodeNativeDispositionProgress(raw)
 	if err != nil {
 		return err
@@ -221,6 +287,9 @@ func verifyFinalNativeDispositions(workspace, shipment string, record map[string
 		return errors.New("invalid final native disposition checkpoint")
 	}
 	if err := verifyNativeArchive(root, shipment, record); err != nil {
+		return err
+	}
+	if _, err := verifyDispositionBaseline(ctx, root, p.Baseline, ""); err != nil {
 		return err
 	}
 	if stash, err := gates.NativeDispositionStashSHA(root); err != nil || stash != p.StashSHA {
@@ -306,7 +375,7 @@ func resumeNativeDispositions(ctx context.Context, opts CloseBundleOptions, evPa
 	return finishNativeDispositions(ctx, RunCascadeCloseOptions{
 		Workspace: opts.Workspace, ShipmentID: opts.ShipmentID, FeatureID: opts.FeatureID, MergeSHA: opts.MergeSHA,
 		ClosureMode: opts.ClosureMode, LastCodeAffectingHead: opts.LastCodeAffectingHead, Resolved: opts.Resolved,
-		SessionTransitionFunc: opts.SessionTransitionFunc,
+		SessionTransitionFunc: opts.SessionTransitionFunc, ApplyLinkedDispositions: true,
 	}, root, evPath, record, p, run)
 }
 

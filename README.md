@@ -174,6 +174,12 @@ never substitutes a filesystem edit or a generic move to `shipped`. For a
 larger shipment, `--timeout <seconds>` sets the native command's execution
 budget (30–3600 seconds).
 
+`gsd shipment close-bundle` uses the same verified disposition and session
+finalization steps for an approved Backlogit cascade. If the selected route
+would require the engine to accept a generic shipment move to `shipped`, the
+command refuses before changing backlog artifacts. Neither command silently
+converts a safe-close attempt into a cascade.
+
 If native close already verified shipment archival but stopped during linked
 deliberation work, rerun `gsd ship close` with the same close commit, session,
 and explicit cascade approval. The durable checkpoint resumes only unfinished

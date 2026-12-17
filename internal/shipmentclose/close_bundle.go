@@ -31,42 +31,43 @@ const (
 
 // CloseBundleOptions configures the approval-gated close bundle.
 type CloseBundleOptions struct {
-	Workspace              string
-	WorkspaceRoot          string
-	ShipmentID             string
-	FeatureID              string
-	MergeSHA               string
-	ClosureMode            string
-	LastCodeAffectingHead  string
-	PRModeOverride         string
-	TargetRef              string
-	Message                string
-	Author                 string
-	OperatorReason         string
-	AllowCascade           bool
-	RequireCascadeApproval bool
-	NativeShipOnly         bool
-	ReanchorInBranch       bool
-	AllowReanchor          bool
-	AnchorSHA              string
-	OldAnchorSHA           string
-	PreviousAnchorSHA      string
-	DeltaProofPassed       bool
-	DeltaTestPassed        bool
-	ReviewProofPassed      bool
-	ReviewPassed           bool
-	Resolved               ResolvedBinary
-	Timeout                int
-	CallerWaitSeconds      *int
-	Detach                 bool
-	DryRun                 bool
-	Classification         *gates.CascadeEligibilityResult
-	SelectClosePath        func(gates.CascadeEligibilityResult) gates.ClosePathSelection
-	Exec                   func(context.Context, ops.ExecSpec) (ops.ExecResult, error)
-	VerifyBinary           func(string, string) error
-	VerifyAfterEach        func(int) error
-	SessionTransitionFunc  func(context.Context) error
-	RunID                  string
+	Workspace               string
+	WorkspaceRoot           string
+	ShipmentID              string
+	FeatureID               string
+	MergeSHA                string
+	ClosureMode             string
+	LastCodeAffectingHead   string
+	PRModeOverride          string
+	TargetRef               string
+	Message                 string
+	Author                  string
+	OperatorReason          string
+	AllowCascade            bool
+	RequireCascadeApproval  bool
+	NativeShipOnly          bool
+	ApplyLinkedDispositions bool
+	ReanchorInBranch        bool
+	AllowReanchor           bool
+	AnchorSHA               string
+	OldAnchorSHA            string
+	PreviousAnchorSHA       string
+	DeltaProofPassed        bool
+	DeltaTestPassed         bool
+	ReviewProofPassed       bool
+	ReviewPassed            bool
+	Resolved                ResolvedBinary
+	Timeout                 int
+	CallerWaitSeconds       *int
+	Detach                  bool
+	DryRun                  bool
+	Classification          *gates.CascadeEligibilityResult
+	SelectClosePath         func(gates.CascadeEligibilityResult) gates.ClosePathSelection
+	Exec                    func(context.Context, ops.ExecSpec) (ops.ExecResult, error)
+	VerifyBinary            func(string, string) error
+	VerifyAfterEach         func(int) error
+	SessionTransitionFunc   func(context.Context) error
+	RunID                   string
 }
 
 // RunCloseBundleOptions is retained as the operation-oriented alias used by callers.
@@ -117,6 +118,10 @@ func RunCloseBundle(ctx context.Context, opts CloseBundleOptions) CascadeCloseOu
 		return closeBundleFailure(ExitInput, err)
 	}
 	opts.Workspace = workspace
+	opts.ApplyLinkedDispositions = opts.ApplyLinkedDispositions || opts.NativeShipOnly
+	if opts.Detach && opts.ApplyLinkedDispositions {
+		return closeBundleFailure(ExitInput, errors.New("detached close does not support linked deliberation dispositions"))
+	}
 	if err := validateCascadeIdentifiers(opts.ShipmentID, opts.FeatureID, "", false); err != nil {
 		return closeBundleFailure(ExitInput, err)
 	}
@@ -154,10 +159,12 @@ func RunCloseBundle(ctx context.Context, opts CloseBundleOptions) CascadeCloseOu
 		return reanchorCloseBundle(ctx, opts)
 	}
 	if !opts.DryRun {
-		if outcome, handled := resumePendingSafeCloseTransition(ctx, opts); handled {
-			return outcome
+		if !opts.ApplyLinkedDispositions {
+			if outcome, handled := resumePendingSafeCloseTransition(ctx, opts); handled {
+				return outcome
+			}
 		}
-		if opts.NativeShipOnly {
+		if opts.ApplyLinkedDispositions {
 			path, err := BuildEvidencePath(opts.Workspace, opts.ShipmentID, opts.FeatureID)
 			if err != nil {
 				return closeBundleFailure(ExitInput, err)
@@ -166,7 +173,8 @@ func RunCloseBundle(ctx context.Context, opts CloseBundleOptions) CascadeCloseOu
 			if exists && err != nil {
 				return closeBundleFailure(ExitLocked, err)
 			}
-			if exists && (hasRecoverableCascadeTransition(record) || hasPendingNativeDispositions(record)) {
+			if exists && (hasRecoverableCascadeTransition(record) || hasPendingNativeDispositions(record) ||
+				record["phase"] == "post_close" && record["selected_close_path"] == gates.ClosePathSafeClose) {
 				runID, _ := record["run_id"].(string)
 				lock, err := AcquirePairLock(opts.Workspace, opts.ShipmentID, opts.FeatureID, opts.RunID, "cascade_session_recovery:"+runID)
 				if err != nil {
@@ -175,7 +183,7 @@ func RunCloseBundle(ctx context.Context, opts CloseBundleOptions) CascadeCloseOu
 				}
 				defer lock.Release()
 				record, _, exists, err := ReadAndVerifyPairEvidenceRecord(path, opts.ShipmentID, opts.FeatureID)
-				if err != nil || !exists || (!hasRecoverableCascadeTransition(record) && !hasPendingNativeDispositions(record)) {
+				if err != nil || !exists || record["run_id"] != runID {
 					return closeBundleFailure(ExitLocked, errors.New("recoverable cascade evidence changed while acquiring the pair lock"))
 				}
 				if hasPendingNativeDispositions(record) {
@@ -184,7 +192,7 @@ func RunCloseBundle(ctx context.Context, opts CloseBundleOptions) CascadeCloseOu
 				return resumePendingCascadeTransition(RunCascadeCloseOptions{
 					Workspace: opts.Workspace, ShipmentID: opts.ShipmentID, FeatureID: opts.FeatureID,
 					MergeSHA: opts.MergeSHA, ClosureMode: opts.ClosureMode, LastCodeAffectingHead: opts.LastCodeAffectingHead,
-					SessionTransitionFunc: opts.SessionTransitionFunc,
+					SessionTransitionFunc: opts.SessionTransitionFunc, ApplyLinkedDispositions: true,
 				}, path, record)
 			}
 		}
@@ -204,7 +212,7 @@ func RunCloseBundle(ctx context.Context, opts CloseBundleOptions) CascadeCloseOu
 		}
 	}
 
-	if selection.SelectedClosePath == gates.ClosePathCascade && !opts.AllowCascade && !(opts.NativeShipOnly && opts.DryRun) {
+	if selection.SelectedClosePath == gates.ClosePathCascade && !opts.AllowCascade && (!opts.ApplyLinkedDispositions || !opts.DryRun) {
 		if opts.NativeShipOnly || opts.RequireCascadeApproval {
 			return CascadeCloseOutcome{
 				ExitCode:          ExitInput,
@@ -220,6 +228,9 @@ func RunCloseBundle(ctx context.Context, opts CloseBundleOptions) CascadeCloseOu
 		}
 	}
 	if opts.DryRun {
+		if selection.SelectedClosePath == gates.ClosePathSafeClose && opts.ApplyLinkedDispositions {
+			return unsupportedNativeSafeClose()
+		}
 		if selection.SelectedClosePath == gates.ClosePathSafeClose && opts.Classification == nil {
 			if err := verifySafeCloseEligibility(gates.ResolveBacklogStorageRoot(opts.Workspace, nil), opts.ShipmentID, classification.ManifestItemIDs); err != nil {
 				return closeBundleFailure(ExitInput, err)
@@ -251,13 +262,23 @@ func RunCloseBundle(ctx context.Context, opts CloseBundleOptions) CascadeCloseOu
 			Timeout:                 opts.Timeout,
 			CallerWaitSeconds:       opts.CallerWaitSeconds,
 			Detach:                  opts.Detach,
-			ApplyLinkedDispositions: opts.NativeShipOnly,
+			ApplyLinkedDispositions: opts.ApplyLinkedDispositions,
 			SessionTransitionFunc:   opts.SessionTransitionFunc,
 			RunID:                   opts.RunID,
 		})
 	}
 
+	// The supported Backlogit engine requires shipment ship to transition to
+	// shipped. The old sequence of individual archives followed by a generic
+	// move could partially mutate the shipment before that move is rejected.
+	if opts.ApplyLinkedDispositions {
+		return unsupportedNativeSafeClose()
+	}
 	return runSafeCloseBundle(ctx, opts, classification, selection)
+}
+
+func unsupportedNativeSafeClose() CascadeCloseOutcome {
+	return closeBundleFailureAt(ExitInput, "Backlogit cannot safely execute SAFE_CLOSE with a generic shipment move; no changes applied and no cascade was authorized or substituted", "pre_close")
 }
 
 func classifyCloseBundle(opts CloseBundleOptions) gates.CascadeEligibilityResult {

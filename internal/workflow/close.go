@@ -142,7 +142,7 @@ func runCloseBundleCommand(args []string, local bool, stdout, stderr io.Writer) 
 		lastCodeAffectingHead = values["--anchor-sha"]
 	}
 	message, author := values["--message"], values["--author"]
-	if local && !flags["--dry-run"] && flags["--allow-cascade"] && (message == "" || author == "") {
+	if !flags["--dry-run"] && !flags["--reanchor-in-branch"] && flags["--allow-cascade"] && (message == "" || author == "") {
 		sha := mergeSHA
 		if closureMode == "in_branch" {
 			sha = lastCodeAffectingHead
@@ -171,8 +171,9 @@ func runCloseBundleCommand(args []string, local bool, stdout, stderr io.Writer) 
 		PRModeOverride: values["--pr-mode"], TargetRef: values["--target-ref"],
 		Message: message, Author: author, OperatorReason: values["--operator-reason"],
 		AllowCascade: flags["--allow-cascade"], RequireCascadeApproval: flags["--require-cascade-approval"],
-		NativeShipOnly:   local,
-		ReanchorInBranch: flags["--reanchor-in-branch"], AllowReanchor: flags["--allow-reanchor"],
+		NativeShipOnly:          local,
+		ApplyLinkedDispositions: true,
+		ReanchorInBranch:        flags["--reanchor-in-branch"], AllowReanchor: flags["--allow-reanchor"],
 		AnchorSHA:        values["--anchor-sha"],
 		DeltaProofPassed: flags["--delta-proof-passed"], ReviewProofPassed: flags["--review-proof-passed"],
 		Resolved: resolved, Timeout: timeout,
