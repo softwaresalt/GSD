@@ -5,6 +5,8 @@ doc_type: reference
 source: docs/gates-reference.md
 ---
 
+# Validation Gates Reference
+
 > **Navigation**: [README](../README.md) · [Getting Started](getting-started.md) · [Primitives](primitives.md) · [Capability Packs](capability-packs.md) · [Tuning Guide](tuning-guide.md) · [Backlog Integration](backlog-integration.md)
 
 ## Overview
