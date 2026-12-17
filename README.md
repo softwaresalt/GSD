@@ -96,8 +96,9 @@ GSD provisions checksum-pinned Backlogit `v1.13.0` and does not downgrade a
 newer installation. On Windows and Linux amd64, it retains that version only
 if the installed build reports `2e0de25` (published), or `5d47e8d` (Windows
 amd64 only). Other platforms are not certified for the close fixture.
-Backlogit integration tests select `GSD_TEST_BACKLOGIT` first, then the checkout
-`.bin/` fixture; they never fall back to ambient `PATH`.
+Backlogit integration tests select `GSD_TEST_BACKLOGIT` (an absolute or
+checkout-relative path) first, then the checkout `.bin/` fixture; they never
+fall back to ambient `PATH`.
 
 `--register workspace` is the default. It seeds only the eight universal
 installer/tuner bootstrap files in `.github/`, creates `.env.local` once,

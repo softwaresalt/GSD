@@ -68,6 +68,10 @@ func main() { fmt.Println("{\"version\":\"1.13.0\",\"commit\":\"deadbee\"}") }
 		!strings.Contains(err.Error(), "GSD_TEST_BACKLOGIT") || !strings.Contains(err.Error(), "deadbee") {
 		t.Fatalf("explicit incompatible binary was not rejected with a clear diagnostic: %v", err)
 	}
+	if _, err := selectTestBacklogit(filepath.Join(".bin", name), root); !errors.Is(err, errTestBacklogitRejected) ||
+		!strings.Contains(err.Error(), "deadbee") {
+		t.Fatalf("relative explicit path was not resolved from the checkout root: %v", err)
+	}
 }
 
 func TestShipRealBacklogitFixture(t *testing.T) {
@@ -107,6 +111,10 @@ func selectTestBacklogit(explicit, checkoutRoot string) (string, error) {
 			name += ".exe"
 		}
 		source = filepath.Join(checkoutRoot, ".bin", name)
+	} else if filepath.IsLocal(source) {
+		source = filepath.Join(checkoutRoot, source)
+	} else if !filepath.IsAbs(source) {
+		return "", fmt.Errorf("%w: GSD_TEST_BACKLOGIT %q must be absolute or checkout-relative", errTestBacklogitRejected, source)
 	}
 	absolute, err := filepath.Abs(source)
 	if err != nil {

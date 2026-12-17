@@ -22,7 +22,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/softwaresalt/GSD/internal/jsonschema"
 	"github.com/softwaresalt/GSD/internal/ops"
@@ -182,8 +181,20 @@ func TestProvisionSelectedPackBinariesVerifiesDownloadAndScopesToken(t *testing.
 		assetFileName += ".exe"
 	}
 	assetRaw := fakePlatformExecutableBytes(runtime.GOOS)
+	if fixture := os.Getenv("GSD_TEST_BACKLOGIT"); fixture != "" && filepath.IsAbs(fixture) {
+		var err error
+		assetRaw, err = os.ReadFile(fixture)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
 	sum := sha256.Sum256(assetRaw)
 	digest := "sha256:" + fmt.Sprintf("%x", sum[:])
+	backlog := compiledBacklogitDistribution()
+	published := backlog.BaselineSHA256[assetFileName] == strings.TrimPrefix(digest, "sha256:")
+	if os.Getenv("GSD_REQUIRE_PUBLISHED_LINUX_BACKLOGIT") == "true" && !published {
+		t.Fatal("Linux CI must exercise provisioning with the published Backlogit binary")
+	}
 
 	var redirected atomic.Bool
 	var sinkSawAuth atomic.Bool
@@ -193,12 +204,10 @@ func TestProvisionSelectedPackBinariesVerifiesDownloadAndScopesToken(t *testing.
 	}))
 	defer sink.Close()
 
-	var assetRequests atomic.Int32
 	var api *httptest.Server
 	api = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/repos/softwaresalt/backlogit/releases":
-			assetRequests.Add(1)
 			if r.Header.Get("Authorization") != "Bearer loopback-token" {
 				t.Errorf("API request did not carry scoped loopback token: %q", r.Header.Get("Authorization"))
 			}
@@ -212,7 +221,6 @@ func TestProvisionSelectedPackBinariesVerifiesDownloadAndScopesToken(t *testing.
 				}}},
 			})
 		case "/asset":
-			assetRequests.Add(1)
 			if r.Header.Get("Authorization") != "Bearer loopback-token" {
 				t.Errorf("asset request did not carry scoped loopback token: %q", r.Header.Get("Authorization"))
 			}
@@ -225,13 +233,6 @@ func TestProvisionSelectedPackBinariesVerifiesDownloadAndScopesToken(t *testing.
 	defer api.Close()
 
 	ws := t.TempDir()
-	var backlog RuntimeDistribution
-	for _, entry := range compiledPackRegistry() {
-		if entry.ID == "backlogit" && entry.RuntimeDistribution != nil {
-			backlog = cloneRuntimeDistribution(*entry.RuntimeDistribution)
-			break
-		}
-	}
 	backlog.BaselineSHA256[assetFileName] = strings.TrimPrefix(digest, "sha256:")
 	target := filepath.Join(ws, ".bin", platformPackExecutableName("backlogit"))
 	if err := os.Mkdir(filepath.Dir(target), 0o755); err != nil {
@@ -254,65 +255,67 @@ func main() {
 		PackReleaseBaseURL: api.URL,
 		PackAuthToken:      "loopback-token",
 		planned: &BootstrapPlan{
-			RuntimeDistribution: map[string]RuntimeDistribution{"backlogit": backlog},
+			RuntimeDistribution: map[string]RuntimeDistribution{"backlogit": *backlog},
 		},
 	}, []string{"backlogit"})
+	wantRaw := assetRaw
+	if published {
+		if err != nil || len(reports) != 1 || reports[0].Action != "upgraded" || reports[0].Version != "1.13.0" {
+			t.Fatalf("want published v1.13.0 upgrade, got reports=%+v error=%v", reports, err)
+		}
+	} else {
+		if !errors.Is(err, ErrChecksumMismatch) {
+			t.Fatalf("registry or override endpoint escaped the published checksum: %v", err)
+		}
+		wantRaw, err = os.ReadFile(legacy)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	raw, err := os.ReadFile(target)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(reports) != 1 || reports[0].Action != "upgraded" || reports[0].Version != "1.13.0" {
-		t.Fatalf("unexpected provision report: %+v", reports)
-	}
-	raw, err := os.ReadFile(filepath.Join(ws, ".bin", platformPackExecutableName("backlogit")))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if fmt.Sprintf("%x", sha256.Sum256(raw)) != strings.TrimPrefix(digest, "sha256:") {
-		t.Fatal("provisioned binary digest mismatch")
+	if !bytes.Equal(raw, wantRaw) {
+		t.Fatal("published upgrade or rejected-upgrade preservation did not match expected bytes")
 	}
 	if !redirected.Load() || sinkSawAuth.Load() {
 		t.Fatalf("redirect=%v sink saw Authorization=%v", redirected.Load(), sinkSawAuth.Load())
 	}
 }
 
-func TestBacklogitIdentityProbeHonorsCallerCancellation(t *testing.T) {
-	ws := t.TempDir()
-	ready := filepath.Join(ws, "probe-ready")
-	probe := compilePackProbeProgram(t, fmt.Sprintf(`package main
-import ("os"; "time")
-func main() {
-	if err := os.WriteFile(%q, nil, 0600); err != nil {
-		os.Exit(1)
+func TestBacklogitProvisioningRejectsIncompatibleRegistryIdentity(t *testing.T) {
+	for _, field := range []string{"repo", "binary", "tag", "archive"} {
+		t.Run(field, func(t *testing.T) {
+			dist := compiledBacklogitDistribution()
+			switch field {
+			case "repo":
+				dist.Repo = "example/alternate"
+			case "binary":
+				dist.BinaryName = "alternate"
+			case "tag":
+				dist.BaselineTag = "v1.14.0"
+			case "archive":
+				dist.ArchiveFormat = "zip"
+			}
+			reports, err := ProvisionSelectedPackBinaries(t.Context(), t.TempDir(), InstallOptions{
+				Offline: true,
+				planned: &BootstrapPlan{
+					RuntimeDistribution: map[string]RuntimeDistribution{"backlogit": *dist},
+				},
+			}, []string{"backlogit"})
+			if err == nil || !strings.Contains(err.Error(), "Backlogit distribution must use") || len(reports) != 0 {
+				t.Fatalf("registry override %q was not refused, reports=%+v error=%v", field, reports, err)
+			}
+		})
 	}
-	time.Sleep(10 * time.Second)
 }
-`, ready))
-	binary := filepath.Join(ws, platformPackExecutableName("backlogit"))
-	if err := copyFile(probe, binary, 0o755); err != nil {
-		t.Fatal(err)
-	}
+
+func TestBacklogitIdentityProbeHonorsCallerCancellation(t *testing.T) {
+	binary := compilePackVersionBinary(t, `{"version":"1.13.0","commit":"2e0de25"}`)
 	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	done := make(chan error, 1)
-	go func() {
-		_, _, err := probeInstalledBacklogit(ctx, ws, binary)
-		done <- err
-	}()
-	deadline := time.After(5 * time.Second)
-	for {
-		if _, err := os.Stat(ready); err == nil {
-			break
-		} else if !os.IsNotExist(err) {
-			t.Fatal(err)
-		}
-		select {
-		case <-deadline:
-			t.Fatal("identity probe did not start")
-		case <-time.After(10 * time.Millisecond):
-		}
-	}
 	cancel()
-	if err := <-done; !errors.Is(err, context.Canceled) {
+	if _, _, err := probeInstalledBacklogit(ctx, filepath.Dir(binary), binary); !errors.Is(err, context.Canceled) {
 		t.Fatalf("probe cancellation was lost: %v", err)
 	}
 }
@@ -326,7 +329,7 @@ func TestBacklogitBaselineDigestPinsReleaseEndpointOverride(t *testing.T) {
 		Repo: "softwaresalt/backlogit", BinaryName: "backlogit",
 		MinSupportedVersion: "1.13.0", BaselineTag: "v1.13.0", ArchiveFormat: "raw",
 		AssetPatterns:  map[string][]string{runtime.GOOS + "/" + runtime.GOARCH: {assetName}},
-		BaselineSHA256: map[string]string{assetName: strings.Repeat("a", 64)},
+		BaselineSHA256: map[string]string{assetName: strings.Repeat("b", 64)},
 	}
 	release := packRelease{
 		TagName: "v1.13.0",

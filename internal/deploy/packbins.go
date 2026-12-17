@@ -96,32 +96,10 @@ func compiledPackRegistry() []registryEntry {
 				"backlogit binary is present on PATH",
 				"go.mod or existing docs reference backlogit-native backlog workflows",
 			},
-			OverlayInstruction: "templates/instructions/backlogit.instructions.md.tmpl",
-			MCPRequirements:    []string{"backlogit"},
-			DefaultInPreset:    []string{"full"},
-			RuntimeDistribution: &RuntimeDistribution{
-				Repo:                "softwaresalt/backlogit",
-				BinaryName:          "backlogit",
-				MinSupportedVersion: backlogexec.CloseVersion,
-				BaselineTag:         "v" + backlogexec.CloseVersion,
-				ArchiveFormat:       "raw",
-				AssetPatterns: map[string][]string{
-					"darwin/amd64":  {"backlogit-darwin-amd64"},
-					"darwin/arm64":  {"backlogit-darwin-arm64"},
-					"linux/amd64":   {"backlogit-linux-amd64"},
-					"linux/arm64":   {"backlogit-linux-arm64"},
-					"windows/amd64": {"backlogit-windows-amd64.exe"},
-					"windows/arm64": {"backlogit-windows-arm64.exe"},
-				},
-				BaselineSHA256: map[string]string{
-					"backlogit-darwin-amd64":      "bdd5503fa5ed320f703938118b1d84a74cc0049aa44d8195bee942f631150bab",
-					"backlogit-darwin-arm64":      "e2de482fe4e2bd88d50a41a397221ef1eee0edc84b9d4e8a0936b95baf31a5e8",
-					"backlogit-linux-amd64":       "b79c9e5fa7eaf0ab1d74b4bef1fc902c21cbf4333cf45d0e043151388dc2f6c9",
-					"backlogit-linux-arm64":       "48a36e172c3aaa907a870ce912fd846d0ac16bb0d157eaa5073667743a659878",
-					"backlogit-windows-amd64.exe": "62804242796d3bd7965794218d30bacbb8906b6ed61783c24aa14aa814d969d0",
-					"backlogit-windows-arm64.exe": "b340d59f0d188daa67d1370979154d36c7f5dbaf35a1b48cbdd3700a1f133209",
-				},
-			},
+			OverlayInstruction:  "templates/instructions/backlogit.instructions.md.tmpl",
+			MCPRequirements:     []string{"backlogit"},
+			DefaultInPreset:     []string{"full"},
+			RuntimeDistribution: compiledBacklogitDistribution(),
 		},
 		{
 			ID:              "kbdb",
@@ -168,6 +146,32 @@ func compiledPackRegistry() []registryEntry {
 			OverlayInstruction: "",
 			MCPRequirements:    []string{},
 			DefaultInPreset:    []string{},
+		},
+	}
+}
+
+func compiledBacklogitDistribution() *RuntimeDistribution {
+	return &RuntimeDistribution{
+		Repo:                "softwaresalt/backlogit",
+		BinaryName:          "backlogit",
+		MinSupportedVersion: backlogexec.CloseVersion,
+		BaselineTag:         "v" + backlogexec.CloseVersion,
+		ArchiveFormat:       "raw",
+		AssetPatterns: map[string][]string{
+			"darwin/amd64":  {"backlogit-darwin-amd64"},
+			"darwin/arm64":  {"backlogit-darwin-arm64"},
+			"linux/amd64":   {"backlogit-linux-amd64"},
+			"linux/arm64":   {"backlogit-linux-arm64"},
+			"windows/amd64": {"backlogit-windows-amd64.exe"},
+			"windows/arm64": {"backlogit-windows-arm64.exe"},
+		},
+		BaselineSHA256: map[string]string{
+			"backlogit-darwin-amd64":      "bdd5503fa5ed320f703938118b1d84a74cc0049aa44d8195bee942f631150bab",
+			"backlogit-darwin-arm64":      "e2de482fe4e2bd88d50a41a397221ef1eee0edc84b9d4e8a0936b95baf31a5e8",
+			"backlogit-linux-amd64":       "b79c9e5fa7eaf0ab1d74b4bef1fc902c21cbf4333cf45d0e043151388dc2f6c9",
+			"backlogit-linux-arm64":       "48a36e172c3aaa907a870ce912fd846d0ac16bb0d157eaa5073667743a659878",
+			"backlogit-windows-amd64.exe": "62804242796d3bd7965794218d30bacbb8906b6ed61783c24aa14aa814d969d0",
+			"backlogit-windows-arm64.exe": "b340d59f0d188daa67d1370979154d36c7f5dbaf35a1b48cbdd3700a1f133209",
 		},
 	}
 }
@@ -269,11 +273,19 @@ func ProvisionSelectedPackBinaries(ctx context.Context, workspace string, opts I
 		if !ok {
 			return nil, fmt.Errorf("selected capability pack %q is not in the runtime registry", selected)
 		}
-		if entry.RuntimeDistribution == nil {
+		dist := entry.RuntimeDistribution
+		if packID == "backlogit" {
+			certified := compiledBacklogitDistribution()
+			if dist == nil || dist.Repo != certified.Repo || dist.BinaryName != certified.BinaryName ||
+				dist.BaselineTag != certified.BaselineTag || dist.ArchiveFormat != certified.ArchiveFormat {
+				return nil, fmt.Errorf("Backlogit distribution must use %s@%s and the published %s binary", certified.Repo, certified.BaselineTag, certified.BinaryName)
+			}
+			dist = certified
+		}
+		if dist == nil {
 			reports = append(reports, ProvisionedBinaryReport{Pack: packID, Action: "no-runtime-distribution"})
 			continue
 		}
-		dist := entry.RuntimeDistribution
 		presentPath, present, probeErr := findContainedPackBinaryContext(ctx, workspaceAbs, dist)
 		if probeErr != nil {
 			return nil, fmt.Errorf("probe %s binary: %w", packID, probeErr)
@@ -910,11 +922,13 @@ func verifyPackAssetDigest(ctx context.Context, opts InstallOptions, release pac
 	isBaseline := release.TagName == dist.BaselineTag
 	var baseline string
 	pinnedBacklogit := dist.Repo == "softwaresalt/backlogit" && dist.BinaryName == "backlogit"
-	if isBaseline && (defaultOrigin || pinnedBacklogit) {
+	if pinnedBacklogit {
+		baseline = compiledBacklogitDistribution().BaselineSHA256[asset.Name]
+	} else if isBaseline && defaultOrigin {
 		baseline = baselineSHAForAsset(dist, asset.Name)
-		if baseline == "" {
-			return fmt.Errorf("%w: no authoritative baseline SHA-256 for %s@%s", ErrChecksumManifestMissing, asset.Name, release.TagName)
-		}
+	}
+	if (pinnedBacklogit || (isBaseline && defaultOrigin)) && baseline == "" {
+		return fmt.Errorf("%w: no authoritative baseline SHA-256 for %s@%s", ErrChecksumManifestMissing, asset.Name, release.TagName)
 	}
 	for source, want := range map[string]string{
 		"release digest":   digest,
