@@ -121,39 +121,51 @@ func compilePackVersionBinary(t *testing.T, version string) string {
 	return out
 }
 
-func TestProvisionSelectedPackBinariesRetainsVersionAndSkipsOffline(t *testing.T) {
-	ws := t.TempDir()
-	binDir := filepath.Join(ws, ".bin")
-	if err := os.MkdirAll(binDir, 0o755); err != nil {
-		t.Fatal(err)
+func TestProvisionSelectedPackBinariesBacklogitAdmission(t *testing.T) {
+	certifiedPlatform := runtime.GOARCH == "amd64" && (runtime.GOOS == "windows" || runtime.GOOS == "linux")
+	cases := []struct {
+		name, identity, action, refusal string
+		skip, certifiedOnly             bool
+	}{
+		{"newer", `{"version":"1.14.0","commit":"2e0de25"}`, "", "refusing to downgrade", false, false},
+		{"operator-managed", `{"version":"1.14.0","commit":"2e0de25"}`, "skip-pack-binaries", "", true, false},
+		{"published", `{"version":"1.13.0","commit":"2e0de25"}`, "retain-present", "", false, true},
+		{"uncertified", `{"version":"1.13.0","commit":"deadbee"}`, "", "certified", false, true},
+		{"malformed", `{"version":"0.invalid","commit":"2e0de25"}`, "", "invalid version", false, true},
 	}
-	probe := compilePackVersionBinary(t, "backlogit 1.14.0")
-	target := filepath.Join(binDir, platformPackExecutableName("backlogit"))
-	if err := copyFile(probe, target, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	reports, err := ProvisionSelectedPackBinaries(context.Background(), ws, InstallOptions{
-		Offline: true,
-	}, []string{"backlogit"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(reports) != 1 || reports[0].Action != "retain-present" || reports[0].Version != "1.14.0" {
-		t.Fatalf("unexpected retained report: %+v", reports)
-	}
-
-	older := compilePackVersionBinary(t, "backlogit 1.12.0")
-	if err := copyFile(older, target, 0o755); err != nil && !errors.Is(err, ErrSameSourceAndDestination) {
-		t.Fatal(err)
-	}
-	reports, err = ProvisionSelectedPackBinaries(context.Background(), ws, InstallOptions{
-		Offline: true, SkipPackBinaries: true,
-	}, []string{"backlogit"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(reports) != 1 || reports[0].Action != "skip-pack-binaries" {
-		t.Fatalf("unexpected skip report: %+v", reports)
+	for _, tc := range cases {
+		if tc.certifiedOnly && !certifiedPlatform {
+			continue
+		}
+		t.Run(tc.name, func(t *testing.T) {
+			ws := t.TempDir()
+			target := filepath.Join(ws, ".bin", platformPackExecutableName("backlogit"))
+			if err := os.Mkdir(filepath.Dir(target), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			probe := compilePackVersionBinary(t, tc.identity)
+			if err := copyFile(probe, target, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			reports, err := ProvisionSelectedPackBinaries(context.Background(), ws, InstallOptions{
+				Offline: true, SkipPackBinaries: tc.skip,
+			}, []string{"backlogit"})
+			if tc.refusal != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.refusal) || len(reports) != 0 {
+					t.Fatalf("want refusal %q, got reports=%+v error=%v", tc.refusal, reports, err)
+				}
+				want, readErr := os.ReadFile(probe)
+				if readErr != nil {
+					t.Fatal(readErr)
+				}
+				got, readErr := os.ReadFile(target)
+				if readErr != nil || !bytes.Equal(want, got) {
+					t.Fatalf("refusal changed installed executable: %v", readErr)
+				}
+			} else if err != nil || len(reports) != 1 || reports[0].Action != tc.action {
+				t.Fatalf("want action %q, got reports=%+v error=%v", tc.action, reports, err)
+			}
+		})
 	}
 }
 
@@ -187,6 +199,9 @@ func TestProvisionSelectedPackBinariesVerifiesDownloadAndScopesToken(t *testing.
 			_ = json.NewEncoder(w).Encode([]packRelease{
 				{TagName: "v1.15.0-rc.1", Prerelease: true},
 				{TagName: "v1.14.0", Assets: []packReleaseAsset{{
+					Name: assetFileName, BrowserDownloadURL: api.URL + "/unexpected-newer", Digest: digest,
+				}}},
+				{TagName: "v1.13.0", Assets: []packReleaseAsset{{
 					Name: assetFileName, BrowserDownloadURL: api.URL + "/asset", Digest: digest,
 				}}},
 			})
@@ -204,14 +219,25 @@ func TestProvisionSelectedPackBinariesVerifiesDownloadAndScopesToken(t *testing.
 	defer api.Close()
 
 	ws := t.TempDir()
+	var backlog RuntimeDistribution
+	for _, entry := range compiledPackRegistry() {
+		if entry.ID == "backlogit" && entry.RuntimeDistribution != nil {
+			backlog = cloneRuntimeDistribution(*entry.RuntimeDistribution)
+			break
+		}
+	}
+	backlog.BaselineSHA256[assetFileName] = strings.TrimPrefix(digest, "sha256:")
 	reports, err := ProvisionSelectedPackBinaries(context.Background(), ws, InstallOptions{
 		PackReleaseBaseURL: api.URL,
 		PackAuthToken:      "loopback-token",
+		planned: &BootstrapPlan{
+			RuntimeDistribution: map[string]RuntimeDistribution{"backlogit": backlog},
+		},
 	}, []string{"backlogit"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(reports) != 1 || reports[0].Action != "installed" || reports[0].Version != "1.14.0" {
+	if len(reports) != 1 || reports[0].Action != "installed" || reports[0].Version != "1.13.0" {
 		t.Fatalf("unexpected provision report: %+v", reports)
 	}
 	raw, err := os.ReadFile(filepath.Join(ws, ".bin", platformPackExecutableName("backlogit")))
@@ -223,6 +249,40 @@ func TestProvisionSelectedPackBinariesVerifiesDownloadAndScopesToken(t *testing.
 	}
 	if !redirected.Load() || sinkSawAuth.Load() {
 		t.Fatalf("redirect=%v sink saw Authorization=%v", redirected.Load(), sinkSawAuth.Load())
+	}
+}
+
+func TestBacklogitBaselineDigestPinsReleaseEndpointOverride(t *testing.T) {
+	assetName := "backlogit-" + runtime.GOOS + "-" + runtime.GOARCH
+	if runtime.GOOS == "windows" {
+		assetName += ".exe"
+	}
+	dist := RuntimeDistribution{
+		Repo: "softwaresalt/backlogit", BinaryName: "backlogit",
+		MinSupportedVersion: "1.13.0", BaselineTag: "v1.13.0", ArchiveFormat: "raw",
+		AssetPatterns:  map[string][]string{runtime.GOOS + "/" + runtime.GOARCH: {assetName}},
+		BaselineSHA256: map[string]string{assetName: strings.Repeat("a", 64)},
+	}
+	release := packRelease{
+		TagName: "v1.13.0",
+		Assets: []packReleaseAsset{{
+			Name: assetName, BrowserDownloadURL: "https://example.invalid/" + assetName,
+			Digest: "sha256:" + strings.Repeat("b", 64),
+		}},
+	}
+	asset := release.Assets[0]
+	err := verifyPackAssetDigest(
+		context.Background(),
+		InstallOptions{PackReleaseBaseURL: "https://example.invalid"},
+		release,
+		&dist,
+		asset,
+		strings.Repeat("b", 64),
+		filepath.Join(t.TempDir(), assetName),
+		false,
+	)
+	if err == nil || !errors.Is(err, ErrChecksumMismatch) {
+		t.Fatalf("release endpoint override escaped baseline pin: %v", err)
 	}
 }
 

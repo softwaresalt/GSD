@@ -130,6 +130,8 @@ jobs:
           mv backlogit-linux-amd64 "$RUNNER_TEMP/bin/backlogit"
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
       - name: Run Go vet and test suite
+        env:
+          GSD_TEST_BACKLOGIT: ${{ runner.temp }}/bin/backlogit
         run: |
           go vet ./...
           go test -v -count=1 ./...

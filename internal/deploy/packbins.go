@@ -23,8 +23,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/softwaresalt/GSD/internal/backlogexec"
 	"github.com/softwaresalt/GSD/internal/backlogroot"
 	"github.com/softwaresalt/GSD/internal/bundle"
+	"github.com/softwaresalt/GSD/internal/gates"
 	"github.com/softwaresalt/GSD/internal/ops"
 )
 
@@ -101,8 +103,8 @@ func compiledPackRegistry() []registryEntry {
 			RuntimeDistribution: &RuntimeDistribution{
 				Repo:                "softwaresalt/backlogit",
 				BinaryName:          "backlogit",
-				MinSupportedVersion: "1.13.0",
-				BaselineTag:         "v1.13.0",
+				MinSupportedVersion: backlogexec.CloseVersion,
+				BaselineTag:         "v" + backlogexec.CloseVersion,
 				ArchiveFormat:       "raw",
 				AssetPatterns: map[string][]string{
 					"darwin/amd64":  {"backlogit-darwin-amd64"},
@@ -277,16 +279,46 @@ func ProvisionSelectedPackBinaries(ctx context.Context, workspace string, opts I
 		if probeErr != nil {
 			return nil, fmt.Errorf("probe %s binary: %w", packID, probeErr)
 		}
+		if packID == "backlogit" && opts.SkipPackBinaries {
+			reports = append(reports, ProvisionedBinaryReport{
+				Pack: packID, BinaryPath: presentPath, Action: "skip-pack-binaries",
+			})
+			continue
+		}
 		var installedVersion string
 		if present {
 			if err := ValidateExecutableHeader(presentPath, runtime.GOOS); err != nil {
 				return nil, fmt.Errorf("validate present %s executable %s: %w", packID, presentPath, err)
 			}
-			installedVersion, err = probePackBinaryVersion(ctx, workspaceAbs, presentPath)
+			var commit string
+			if packID == "backlogit" && backlogexec.CloseBaselineSupported() {
+				installedVersion, commit, _, err = gates.ProbeBacklogitVersionCLI(presentPath, 5*time.Second)
+			} else {
+				installedVersion, err = probePackBinaryVersion(ctx, workspaceAbs, presentPath)
+			}
 			if err != nil {
 				return nil, fmt.Errorf("probe %s %s: %w", packID, presentPath, err)
 			}
-			if bundle.CompareSemver(installedVersion, dist.MinSupportedVersion) >= 0 {
+			minVersion := dist.MinSupportedVersion
+			if packID == "backlogit" {
+				minVersion = backlogexec.CloseVersion
+				if !bundle.IsValidSemver(installedVersion) {
+					return nil, fmt.Errorf("installed Backlogit reported invalid version %q", installedVersion)
+				}
+				comparison := bundle.CompareSemver(installedVersion, minVersion)
+				if comparison > 0 {
+					return nil, fmt.Errorf(
+						"refusing to downgrade present Backlogit %s to certified baseline %s",
+						installedVersion, minVersion,
+					)
+				}
+				if comparison == 0 && backlogexec.CloseBaselineSupported() {
+					if err := backlogexec.VerifyCloseBaseline(installedVersion, commit); err != nil {
+						return nil, fmt.Errorf("installed Backlogit is not certified for close: %w", err)
+					}
+				}
+			}
+			if bundle.CompareSemver(installedVersion, minVersion) >= 0 {
 				target := filepath.Join(binDir, platformPackExecutableName(dist.BinaryName))
 				if filepath.Clean(target) != filepath.Clean(presentPath) {
 					if err := ValidateExecutableHeader(presentPath, runtime.GOOS); err != nil {
@@ -687,33 +719,55 @@ func synthesizePackRelease(opts InstallOptions, dist *RuntimeDistribution) packR
 }
 
 func resolvePackRelease(ctx context.Context, opts InstallOptions, dist *RuntimeDistribution) (packRelease, bool, error) {
+	pinnedBacklogit := dist.Repo == "softwaresalt/backlogit" && dist.BinaryName == "backlogit"
+	if pinnedBacklogit && dist.BaselineTag != "v"+backlogexec.CloseVersion {
+		return packRelease{}, false, fmt.Errorf("Backlogit release must be pinned to v%s; registry specifies %q", backlogexec.CloseVersion, dist.BaselineTag)
+	}
 	releasesURL := packAPIBase(opts, dist.Repo)
 	var releases []packRelease
 	status, err := readPackJSON(ctx, releasesURL, opts, &releases)
 	if err != nil {
 		return packRelease{}, false, err
 	}
+	defaultOrigin := strings.TrimSpace(opts.PackReleaseBaseURL) == ""
+	if pinnedBacklogit {
+		if status == http.StatusOK {
+			for _, release := range releases {
+				if release.TagName == dist.BaselineTag && !release.Prerelease && len(release.Assets) > 0 {
+					return release, defaultOrigin, nil
+				}
+			}
+		}
+		if status == http.StatusForbidden || status == http.StatusTooManyRequests {
+			var baseline packRelease
+			tagStatus, tagErr := readPackJSON(ctx, releasesURL+"/tags/"+url.PathEscape(dist.BaselineTag), opts, &baseline)
+			if tagErr == nil && tagStatus == http.StatusOK && baseline.TagName == dist.BaselineTag && !baseline.Prerelease && len(baseline.Assets) > 0 {
+				return baseline, defaultOrigin, nil
+			}
+		}
+		return synthesizePackRelease(opts, dist), defaultOrigin, nil
+	}
 	if status == http.StatusOK {
 		if selected, ok := choosePackRelease(releases, dist.MinSupportedVersion); ok {
-			return selected, strings.TrimSpace(opts.PackReleaseBaseURL) == "", nil
+			return selected, defaultOrigin, nil
 		}
 	}
 	if status != http.StatusForbidden && status != http.StatusTooManyRequests {
-		return synthesizePackRelease(opts, dist), strings.TrimSpace(opts.PackReleaseBaseURL) == "", nil
+		return synthesizePackRelease(opts, dist), defaultOrigin, nil
 	}
 
 	var latest packRelease
 	latestStatus, latestErr := readPackJSON(ctx, releasesURL+"/latest", opts, &latest)
 	if latestErr == nil && latestStatus == http.StatusOK && releaseQualifies(latest, dist.MinSupportedVersion) {
-		return latest, strings.TrimSpace(opts.PackReleaseBaseURL) == "", nil
+		return latest, defaultOrigin, nil
 	}
 
 	var baseline packRelease
 	tagStatus, tagErr := readPackJSON(ctx, releasesURL+"/tags/"+url.PathEscape(dist.BaselineTag), opts, &baseline)
 	if tagErr == nil && tagStatus == http.StatusOK && len(baseline.Assets) > 0 {
-		return baseline, strings.TrimSpace(opts.PackReleaseBaseURL) == "", nil
+		return baseline, defaultOrigin, nil
 	}
-	return synthesizePackRelease(opts, dist), strings.TrimSpace(opts.PackReleaseBaseURL) == "", nil
+	return synthesizePackRelease(opts, dist), defaultOrigin, nil
 }
 
 func packPatternMatches(pattern, tag, asset string) bool {
@@ -816,7 +870,8 @@ func verifyPackAssetDigest(ctx context.Context, opts InstallOptions, release pac
 
 	isBaseline := release.TagName == dist.BaselineTag
 	var baseline string
-	if isBaseline && defaultOrigin {
+	pinnedBacklogit := dist.Repo == "softwaresalt/backlogit" && dist.BinaryName == "backlogit"
+	if isBaseline && (defaultOrigin || pinnedBacklogit) {
 		baseline = baselineSHAForAsset(dist, asset.Name)
 		if baseline == "" {
 			return fmt.Errorf("%w: no authoritative baseline SHA-256 for %s@%s", ErrChecksumManifestMissing, asset.Name, release.TagName)
