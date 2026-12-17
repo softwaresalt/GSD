@@ -565,8 +565,8 @@ operator-halt checkpoint:
    the default context; this never blocks the handoff.
 3. **Same-route guard (role-scoped, H3)**: the resolver evaluates this per
    chain level against Ship's own role route and earlier skipped levels. Ship
-   currently operates at `mai-code-2`/`google`/`high`, distinct from its
-   nested escalation route (`gpt-6.2-sol`/`openai`/`medium`/`long_context`),
+   currently operates at `mai-code-2`/`microsoft`/`high`, distinct from its
+   nested escalation route (`gpt-6.2-sol` / `openai` / `medium` / `long_context`),
    so an auto-escalation attempt is a genuine escalation, not a same-route
    no-op — treat any future same-tuple resolution (or a chain-free route whose
    tuple equals Ship's own) as `ESCALATION_DEGRADED` per the canonical

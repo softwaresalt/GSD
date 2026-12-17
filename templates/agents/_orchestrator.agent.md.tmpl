@@ -155,8 +155,8 @@ For `split`, execute this Plan-PR handoff before Step 2:
 
 ### Step 2: Route to Ship (when a queued shipment is ready)
 1. Re-check every `blocks` predecessor is `shipped`, then repeat the pre-claim gate.
-2. Resolve Stage with `gsd routing resolve --workspace . --site stage --json` (dogfood: `gemini-4-carbon`/`google`/`medium`/`long_context`), using only a declared degraded fallback when unavailable. Never bake `--model` into a CLI command.
-3. Resolve Ship the same way (dogfood: `mai-code-2`/`microsoft`/`high`/`long_context`). Emit `ROUTING_DEGRADED` if overrides cannot be honored.
+2. Resolve Stage with `gsd routing resolve --workspace . --site stage --json`, using only a declared degraded fallback when unavailable. Never bake `--model` into a CLI command.
+3. Resolve Ship the same way. Emit `ROUTING_DEGRADED` if overrides cannot be honored.
 4. Give Ship one eligible ID and preserved scope. Ship owns `gsd session`, task receipts, `gsd review escape-prompt`, pre-PR, PR, closure, and release. Orchestrator never supplies `--allow-cascade` or `--skip-rubber-duck-check`.
 5. Verify terminal shipment/closure state, then select the next eligible successor.
 
@@ -195,15 +195,15 @@ This agent operates at **Tier 2 (Standard)** by default, but supports an indepen
 
 **Default routing** (when no orchestrator override is configured):
 
-| Agent | Tier | Default Model Family |
+| Agent | Tier | Config fallback |
 |---|---|---|
-| Orchestrator | 2 (overridable) | `gpt-5.4` |
-| Stage | 3 (Frontier) | `claude-opus-5` |
-| Ship | 2 (Standard) | `claude-sonnet-5` |
+| Orchestrator | 2 (overridable) | Router default family; other fields inherit `model_routing.tier2` |
+| Stage | 3 (Frontier) | `model_routing.tier3` |
+| Ship | 2 (Standard) | `model_routing.tier2` |
 | Auto-MergeInstall | 2 (Standard) | Inherits tier2 default |
 | Auto-Tune | 2 (Standard) | Inherits tier2 default |
 
-**Cross-provider routing**: The orchestrator can run on a different provider (e.g., OpenAI GPT-5.4) while routing Stage and Ship to Anthropic models. This works when the environment supports the `model_family` and `model_provider` frontmatter fields and the operator's subscription includes both providers.
+**Cross-provider routing**: The orchestrator can use a different provider from Stage and Ship when the environment supports the `model_family` and `model_provider` frontmatter fields and the operator has access to those providers.
 
 **P-013.5 — Invocation-time enforcement (Stage/Ship role routes)**: Steps 1 and 2 above each contain an explicit routing directive: before invoking Stage or Ship, this agent resolves `config.model_routing.stage` / `config.model_routing.ship` (falling back per sub-field to `tier3` / `tier2` respectively when the role route or a sub-field is unset) and declares the resolved `model_family`/`model_provider`/`reasoning_effort`/`context_tier` as the invocation override. This turns the routing mapping below from an informal per-session promise into an enforced, verifiable directive:
 
@@ -324,12 +324,8 @@ model_routing:
     context_tier: "{{SHIP_CONTEXT_TIER}}"
 ```
 
-An installed workspace resolves each placeholder to concrete values (for
-example, this repository's own dogfood `.gsd/config.yaml` resolves
-`stage` to `gemini-4-carbon`/`google` and `ship` to
-`mai-code-2`/`google`) — but the `.tmpl` source itself never bakes in
-a provider or model-family string, preserving environment agnosticism (Core
-Rule 3).
+An installed workspace resolves each placeholder from `.gsd/config.yaml`;
+the template does not name a fixed provider or model family.
 
 **Environment support**: The `model_family` and `model_provider` frontmatter fields are supported by VS Code with GitHub Copilot (reads agent definition YAML metadata) and Copilot CLI. Other environments (Cursor, Claude Code) may ignore frontmatter model declarations and use their own model selection. In those environments, the operator may need to manually select the model when switching between orchestrator and subagent sessions — this is exactly the `ROUTING_DEGRADED` condition above and must be declared, not silently absorbed.
 

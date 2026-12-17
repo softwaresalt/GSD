@@ -32,9 +32,12 @@ but not overwritten. The artifact fields `mode: custom` and `template_source`
 require manifest schema version `1.3.0`; older versions remain readable without
 those fields. Use `--check` to detect drift without writing, and
 `gsd verify-workspace --workspace .` to validate the installed harness.
-The checkout's Stage and Ship mirrors use `templates/self-install/agents/`
-to preserve dogfood-specific custody and recovery rules separately from the
-portable agent templates.
+The checkout's local agent definitions use `templates/self-install/agents/`
+to preserve dogfood-specific instructions separately from the portable agent
+templates. Agent routing is owned by `.gsd/config.yaml` under `model_routing`:
+the renderer uses the Stage, Ship, and Orchestrator role routes and the
+configured tiers for other agents. Rerun `gsd render-self` after a routing
+change; `--check` reports stale mirrors without rewriting them.
 
 Keep universal guardrails small. Scope domain instructions with `applyTo` and
 make the skills that need them explicitly read them at the relevant step.
