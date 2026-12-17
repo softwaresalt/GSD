@@ -160,7 +160,8 @@ func TestShipRealBacklogitLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	requireText(gsd(0, "ship", "close", shipment, "--dry-run", "--session-id", owner), `"mutation_possible": "no"`)
+	requireText(gsd(1, "ship", "close", shipment, "--dry-run", "--session-id", owner, "--timeout", "3601"), "timeout")
+	requireText(gsd(0, "ship", "close", shipment, "--dry-run", "--session-id", owner, "--timeout", "60"), `"mutation_possible": "no"`)
 	delta, err := gates.ComputeLeafDelta(ws, before)
 	if err != nil || len(delta.ChangedPaths) != 0 {
 		t.Fatalf("dry-run changed the workspace: %+v, %v", delta, err)

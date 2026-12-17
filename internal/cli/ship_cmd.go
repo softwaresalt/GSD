@@ -30,7 +30,7 @@ const shipUsage = `Usage:
   gsd ship verify --shipment ID [--task ID | --linux-ci] [--session-id ID]
   gsd ship close SHIPMENT [--feature ID] [--dry-run] [--session-id ID]
                          [--merge-sha COMMIT | --anchor-sha COMMIT]
-                         [--allow-cascade --operator-reason REASON]
+                         [--allow-cascade --operator-reason REASON] [--timeout SECONDS]
 
 All commands accept --workspace PATH and --json or --format toon|json|text.
 Start and verify also accept --base REF (default main).
@@ -58,6 +58,7 @@ func runShip(args []string, stdout, stderr io.Writer) int {
 		} else {
 			values["--feature"], values["--merge-sha"], values["--anchor-sha"] = true, true, true
 			values["--operator-reason"] = true
+			values["--timeout"] = true
 			bools["--dry-run"], bools["--allow-cascade"] = true, true
 		}
 	case "verify":
@@ -380,6 +381,9 @@ func shipClose(ctx context.Context, workspace, shipment, sessionID string, flags
 	}
 	if reason := flags.values["--operator-reason"]; reason != "" {
 		args = append(args, "--operator-reason", reason)
+	}
+	if timeout := flags.values["--timeout"]; timeout != "" {
+		args = append(args, "--timeout", timeout)
 	}
 	if mode == "combined" && merge != "" {
 		report.check("close_proof", nil, errors.New("combined mode closes in-branch; use --anchor-sha instead of --merge-sha"))

@@ -170,7 +170,9 @@ whether the installed engine can close the shipment with a verified cascade.
 To authorize that path, run `gsd ship close <shipment> --allow-cascade
 --operator-reason "<reason>"`. If the classifier or engine check cannot prove
 that path is safe, the command refuses before changing shipment members. GSD
-never substitutes a filesystem edit or a generic move to `shipped`.
+never substitutes a filesystem edit or a generic move to `shipped`. For a
+larger shipment, `--timeout <seconds>` sets the native command's execution
+budget (30–3600 seconds).
 
 ## Documentation
 
