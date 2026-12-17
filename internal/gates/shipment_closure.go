@@ -1647,16 +1647,7 @@ func ApplyBacklogitDeliberationPlan(ctx context.Context, workspace, root, binary
 		}
 		switch entry.Action {
 		case "transition_and_archive":
-			// Older plans use presentation labels such as Harvested. The CLI
-			// uses lifecycle enums, and already terminal native states stay intact.
-			switch entry.CurrentStatus {
-			case "done", "accepted", "rejected":
-				entry.TargetStatus = entry.CurrentStatus
-			default:
-				if TerminalDeliberationStatuses[entry.TargetStatus] {
-					entry.TargetStatus = "done"
-				}
-			}
+			entry.TargetStatus = nativeDispositionTarget(entry)
 			if entry.CurrentStatus == "queued" {
 				// Backlogit's transition graph requires activation before completion.
 				commands = append(commands, []string{"move", entry.DeliberationID, "--status", "active"})

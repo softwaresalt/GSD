@@ -174,6 +174,14 @@ never substitutes a filesystem edit or a generic move to `shipped`. For a
 larger shipment, `--timeout <seconds>` sets the native command's execution
 budget (30–3600 seconds).
 
+If native close already verified shipment archival but stopped during linked
+deliberation work, rerun `gsd ship close` with the same close commit, session,
+and explicit cascade approval. The durable checkpoint resumes only unfinished
+deliberations, never shipment archival. If a crash left a pair lock, first
+preview recovery and confirm the old Backlogit child has exited before
+releasing that lock. A run that stopped before the archival proof was written
+cannot be resumed automatically.
+
 ## Documentation
 
 | Document | Description |

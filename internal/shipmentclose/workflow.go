@@ -1334,18 +1334,6 @@ func executeSupervisedClose(s cascadeRunState) CascadeCloseOutcome {
 		}
 	}
 
-	var applied *gates.DispositionPlanResult
-	if !timedOut && rc == 0 && bundle.Passed && opts.ApplyLinkedDispositions {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Duration(SupervisionMarginSeconds/2)*time.Second)
-		result, err := gates.ApplyBacklogitDeliberationPlan(ctx, opts.Workspace, storageRoot, opts.Resolved.Path, delibPlan, ops.ExecFixedArgv)
-		cancel()
-		applied = &result
-		if err != nil {
-			bundle.Passed = false
-			bundle.FailureDiagnosisCode = "POSTCONDITION_DELIBERATION_UNARCHIVED"
-			bundle.Summary = shapeCloseBundleOutput("apply linked deliberations: "+err.Error(), opts.Workspace)
-		}
-	}
 	postVerdict := "fail"
 	if !timedOut && rc == 0 && bundle.Passed {
 		postVerdict = "pass"
@@ -1387,8 +1375,17 @@ func executeSupervisedClose(s cascadeRunState) CascadeCloseOutcome {
 	}
 	applyClosureIdentity(postCloseRecord, opts.ClosureMode, shipArgv[5], s.supersedesRunID)
 	post := postCloseRecord["post_close"].(map[string]any)
-	if applied != nil {
-		post["linked_deliberation_disposition"] = applied.ToMap()
+	if postVerdict == "pass" && opts.ApplyLinkedDispositions {
+		p, err := newNativeDispositionProgress(storageRoot, delibPlan)
+		if err != nil {
+			return closeBundleFailure(ExitPostconditionFailed, fmt.Errorf("checkpoint linked dispositions: %w", err))
+		}
+		post["postcondition_verdict"] = "fail"
+		postCloseRecord["mutation_state"] = "indeterminate"
+		postCloseRecord["tool"] = map[string]any{"binary_sha256": opts.Resolved.SHA256}
+		ctx, cancel := context.WithTimeout(context.Background(), time.Duration(SupervisionMarginSeconds/2)*time.Second)
+		defer cancel()
+		return finishNativeDispositions(ctx, opts, storageRoot, evPath, postCloseRecord, p, ops.ExecFixedArgv)
 	}
 	if postVerdict == "pass" && opts.SessionTransitionFunc != nil {
 		pendingPath, pendingErr := persistPendingCascadeTransition(opts, postCloseRecord, journal, jDir, nil)
@@ -2148,6 +2145,9 @@ func RecoverCascadeClose(workspaceRoot, shipmentID, featureID string, opts Recov
 			DryRun:               opts.DryRun,
 			Failures:             postCloseFailures(rec),
 		}
+	}
+	if hasPendingNativeDispositions(rec) {
+		return recoverNativeDispositionLock(workspaceRoot, shipmentID, featureID, evPath, rec, opts)
 	}
 	if rec["phase"] == "invoking" && rec["linked_disposition_pending"] == true {
 		msg := "native close may still require linked deliberation disposition; shipment archival alone cannot prove completion"

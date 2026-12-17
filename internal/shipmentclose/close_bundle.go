@@ -166,16 +166,20 @@ func RunCloseBundle(ctx context.Context, opts CloseBundleOptions) CascadeCloseOu
 			if exists && err != nil {
 				return closeBundleFailure(ExitLocked, err)
 			}
-			if exists && hasRecoverableCascadeTransition(record) {
-				lock, err := AcquirePairLock(opts.Workspace, opts.ShipmentID, opts.FeatureID, opts.RunID, "cascade_session_recovery")
+			if exists && (hasRecoverableCascadeTransition(record) || hasPendingNativeDispositions(record)) {
+				runID, _ := record["run_id"].(string)
+				lock, err := AcquirePairLock(opts.Workspace, opts.ShipmentID, opts.FeatureID, opts.RunID, "cascade_session_recovery:"+runID)
 				if err != nil {
 					code, message := pairLockFailure(err)
 					return closeBundleFailure(code, errors.New(message))
 				}
 				defer lock.Release()
 				record, _, exists, err := ReadAndVerifyPairEvidenceRecord(path, opts.ShipmentID, opts.FeatureID)
-				if err != nil || !exists || !hasRecoverableCascadeTransition(record) {
+				if err != nil || !exists || (!hasRecoverableCascadeTransition(record) && !hasPendingNativeDispositions(record)) {
 					return closeBundleFailure(ExitLocked, errors.New("recoverable cascade evidence changed while acquiring the pair lock"))
+				}
+				if hasPendingNativeDispositions(record) {
+					return resumeNativeDispositions(ctx, opts, path, record)
 				}
 				return resumePendingCascadeTransition(RunCascadeCloseOptions{
 					Workspace: opts.Workspace, ShipmentID: opts.ShipmentID, FeatureID: opts.FeatureID,

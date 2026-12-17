@@ -1,0 +1,288 @@
+package shipmentclose
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/softwaresalt/GSD/internal/backlogroot"
+	"github.com/softwaresalt/GSD/internal/gates"
+	"github.com/softwaresalt/GSD/internal/ops"
+)
+
+const nativeDispositionKey = "native_dispositions_pending"
+
+type nativeDispositionProgress struct {
+	Backlog   string                         `json:"backlog"`
+	StashSHA  string                         `json:"stash_sha256"`
+	Next      int                            `json:"next"`
+	InFlight  bool                           `json:"in_flight"`
+	Plan      gates.DispositionPlanResult    `json:"plan"`
+	Snapshots []gates.NativeDispositionState `json:"snapshots"`
+}
+
+func hasPendingNativeDispositions(record map[string]any) bool {
+	post, _ := record["post_close"].(map[string]any)
+	return record["phase"] == "post_close" && record["selected_close_path"] == "cascade" &&
+		post["postcondition_verdict"] == "fail" && post[nativeDispositionKey] != nil
+}
+
+func nativeDispositionCandidate(entry gates.DeliberationDispositionEntry) bool {
+	return entry.Action == "transition_and_archive" || entry.Action == "repair_archived_metadata"
+}
+
+func newNativeDispositionProgress(root string, plan gates.DispositionPlanResult) (*nativeDispositionProgress, error) {
+	stash, err := gates.NativeDispositionStashSHA(root)
+	if err != nil {
+		return nil, err
+	}
+	p := &nativeDispositionProgress{
+		Backlog: filepath.Base(root), StashSHA: stash, Plan: plan,
+		Snapshots: make([]gates.NativeDispositionState, len(plan.Entries)),
+	}
+	for i, entry := range plan.Entries {
+		if nativeDispositionCandidate(entry) {
+			p.Snapshots[i], err = gates.ObserveNativeDisposition(root, entry.DeliberationID)
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
+	return p, nil
+}
+
+// This function never invokes the shipment command. Each write to the evidence
+// file advances the cursor only after the Backlogit postcondition was verified.
+func finishNativeDispositions(ctx context.Context, opts RunCascadeCloseOptions, root, evPath string, record map[string]any, p *nativeDispositionProgress, run func(context.Context, ops.ExecSpec) (ops.ExecResult, error)) CascadeCloseOutcome {
+	jDir := JournalDir(opts.Workspace, opts.ShipmentID, opts.FeatureID)
+	failed := func(err error) CascadeCloseOutcome {
+		message := shapeCloseBundleOutput("linked dispositions pending: "+Redact(err.Error()), opts.Workspace)
+		return CascadeCloseOutcome{
+			ExitCode: ExitPostconditionFailed, Message: message, EvidencePath: strPtr(evPath), JournalPath: strPtr(jDir),
+			PhaseWritten: strPtr("post_close"), SelectedClosePath: strPtr("cascade"),
+			PostconditionVerdict: strPtr("fail"), RecoveryAvailable: boolPtr(true), Failures: []string{message},
+		}
+	}
+	runID, _ := record["run_id"].(string)
+	journal, err := LoadJournal(jDir)
+	if err != nil || journal.RunID != runID || journal.State != "spawned" {
+		return failed(errors.New("native disposition journal does not match the verified shipment invocation"))
+	}
+	if p.Plan.ShipmentID != opts.ShipmentID || p.Backlog != filepath.Base(root) ||
+		p.Next < 0 || p.Next > len(p.Plan.Entries) || len(p.Plan.Entries) != len(p.Snapshots) ||
+		(p.InFlight && p.Next == len(p.Plan.Entries)) {
+		return failed(errors.New("invalid native disposition checkpoint identity or cursor"))
+	}
+	post, _ := record["post_close"].(map[string]any)
+	if err := verifyNativeArchive(root, opts.ShipmentID, record); err != nil {
+		return failed(err)
+	}
+	checkStash := func() error {
+		if sum, err := gates.NativeDispositionStashSHA(root); err != nil || sum != p.StashSHA {
+			return errors.New("stash no longer matches the pre-disposition snapshot")
+		}
+		return nil
+	}
+	persist := func() error {
+		post[nativeDispositionKey] = p
+		_, err := WriteEvidenceRecord(opts.Workspace, opts.ShipmentID, opts.FeatureID, record)
+		return err
+	}
+	if err := persist(); err != nil {
+		return failed(err)
+	}
+	for i := 0; i < p.Next; i++ {
+		if p.Snapshots[i].RecordSHA256 == "" {
+			continue
+		}
+		actual, err := gates.ObserveNativeDisposition(root, p.Plan.Entries[i].DeliberationID)
+		if err != nil || actual != p.Snapshots[i] {
+			return failed(fmt.Errorf("completed disposition %s changed", p.Plan.Entries[i].DeliberationID))
+		}
+	}
+	for p.Next < len(p.Plan.Entries) {
+		i := p.Next
+		entry := p.Plan.Entries[i]
+		if !nativeDispositionCandidate(entry) {
+			p.Next++
+			continue
+		}
+		if err := ctx.Err(); err != nil {
+			return failed(err)
+		}
+		if err := checkStash(); err != nil {
+			return failed(err)
+		}
+		before := p.Snapshots[i]
+		actual, err := gates.ObserveNativeDisposition(root, entry.DeliberationID)
+		if err != nil {
+			return failed(err)
+		}
+		resumed := p.InFlight && actual != before
+		entry, finished, err := gates.ResumeNativeDisposition(entry, before, actual, p.InFlight)
+		if err != nil {
+			return failed(err)
+		}
+		if !finished {
+			p.InFlight = true
+			if err := persist(); err != nil {
+				return failed(err)
+			}
+			single := gates.DispositionPlanResult{ShipmentID: opts.ShipmentID, Entries: []gates.DeliberationDispositionEntry{entry}}
+			result, err := gates.ApplyBacklogitDeliberationPlan(ctx, opts.Workspace, root, opts.Resolved.Path, single, run)
+			if err != nil {
+				return failed(err)
+			}
+			entry = result.Entries[0]
+			finished = result.AppliedCount == 1
+			if resumed && !finished {
+				return failed(fmt.Errorf("partially changed deliberation %s no longer meets disposition requirements", entry.DeliberationID))
+			}
+			actual, err = gates.ObserveNativeDisposition(root, entry.DeliberationID)
+			if err != nil {
+				return failed(err)
+			}
+		}
+		if err := checkStash(); err != nil {
+			return failed(err)
+		}
+		if finished {
+			p.Plan.AppliedCount++
+			_, entry.FilePath, _ = gates.LocateItemFile(root, entry.DeliberationID)
+		}
+		p.Plan.Entries[i], p.Snapshots[i] = entry, actual
+		p.Next++
+		p.InFlight = false
+		if err := persist(); err != nil {
+			return failed(err)
+		}
+	}
+	if err := checkStash(); err != nil {
+		return failed(err)
+	}
+	if err := verifyNativeArchive(root, opts.ShipmentID, record); err != nil {
+		return failed(err)
+	}
+	p.Plan.DryRun = false
+	delete(post, nativeDispositionKey)
+	post["linked_deliberation_disposition"] = p.Plan.ToMap()
+	post["postcondition_verdict"] = "pass"
+	record["mutation_state"] = "completed"
+	if _, err := persistPendingCascadeTransition(opts, record, journal, jDir, nil); err != nil {
+		return failed(err)
+	}
+	return resumePendingCascadeTransition(opts, evPath, record)
+}
+
+func verifyNativeArchive(root, shipment string, record map[string]any) error {
+	post, _ := record["post_close"].(map[string]any)
+	bundle, _ := post["bundle"].(map[string]any)
+	obs := ObserveShipmentState(root, shipment, nil)
+	if bundle["passed"] != true || obs.ShipmentLocation != "archive" || obs.ShipmentSHA256 == "" ||
+		bundle["post_shipment_sha256"] != obs.ShipmentSHA256 {
+		return errors.New("shipment archive no longer matches verified native closure")
+	}
+	for _, observed := range []any{record["pre_close"], map[string]any{"observation_set": bundle["post_member_snapshots"]}} {
+		if drift := verifyObservationSetInvariance(root, observed); len(drift) != 0 {
+			return errors.New(strings.Join(drift, "; "))
+		}
+	}
+	return nil
+}
+
+func resumeNativeDispositions(ctx context.Context, opts CloseBundleOptions, evPath string, record map[string]any) CascadeCloseOutcome {
+	if !opts.AllowCascade || strings.TrimSpace(opts.OperatorReason) == "" {
+		return closeBundleFailure(ExitInput, errors.New("CASCADE_APPROVAL_REQUIRED: resume linked dispositions with --allow-cascade and --operator-reason"))
+	}
+	if (opts.ClosureMode == "in_branch" && record["last_code_affecting_head"] != opts.LastCodeAffectingHead) ||
+		(opts.ClosureMode != "in_branch" && record["merge_commit_sha"] != opts.MergeSHA) {
+		return closeBundleFailure(ExitLocked, errors.New("native disposition checkpoint does not match the supplied close commit"))
+	}
+	tool, _ := record["tool"].(map[string]any)
+	if opts.Resolved.Path == "" || opts.Resolved.SHA256 == "" || tool["binary_sha256"] != opts.Resolved.SHA256 {
+		return closeBundleFailure(ExitLocked, errors.New("workspace Backlogit binary does not match the native disposition checkpoint"))
+	}
+	verify := opts.VerifyBinary
+	if verify == nil {
+		verify = VerifyBinarySHA256Func
+	}
+	if err := verify(opts.Resolved.Path, opts.Resolved.SHA256); err != nil {
+		return closeBundleFailure(ExitLocked, err)
+	}
+	root, err := backlogroot.Resolve(opts.Workspace, nil)
+	if err != nil {
+		return closeBundleFailure(ExitInput, err)
+	}
+	post, _ := record["post_close"].(map[string]any)
+	raw, err := json.Marshal(post[nativeDispositionKey])
+	if err != nil {
+		return closeBundleFailure(ExitLocked, err)
+	}
+	var p nativeDispositionProgress
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return closeBundleFailure(ExitLocked, err)
+	}
+	if err := appendCloseBundleAudit(opts, "resume_native_dispositions"); err != nil {
+		return closeBundleFailure(ExitInput, err)
+	}
+	ctx, cancel := context.WithTimeout(ctx, time.Duration(SupervisionMarginSeconds/2)*time.Second)
+	defer cancel()
+	run := opts.Exec
+	if run == nil {
+		run = ops.ExecFixedArgv
+	}
+	return finishNativeDispositions(ctx, RunCascadeCloseOptions{
+		Workspace: opts.Workspace, ShipmentID: opts.ShipmentID, FeatureID: opts.FeatureID, MergeSHA: opts.MergeSHA,
+		ClosureMode: opts.ClosureMode, LastCodeAffectingHead: opts.LastCodeAffectingHead, Resolved: opts.Resolved,
+		SessionTransitionFunc: opts.SessionTransitionFunc,
+	}, root, evPath, record, &p, run)
+}
+
+func recoverNativeDispositionLock(workspace, shipment, feature, evPath string, record map[string]any, opts RecoverOptions) CascadeCloseOutcome {
+	out := CascadeCloseOutcome{
+		ExitCode: ExitRecoveryRefused, EvidencePath: strPtr(evPath), JournalPath: strPtr(JournalDir(workspace, shipment, feature)),
+		DryRun: opts.DryRun, RecoveryAvailable: boolPtr(true), Action: strPtr("resume_native_dispositions"),
+	}
+	refuse := func(message string) CascadeCloseOutcome {
+		out.Message, out.Failures = message, []string{message}
+		return out
+	}
+	root, err := backlogroot.Resolve(workspace, nil)
+	if err != nil {
+		return refuse(err.Error())
+	}
+	if err := verifyNativeArchive(root, shipment, record); err != nil {
+		return refuse(err.Error())
+	}
+	lock, locked, err := ObservePairLock(workspace, shipment, feature)
+	if err != nil {
+		return refuse(fmt.Sprintf("inspect pending native disposition lock: %v", err))
+	}
+	if locked {
+		runID, _ := record["run_id"].(string)
+		if lock == nil || runID == "" ||
+			!((lock.RunID == runID && lock.Mode == "mutating") || lock.Mode == "cascade_session_recovery:"+runID) ||
+			!CheckRecordedProcessLiveness(ProcessIdentity{PID: lock.OwnerPID, Host: lock.Host}).ProvablyDead {
+			return refuse("pending native disposition lock does not belong to a provably dead owner of this run")
+		}
+		if !opts.ConfirmEngineStopped {
+			return refuse("confirm the Backlogit child has stopped before releasing the pending disposition lock")
+		}
+		if !opts.DryRun {
+			lock.Release()
+			if _, locked, err := ObservePairLock(workspace, shipment, feature); err != nil || locked {
+				return refuse("pending native disposition lock could not be safely released")
+			}
+		}
+	}
+	out.ExitCode = ExitOK
+	out.Message = "shipment archival is verified; rerun gsd ship close with --allow-cascade and --operator-reason to resume linked dispositions"
+	if opts.DryRun && locked {
+		out.Notes = []string{"dry-run: a live recovery would release the dead owner's pair lock before retry"}
+	}
+	return out
+}
