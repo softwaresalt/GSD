@@ -43,6 +43,25 @@ func TestLeafDiff_ParentClaimWritesBeforeSnapshotCauseZeroFalseHalts(t *testing.
 	}
 }
 
+func TestLeafDiffBacklogIsForbiddenEvenIfAllowlisted(t *testing.T) {
+	dir := wtRepo(t)
+	cfWrite(t, dir, ".gitignore", ".backlogit/runtime/\n")
+	name := ".backlogit/runtime/index.db"
+	cfWrite(t, dir, name, "before\n")
+	pre, err := CaptureLeafDispatchSnapshot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfWrite(t, dir, name, "after!\n")
+	delta, err := ComputeLeafDelta(dir, pre)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if check := VerifyLeafSurfaceBounds(delta, []string{name}, true); check.Status != "blocked" {
+		t.Fatalf("ignored backlog mutation was allowed: %+v (delta=%+v)", check, delta)
+	}
+}
+
 func TestLoadLeafDispatchSnapshotUsesContainedValidatedCapture(t *testing.T) {
 	dir := wtRepo(t)
 	pre, err := CaptureLeafDispatchSnapshot(dir)

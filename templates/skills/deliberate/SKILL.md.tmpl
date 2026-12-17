@@ -218,7 +218,7 @@ When `backlog-md` is the installed backlog tool, create a queue entry using
 `{{FIELD_STATUS}}: "{{STATUS_QUEUED}}"`, and `{{FIELD_LABELS}}: ["deliberation-outcome"]`.
 {{/TOOL_SCOPE}}
 
-When no backlog tool is available, append a structured entry to
+When no backlog tool is installed (`backlog.tool: none`), append a structured entry to
 `{{BACKLOG_DIRECTORY}}/queue/.stash.md`:
 
 ```markdown

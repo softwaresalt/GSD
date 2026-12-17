@@ -125,7 +125,7 @@ surfaces:
 * `.backlogit/archive/stash.jsonl`
 * `.backlogit/checkpoints/**`
 * `.backlogit/archive/checkpoints/**`
-* `.backlogit/reconcile/**`
+* `.gsd/runtime/reconcile/**` and read-only historical `.backlogit/reconcile/**`
 * `docs/closure/evidence/*.json`
 * `.github/**`, `templates/**`, `schemas/**`, `.gsd/**`, `scripts/**`,
   `.githooks/**`, `cmd/**`, `internal/**`

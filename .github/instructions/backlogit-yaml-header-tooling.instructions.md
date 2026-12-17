@@ -5,7 +5,7 @@ applyTo: '.backlogit/**,.backlog/**'
 
 # Backlogit YAML Header Tooling Coverage
 
-Backlogit artifacts are Markdown files with YAML frontmatter. This reference maps every frontmatter field to the MCP tool that manages it and identifies gaps requiring direct file editing or alternative approaches.
+Backlogit artifacts are Markdown files with YAML frontmatter. This reference maps fields to Backlogit operations and identifies unsupported updates. When backlogit is configured, only its CLI or explicitly enabled MCP surface may create, edit, rename, move, or delete files under `.backlogit/**`; agents and scripts must not edit those files directly.
 
 ## Artifact Frontmatter Fields
 
@@ -49,7 +49,7 @@ Semantic links live in `item_links` (not in frontmatter) but affect artifact rel
 
 ## Coverage Gaps
 
-The following gaps require either file-level edits or are not yet supported:
+These gaps do not authorize a filesystem workaround:
 
 ### `custom_fields`
 
@@ -57,13 +57,13 @@ The following gaps require either file-level edits or are not yet supported:
 
 **Workarounds:**
 - Read via `backlogit_query_sql`: `SELECT custom_fields FROM items WHERE id = '022-F'`
-- Edit by reading the Markdown file directly, modifying the YAML, then calling `backlogit_sync_index` to refresh the cache
+- Use a registered Backlogit mutation for the field if supported; otherwise report the update as unavailable.
 
 ### `references`
 
 `references` is set during item creation but cannot be updated through `backlogit_update_item`.
 
-**Workaround:** Edit the Markdown file directly, then call `backlogit_sync_index`.
+Use a registered Backlogit link operation when it represents the intended relationship; otherwise report the update as unavailable.
 
 ### `artifact_type`
 
@@ -84,7 +84,7 @@ Use these tools to understand available fields and schema before querying or edi
 
 ### Preferred update flow
 
-Always prefer MCP tools over direct file edits:
+Use the registered CLI or, where explicitly enabled, its equivalent MCP tools:
 
 ```text
 // Change status
@@ -102,7 +102,7 @@ backlogit_track_commit(item_id="022-F", sha="abc123", message="feat(stash): add 
 
 ### When to sync
 
-Call `backlogit_sync_index` after any direct file edit in `.backlogit/`. The index cache becomes stale if artifacts are modified outside the MCP or CLI surfaces.
+Use `backlogit sync` (or enabled `backlogit_sync_index`) to refresh the index after operator out-of-band changes or Git branch switches and pulls. Sync never authorizes a direct agent or script edit.
 
 ### Reading custom_fields via SQL
 

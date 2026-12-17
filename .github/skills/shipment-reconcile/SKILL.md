@@ -70,8 +70,10 @@ precondition holds, delegates to the Cascade Close Sub-Procedure instead.
 
 ## Output
 
-A structured **reconciliation report** stored at
-`.backlogit/reconcile/{shipment_id}-{mode}-{timestamp}.md`.
+A structured, ephemeral **reconciliation report** stored at
+`.gsd/runtime/reconcile/{shipment_id}-{mode}-{timestamp}.md`. Do not stage
+runtime reports; record durable closure evidence in the configured closure-docs
+directory. Historical reports under `.backlogit/reconcile/` are read-only.
 
 Every item in the manifest is classified as one of:
 
@@ -499,7 +501,7 @@ unchanged for `split` mode.
    shipment record or any task.
 
 6. **Produce report** and store at
-   `.backlogit/reconcile/{shipment_id}-{mode}-{timestamp}.md`, and
+   `.gsd/runtime/reconcile/{shipment_id}-{mode}-{timestamp}.md`, and
    return its path to the caller. The report's frontmatter records step 2b's
    verdict as `classifier_verdict` (`CASCADE`, `SAFE_CLOSE`, or
    `not-evaluated`), its reason string as `classifier_reason`, and the
@@ -556,11 +558,11 @@ unchanged for `split` mode.
    set — a stale approval, where a path was recreated/modified since approval,
    MUST NOT be used), and only then run
    `git restore -- <deleted-path-1> <deleted-path-2> ...` limited
-   to that exact pathspec — never the whole `.backlogit/archive/` directory,
-   which could discard or stage unrelated tracked modifications below it. Never
-   recommend the restore as an unconditional next step, and never recommend an
-   unscoped directory-level restore or stage — the recommendation itself is
-   evidence-only guidance, not an authorization to run it.
+   to that exact pathspec — never the whole `.backlogit/archive/`
+   directory, which could discard or stage unrelated tracked modifications below
+   it. Never recommend the restore as an unconditional next step, and never
+   recommend an unscoped directory-level restore or stage — the recommendation
+   itself is evidence-only guidance, not an authorization to run it.
    The queue-to-archive moves made by the Linked-Deliberation Disposition step's
    `archived` outcomes are expected: this guard never flags them as deletions or
    unexpected changes.
@@ -708,7 +710,7 @@ in memory) and release it on completion with `-Token <token>` (PowerShell) /
 
       | Manifest shape | Out-of-manifest descendant | Engine effect | Evidence class |
       |---|---|---|---|
-      | has feature member | declares exact canonical `status: archived` | inert — skipped, byte-identical | **PROVEN (ENGINE LAW)** — path-scoped `git diff --stat 358b63b4 e4ca20e5 -- .backlogit/archive/165.007-T.md .backlogit/archive/165.010-T.md` is empty, and `git rev-parse 358b63b4:<path>` / `git rev-parse e4ca20e5:<path>` return identical blob OIDs for both paths. This is the **only** proven row |
+      | has feature member | declares exact canonical `status: archived` | inert — skipped, byte-identical | **PROVEN (ENGINE LAW)** — verify via a path-scoped `git diff --stat <verified-commit-a> <verified-commit-b> -- <archived-artifact-path-a> <archived-artifact-path-b>` returning empty, and `git rev-parse <verified-commit-a>:<path>` / `git rev-parse <verified-commit-b>:<path>` returning identical blob OIDs for each path in this workspace's own history. This is the **only** proven row |
       | has feature member | `status: done` | archived (out-of-scope mutation) | **INDICATIVE / UNPROVEN** — not load-bearing: `done` is non-inert and forces `SAFE_CLOSE` regardless |
       | has feature member | live `queued` | archived, with `returned_ids` reported `[]` | **INDICATIVE / UNPROVEN** — rationale only; may never be stated as measured fact and may never authorize `CASCADE` |
       | no feature member | live sibling | returned, with `parent_id` cleared | **INDICATIVE / UNPROVEN** — follow-up `63363CF5`; may never authorize `CASCADE`. For a genuine split-delivery intermediate shipment, see **INV-11** and safe-close step 8's `RECONCILE_FAIL_NO_SAFE_RECORD_TRANSITION` halt under the verified `1.13+` transition gate (`>= 1.13.0, < 2.0.0`, anchored at `v1.13.0` / `5d47e8d`) |
@@ -1679,9 +1681,9 @@ archive, one ID at a time.
 
    The exempt paths, excluded from the (iii) fingerprint, are only the
    gitignored item event log, the four index paths enumerated above, lock and
-   hook-queue files, and this
-   run's own closure report path under `.backlogit/reconcile/` (written by
-   step 5). Every other `.backlogit/reconcile/` path stays in the baseline.
+   hook-queue files. The run's own closure report (written by step 5) is
+   outside the backlog baseline, under `.gsd/runtime/reconcile/`. All historical
+   `.backlogit/reconcile/` paths stay in the baseline.
 
    A path that fails those checks, or cannot be read, while capturing this
    baseline is never opened or hashed and does not halt: record it in the
@@ -1977,7 +1979,7 @@ template family: this SKILL's prose only).
      scan. Do not guess or proceed on partial data.
 
 6. **Emit the report-only diagnostic** at
-   `.backlogit/reconcile/{shipment_id-or-"all"}-detect-mixed-role-{timestamp}.md`,
+   `.gsd/runtime/reconcile/{shipment_id-or-"all"}-detect-mixed-role-{timestamp}.md`,
    listing per candidate: the shipment id, its record status, the per-task
    role classification, any per-item anomaly, and the outcome (`DETECTED` /
    `REPORTED` / `DEGRADED`).

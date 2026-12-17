@@ -21,6 +21,31 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+func TestSelfInstallShipBacklogOwnership(t *testing.T) {
+	const boundary = "directly create, edit, rename, move, or delete files under `.backlogit/**` when backlogit is configured"
+	for _, tc := range []struct {
+		name, tools, sourceForbidden string
+		ok                           bool
+	}{
+		{"CLI-only", "read/readFile", boundary, true},
+		{"MCP scalar", "read/readFile, backlogit/backlogit_create_shipment", boundary, false},
+		{"MCP list", "[read/readFile, backlogit/backlogit_move_item]", boundary, false},
+		{"direct editor allowed", "read/readFile", "—", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			read := func(string) ([]byte, bool, error) {
+				return []byte("---\nname: Ship\ntools: " + tc.tools + "\n---\n\n" +
+					"## Role Boundary (NON-NEGOTIABLE)\n\n" +
+					"| Backlog | mutate `.backlogit/**` only through backlogit CLI | " + boundary + " |\n" +
+					"| Source code | edit source | " + tc.sourceForbidden + " |\n"), false, nil
+			}
+			if got := checkSelfInstallShipBacklogOwnership(read, ".backlogit"); got["ok"] != tc.ok {
+				t.Fatalf("ownership check = %+v, want ok=%v", got, tc.ok)
+			}
+		})
+	}
+}
+
 // stubBacklogitEngineProbe injects a deterministic binary lookup and version
 // probe so the backlogit_engine_compatibility check never needs a real binary.
 func stubBacklogitEngineProbe(t *testing.T, binary string, ver, commit string, probeErr error) {
