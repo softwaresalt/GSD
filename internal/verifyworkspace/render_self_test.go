@@ -9,8 +9,87 @@ import (
 	"strings"
 	"testing"
 
+	"gopkg.in/yaml.v3"
+
 	"github.com/softwaresalt/GSD/internal/bundle"
 )
+
+func TestSelfInstallAgentsFollowConfiguredRoutes(t *testing.T) {
+	root := selfFixture(t, "unused")
+	source := filepath.Join("..", "..")
+	manifest := readSelfFixture(t, source, ".gsd/harness-manifest.yaml")
+	var inventory struct {
+		Artifacts []map[string]any `yaml:"artifacts"`
+		Variables map[string]any   `yaml:"variables_used"`
+	}
+	if err := yaml.Unmarshal(manifest, &inventory); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{
+		"_stage": "stage", "_ship": "ship", "_orchestrator": "orchestrator",
+		"auto-mergeinstall": "tier2", "auto-tune": "tier2",
+		"subagents/correctness-reviewer": "tier1",
+	}
+	var artifacts []map[string]any
+	for _, entry := range inventory.Artifacts {
+		rel, _ := entry["path"].(string)
+		name := strings.TrimSuffix(strings.TrimPrefix(rel, ".github/agents/"), ".agent.md")
+		if !strings.HasPrefix(rel, ".github/agents/") || want[name] == "" {
+			continue
+		}
+		artifacts = append(artifacts, entry)
+		_, tmpl, mode := resolveSourceTemplate(source, source, entry, nil)
+		if mode == "" || mode == "workspace" {
+			writeSelfFixture(t, root, rel, string(readSelfFixture(t, source, rel)))
+			continue
+		}
+		writeSelfFixture(t, root, tmpl, string(readSelfFixture(t, source, tmpl)))
+	}
+	raw, err := yaml.Marshal(map[string]any{"artifacts": artifacts, "variables_used": inventory.Variables})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeSelfFixture(t, root, ".gsd/harness-manifest.yaml", string(raw))
+	ctx := context.Background()
+	for _, revision := range []string{"first", "second"} {
+		var config strings.Builder
+		config.WriteString("model_routing:\n")
+		for _, route := range []string{"stage", "ship", "orchestrator", "tier1", "tier2", "tier3"} {
+			config.WriteString("  " + route + ":\n    model_family: " + route + "-" + revision +
+				"\n    model_provider: google\n    reasoning_effort: low\n    context_tier: default\n")
+		}
+		writeSelfFixture(t, root, ".gsd/config.yaml", config.String())
+		report, err := RenderSelf(ctx, root, RenderSelfOptions{Check: true, NoBundle: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for name := range want {
+			rel := ".github/agents/" + name + ".agent.md"
+			if !slices.Contains(report.Changes, rel) {
+				t.Errorf("config change did not flag %s", rel)
+			}
+		}
+		if _, err := RenderSelf(ctx, root, RenderSelfOptions{NoBundle: true}); err != nil {
+			t.Fatal(err)
+		}
+		for name, route := range want {
+			rel := ".github/agents/" + name + ".agent.md"
+			parts := strings.SplitN(string(readSelfFixture(t, root, rel)), "---", 3)
+			var metadata map[string]any
+			if len(parts) < 3 || yaml.Unmarshal([]byte(parts[1]), &metadata) != nil {
+				t.Fatalf("invalid agent frontmatter in %s", rel)
+			}
+			for key, expected := range map[string]string{
+				"model_family": route + "-" + revision, "model_provider": "google",
+				"reasoning_effort": "low", "context_tier": "default",
+			} {
+				if got := metadata[key]; got != expected {
+					t.Errorf("%s %s = %v, want %s", rel, key, got, expected)
+				}
+			}
+		}
+	}
+}
 
 func selfFixture(t *testing.T, template string) string {
 	t.Helper()

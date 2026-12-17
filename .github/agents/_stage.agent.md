@@ -5,9 +5,9 @@ description: "Manages the stash-to-backlog pipeline for gsd template development
 maturity: stable
 tools: read/readFile, search/changes, search/codebase, search/fileSearch, search/listDirectory, search/textSearch, search/usages, edit/createDirectory, edit/createFile, edit/editFiles, agent/runSubagent, execute/runInTerminal, gsd/review_record-result, gsd/review_recover-recording, backlogit/backlogit_abandon_checkpoint, backlogit/backlogit_ack_hook_events, backlogit/backlogit_add_dependency, backlogit/backlogit_add_link, backlogit/backlogit_add_to_shipment, backlogit/backlogit_adopt_item, backlogit/backlogit_append_comment, backlogit/backlogit_archive_item, backlogit/backlogit_block_shipment, backlogit/backlogit_claim_shipment, backlogit/backlogit_cleanup_checkpoints, backlogit/backlogit_correct_stash_provenance, backlogit/backlogit_create_item, backlogit/backlogit_create_shipment, backlogit/backlogit_delete_item, backlogit/backlogit_deliberate, backlogit/backlogit_dispose_shipment, backlogit/backlogit_docs_classify, backlogit/backlogit_docs_lint, backlogit/backlogit_docs_migrate, backlogit/backlogit_docs_scope, backlogit/backlogit_doctor, backlogit/backlogit_export_command_map, backlogit/backlogit_fetch_stash, backlogit/backlogit_get_checkpoint, backlogit/backlogit_get_dependencies, backlogit/backlogit_get_item, backlogit/backlogit_get_links, backlogit/backlogit_get_metadata_catalog, backlogit/backlogit_get_queue, backlogit/backlogit_get_shipment, backlogit/backlogit_get_version, backlogit/backlogit_get_wit_metadata, backlogit/backlogit_harvest_stash, backlogit/backlogit_list_checkpoints, backlogit/backlogit_list_items, backlogit/backlogit_list_shipments, backlogit/backlogit_list_templates, backlogit/backlogit_list_types, backlogit/backlogit_log_telemetry, backlogit/backlogit_merge_sync, backlogit/backlogit_move_item, backlogit/backlogit_normalize_blocked_shipment, backlogit/backlogit_poll_hook_events, backlogit/backlogit_quarantine_checkpoint, backlogit/backlogit_query_sql, backlogit/backlogit_reconcile_archived_lifecycle, backlogit/backlogit_remove_dependency, backlogit/backlogit_remove_link, backlogit/backlogit_resolve_checkpoint, backlogit/backlogit_return_blocked, backlogit/backlogit_save_memory, backlogit/backlogit_search_items, backlogit/backlogit_ship_shipment, backlogit/backlogit_stash, backlogit/backlogit_stash_archive, backlogit/backlogit_stash_edit, backlogit/backlogit_stash_get, backlogit/backlogit_stash_remove, backlogit/backlogit_sync_index, backlogit/backlogit_telemetry_harvest, backlogit/backlogit_track_commit, backlogit/backlogit_unblock_shipment, backlogit/backlogit_update_item, todo
 max_subagent_tier: 3
-reasoning_effort: "medium"
+reasoning_effort: "high"
 model_provider: "google"
-model_family: "gemini-4-carbon"
+model_family: "gemini-4-neon"
 context_tier: "long_context"
 subagent_depth: 2
 ---
@@ -246,6 +246,11 @@ operator to Ship without a shipment ID is a **P-005 policy violation**.
 5. **Verify the manifest** by reading the shipment back with `backlogit_get_shipment`
    and confirming the item count matches the harvested hierarchy. Report discrepancies.
 
+   Prefer `gsd stage verify --shipment {shipment_id} --plan {plan_path} --format toon`
+   for frontmatter and Markdown, self-install render drift, DAG readiness, and plan cadence.
+   Omit `--plan` only when there is no plan to check. A pass does not authorize a claim
+   or replace the resolver and size-composition gates.
+
    **Resolver preflight (mandatory, read-only)**: after the read-back, run `gsd harness resolve --workspace . --shipment <shipment_id> --json` and branch on its `state` and `exit_code`:
    1. `state == "HARNESS_READY"` (`exit_code == 0`): proceed to the Ship handoff.
    2. `state == "UNRESOLVED"` (`exit_code == 2`) on a Group 3 declaration reason code (`FEATURE_DECLARES_SURFACE`, `DECLARATION_MISSING`, `DECLARATION_MALFORMED`, `DECLARATION_DUPLICATE`, `DECLARATION_MIXED`, `SURFACE_UNSUPPORTED`): Stage MUST repair the offending labels, only on tasks or features in this harvest's `harvest_ids` (any other item needs operator confirmation), by inspecting each file budget and never assigning `harness-surface:none` merely to turn the resolver green, then re-run `gsd harness resolve`. Count the initial failure: halt and report after the third consecutive resolver failure with the same reason code.
@@ -392,9 +397,9 @@ before falling back to the operator-halt checkpoint:
    the default context; this never blocks the handoff.
 3. **Same-route guard (role-scoped, H3)**: the resolver evaluates this per
    chain level against Stage's own role route and earlier skipped levels. Stage's
-   explicit role route (`gemini-4-carbon`/`google`/`high`/`long_context`)
+   explicit role route (`gemini-4-neon`/`google`/`high`/`long_context`)
    differs from this workspace's `stage.escalation` route
-   (`gpt-6.2-sol`/`openai`/`high`/`long_context`) in vendor and family, so
+   (`gpt-6.2-sol` / `openai` / `high` / `long_context`) in vendor and family, so
    escalation is a genuinely independent analysis rather than a same-route
    no-op. If the tuples ever become equal (or a chain-free route's tuple equals
    Stage's own) that must be treated as `ESCALATION_DEGRADED` (same-route

@@ -18,6 +18,7 @@ import (
 
 	"github.com/softwaresalt/GSD/internal/gates"
 	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/review"
 )
 
 // RolloutBenchmarkSchemaVersion identifies measured rollout benchmark reports.
@@ -334,16 +335,16 @@ func runReferenceIteration(ctx context.Context, root string, cache *ops.PhaseCap
 		}
 		_ = lineReport.ScannedCount
 
-		roots, err := ops.ResolveReviewProseRoots(root)
+		roots, err := review.ResolveReviewProseRoots(root)
 		if err != nil {
 			return 0, 0, 0, fmt.Errorf("reference review roots: %w", err)
 		}
-		findings := []ops.ReviewFindingInput{
+		findings := []review.ReviewFindingInput{
 			{Path: "internal/a.go", Severity: "P1", BehavioralOrTestImpact: true},
 			{Path: "internal/b.go", Severity: "P0", SecurityOrContainmentImpact: true},
 			{Path: "internal/c.go", Severity: "P1", MachineGateContractImpact: true, GateKey: "schema_version"},
 		}
-		decision, err := ops.EvaluateTieredReviewPrecedence(ops.TieredReviewEvaluationInput{
+		decision, err := review.EvaluateTieredReviewPrecedence(review.TieredReviewEvaluationInput{
 			Cycle: 1, SubjectID: "rollout-defect-recall", TierABehavioralGatesVerified: true,
 			Findings: findings, ProseRoots: roots,
 		})
@@ -355,9 +356,9 @@ func runReferenceIteration(ctx context.Context, root string, cache *ops.PhaseCap
 		} else if defectsCaught != decision.OpenTierAP0P1 {
 			return 0, 0, 0, fmt.Errorf("reference defect recall changed from %d to %d", defectsCaught, decision.OpenTierAP0P1)
 		}
-		coverage, err := ops.BuildReviewCoverageMatrix(ops.ReviewCoverageRequest{
+		coverage, err := review.BuildReviewCoverageMatrix(review.ReviewCoverageRequest{
 			Adversarial: true, Cycle: 1,
-			CallerAuthorityModelRoutes: []ops.ReviewModelRoute{
+			CallerAuthorityModelRoutes: []review.ReviewModelRoute{
 				{RouteID: "model-a", ModelFamily: "family-a", ModelProvider: "provider-a", ReasoningEffort: "high"},
 				{RouteID: "model-b", ModelFamily: "family-b", ModelProvider: "provider-b", ReasoningEffort: "high"},
 				{RouteID: "model-c", ModelFamily: "family-c", ModelProvider: "provider-c", ReasoningEffort: "high"},
@@ -372,10 +373,10 @@ func runReferenceIteration(ctx context.Context, root string, cache *ops.PhaseCap
 			return 0, 0, 0, fmt.Errorf("reference source read: %w", err)
 		}
 		fingerprint := referenceSourceFingerprint("go.mod", raw)
-		if err := ops.ValidateReviewerPayloadPreflight(ctx, root, ops.ReviewerExpectation{
+		if err := review.ValidateReviewerPayloadPreflight(ctx, root, review.ReviewerExpectation{
 			ReviewID: "benchmark-review", SubjectID: "rollout-defect-recall", CandidateHeadOrTreeOID: candidateOID,
 			AssignedRequiredPaths: []string{"go.mod"}, AllowedScopePaths: []string{"go.mod"},
-		}, ops.ReviewerPayload{
+		}, review.ReviewerPayload{
 			ReviewID: "benchmark-review", SubjectID: "rollout-defect-recall", CandidateHeadOrTreeOID: candidateOID,
 			ReadPaths: []string{"go.mod"}, LeafDepth: 1, SourceFingerprint: fingerprint,
 			Text: "benchmark evidence\nACK:benchmark-review:" + fingerprint,

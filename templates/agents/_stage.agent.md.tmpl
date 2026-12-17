@@ -283,6 +283,11 @@ directing the operator to Ship without a shipment ID is a **P-005 policy violati
 5. **Verify the manifest** by reading back the shipment using `{{OP_GET_SHIPMENT_MCP}}` and
    confirming the item count matches the harvested hierarchy. Report any discrepancies.
 
+   Prefer `gsd stage verify --shipment {shipment_id} --plan {plan_path} --base {{DEFAULT_BRANCH}} --format toon`
+   for the read-only Stage checks: frontmatter and Markdown, self-install render drift,
+   backlog DAG readiness, and plan cadence. Omit `--plan` only when there is no plan to
+   check. A pass does not authorize a claim or replace the resolver and size-composition gates.
+
    **Resolver preflight (mandatory, read-only)**: after the read-back, run `gsd harness resolve --workspace . --shipment <shipment_id> --json` and branch on its `state` and `exit_code`:
    1. `state == "HARNESS_READY"` (`exit_code == 0`): proceed to the Ship handoff.
    2. `state == "UNRESOLVED"` (`exit_code == 2`) on a Group 3 declaration reason code (`FEATURE_DECLARES_SURFACE`, `DECLARATION_MISSING`, `DECLARATION_MALFORMED`, `DECLARATION_DUPLICATE`, `DECLARATION_MIXED`, `SURFACE_UNSUPPORTED`): Stage MUST repair the offending labels, only on tasks or features in this harvest's `harvest_ids` (any other item needs operator confirmation), by inspecting each file budget and never assigning `harness-surface:none` merely to turn the resolver green, then re-run `gsd harness resolve`. Count the initial failure: halt and report after the third consecutive resolver failure with the same reason code.

@@ -71,9 +71,6 @@ func DefaultRegistry() *Registry { return defaultRegistry }
 // ActivateDefaultRegistry registers the operations owned by the ops package.
 // Repeated calls are safe because each operation registration is idempotent.
 func ActivateDefaultRegistry() error {
-	if err := RegisterReviewOperations(defaultRegistry); err != nil {
-		return err
-	}
 	return RegisterGitReadOperations(defaultRegistry)
 }
 

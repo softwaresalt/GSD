@@ -24,10 +24,13 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"gopkg.in/yaml.v3"
+
 	"github.com/softwaresalt/GSD/internal/backlogroot"
 	"github.com/softwaresalt/GSD/internal/gates"
 	"github.com/softwaresalt/GSD/internal/ops"
-	"gopkg.in/yaml.v3"
+	"github.com/softwaresalt/GSD/internal/review"
+	"github.com/softwaresalt/GSD/internal/workflow"
 )
 
 type efficiencyCLIOptions struct {
@@ -383,12 +386,12 @@ func efficiencyGitPath(raw string) (string, error) {
 }
 
 func compareTrustedCadenceManifest(candidateRaw, trustedRaw []byte) error {
-	candidate, candidateQuarantine := ops.NormalizeReviewManifest(candidateRaw)
-	if candidateQuarantine != nil || ops.ValidateCanonicalReviewManifest(candidate) != nil {
+	candidate, candidateQuarantine := review.NormalizeReviewManifest(candidateRaw)
+	if candidateQuarantine != nil || review.ValidateCanonicalReviewManifest(candidate) != nil {
 		return errors.New("CADENCE_APPROVAL_DIGEST_MISSING: current review manifest is invalid")
 	}
-	trusted, trustedQuarantine := ops.NormalizeReviewManifest(trustedRaw)
-	if trustedQuarantine != nil || ops.ValidateCanonicalReviewManifest(trusted) != nil {
+	trusted, trustedQuarantine := review.NormalizeReviewManifest(trustedRaw)
+	if trustedQuarantine != nil || review.ValidateCanonicalReviewManifest(trusted) != nil {
 		return errors.New("CADENCE_APPROVAL_DIGEST_MISSING: trusted-base review manifest is invalid")
 	}
 	if !reflect.DeepEqual(candidate, trusted) {
@@ -1118,19 +1121,19 @@ func parseSuiteGovernanceOverrides(raw []byte) (suiteGovernanceOverrideConfig, e
 	return config.Overrides, nil
 }
 
-func loadImmutableReviewProseRoots(workspace, baseRef string, bootstrap ...bool) (ops.ReviewProseRootConfig, error) {
+func loadImmutableReviewProseRoots(workspace, baseRef string, bootstrap ...bool) (review.ReviewProseRootConfig, error) {
 	trustedBootstrap := len(bootstrap) > 0 && bootstrap[0]
 	workspaceReal, err := efficiencyGitWorkspaceRoot(workspace)
 	if err != nil {
 		if !trustedBootstrap {
-			return ops.ReviewProseRootConfig{}, fmt.Errorf("review trusted roots require a confined git workspace or --trusted-bootstrap: %w", err)
+			return review.ReviewProseRootConfig{}, fmt.Errorf("review trusted roots require a confined git workspace or --trusted-bootstrap: %w", err)
 		}
 		if top, gitErr := suiteGovernanceGitOutput(workspace, "rev-parse", "--show-toplevel"); gitErr == nil && strings.TrimSpace(top) != "" {
-			return ops.ReviewProseRootConfig{}, err
+			return review.ReviewProseRootConfig{}, err
 		}
-		roots, fallbackErr := ops.ConservativeReviewProseRoots(workspace)
+		roots, fallbackErr := review.ConservativeReviewProseRoots(workspace)
 		if fallbackErr != nil {
-			return ops.ReviewProseRootConfig{}, fallbackErr
+			return review.ReviewProseRootConfig{}, fallbackErr
 		}
 		return roots, nil
 	}
@@ -1142,21 +1145,21 @@ func loadImmutableReviewProseRoots(workspace, baseRef string, bootstrap ...bool)
 	)
 	if mainErr != nil {
 		if !trustedBootstrap {
-			return ops.ReviewProseRootConfig{}, fmt.Errorf("review trusted base requires %s or an explicit authenticated --base with --trusted-bootstrap: %w", mainRef, mainErr)
+			return review.ReviewProseRootConfig{}, fmt.Errorf("review trusted base requires %s or an explicit authenticated --base with --trusted-bootstrap: %w", mainRef, mainErr)
 		}
 		if ref == "" {
-			return ops.ConservativeReviewProseRoots(workspaceReal)
+			return review.ConservativeReviewProseRoots(workspaceReal)
 		}
 		oid, resolveErr := resolveReviewBootstrapBase(workspaceReal, ref)
 		if resolveErr != nil {
-			return ops.ReviewProseRootConfig{}, resolveErr
+			return review.ReviewProseRootConfig{}, resolveErr
 		}
 		raw, exists, configErr := readReviewBaseConfig(workspaceReal, oid)
 		if configErr != nil {
-			return ops.ReviewProseRootConfig{}, configErr
+			return review.ReviewProseRootConfig{}, configErr
 		}
 		if !exists {
-			return ops.ConservativeReviewProseRoots(workspaceReal)
+			return review.ConservativeReviewProseRoots(workspaceReal)
 		}
 		return parseImmutableReviewProseRoots(workspaceReal, raw)
 	}
@@ -1166,28 +1169,28 @@ func loadImmutableReviewProseRoots(workspace, baseRef string, bootstrap ...bool)
 	}
 	oid, err := suiteGovernanceGitOutput(workspaceReal, "rev-parse", "--verify", "--end-of-options", ref+"^{commit}")
 	if err != nil {
-		return ops.ReviewProseRootConfig{}, fmt.Errorf("resolve review trusted base: %w", err)
+		return review.ReviewProseRootConfig{}, fmt.Errorf("resolve review trusted base: %w", err)
 	}
 	oid = strings.TrimSpace(oid)
 	_, mainConfigExists, configErr := readReviewBaseConfig(workspaceReal, strings.TrimSpace(mainOID))
 	if configErr != nil {
-		return ops.ReviewProseRootConfig{}, configErr
+		return review.ReviewProseRootConfig{}, configErr
 	}
 	if !mainConfigExists {
 		if !trustedBootstrap {
-			return ops.ReviewProseRootConfig{}, errors.New("review trusted base .gsd/config.yaml is unavailable; pass --trusted-bootstrap for an explicit first-harness bootstrap")
+			return review.ReviewProseRootConfig{}, errors.New("review trusted base .gsd/config.yaml is unavailable; pass --trusted-bootstrap for an explicit first-harness bootstrap")
 		}
-		return ops.ConservativeReviewProseRoots(workspaceReal)
+		return review.ConservativeReviewProseRoots(workspaceReal)
 	}
 	if err := verifyUntrustedBaseAnchor(workspaceReal, oid); err != nil {
-		return ops.ReviewProseRootConfig{}, fmt.Errorf("review trusted base anchor: %w", err)
+		return review.ReviewProseRootConfig{}, fmt.Errorf("review trusted base anchor: %w", err)
 	}
 	raw, exists, err := readReviewBaseConfig(workspaceReal, oid)
 	if err != nil {
-		return ops.ReviewProseRootConfig{}, err
+		return review.ReviewProseRootConfig{}, err
 	}
 	if !exists {
-		return ops.ReviewProseRootConfig{}, errors.New("review trusted base config is unavailable")
+		return review.ReviewProseRootConfig{}, errors.New("review trusted base config is unavailable")
 	}
 	return parseImmutableReviewProseRoots(workspaceReal, raw)
 }
@@ -1220,7 +1223,7 @@ func readReviewBaseConfig(workspace, oid string) ([]byte, bool, error) {
 	return []byte(raw), true, nil
 }
 
-func parseImmutableReviewProseRoots(workspace string, raw []byte) (ops.ReviewProseRootConfig, error) {
+func parseImmutableReviewProseRoots(workspace string, raw []byte) (review.ReviewProseRootConfig, error) {
 	var config struct {
 		Docs struct {
 			Root           string `yaml:"root"`
@@ -1233,7 +1236,7 @@ func parseImmutableReviewProseRoots(workspace string, raw []byte) (ops.ReviewPro
 		} `yaml:"backlog"`
 	}
 	if err := yaml.Unmarshal(raw, &config); err != nil {
-		return ops.ReviewProseRootConfig{}, fmt.Errorf("review trusted base config YAML: %w", err)
+		return review.ReviewProseRootConfig{}, fmt.Errorf("review trusted base config YAML: %w", err)
 	}
 	if config.Docs.Root == "" {
 		config.Docs.Root = "docs"
@@ -1243,14 +1246,14 @@ func parseImmutableReviewProseRoots(workspace string, raw []byte) (ops.ReviewPro
 	}
 	docsRoot, err := efficiencyGitPath(config.Docs.Root)
 	if err != nil {
-		return ops.ReviewProseRootConfig{}, fmt.Errorf("review trusted base docs.root: %w", err)
+		return review.ReviewProseRootConfig{}, fmt.Errorf("review trusted base docs.root: %w", err)
 	}
 	closureSubdir, err := efficiencyGitPath(config.Docs.Subdirectories.Closure)
 	if err != nil {
-		return ops.ReviewProseRootConfig{}, fmt.Errorf("review trusted base docs.subdirectories.closure: %w", err)
+		return review.ReviewProseRootConfig{}, fmt.Errorf("review trusted base docs.subdirectories.closure: %w", err)
 	}
 	closureRoot := path.Join(docsRoot, closureSubdir)
-	roots := ops.ReviewProseRootConfig{
+	roots := review.ReviewProseRootConfig{
 		WorkspaceRoot:       workspace,
 		DocsRoot:            docsRoot,
 		DocsClosureSubdir:   closureSubdir,
@@ -1262,7 +1265,7 @@ func parseImmutableReviewProseRoots(workspace string, raw []byte) (ops.ReviewPro
 	if config.Backlog.Directory != "" {
 		backlogRoot, err := efficiencyGitPath(config.Backlog.Directory)
 		if err != nil {
-			return ops.ReviewProseRootConfig{}, fmt.Errorf("review trusted base backlog.directory: %w", err)
+			return review.ReviewProseRootConfig{}, fmt.Errorf("review trusted base backlog.directory: %w", err)
 		}
 		roots.BacklogDirectory = backlogRoot
 		roots.BacklogRoots = []string{backlogRoot}
@@ -1525,20 +1528,20 @@ func runGateProgressReport(args []string, stdout, stderr io.Writer) int {
 }
 
 type ReviewAuthorityContext struct {
-	SubjectID              string                            `json:"subject_id"`
-	CandidateHeadOrTreeOID string                            `json:"candidate_head_or_tree_oid"`
-	Cycle                  int                               `json:"cycle"`
-	ExpectedReviewID       string                            `json:"expected_review_id"`
-	PriorCompletedAttempts []ops.PriorCompletedReviewAttempt `json:"prior_completed_attempts,omitempty"`
-	ChangedFiles           []string                          `json:"changed_files,omitempty"`
-	NeighborFiles          []string                          `json:"neighbor_files,omitempty"`
-	AssignedRequiredPaths  []string                          `json:"assigned_required_paths,omitempty"`
-	DeletedPaths           []string                          `json:"deleted_paths,omitempty"`
-	AllowedScopePaths      []string                          `json:"allowed_scope_paths,omitempty"`
-	ModelRoutes            []ops.ReviewModelRoute            `json:"model_routes,omitempty"`
-	DeclaredDegradation    bool                              `json:"declared_degradation,omitempty"`
-	Cycle1Proof            *ops.ReviewCycle1Proof            `json:"cycle1_proof,omitempty"`
-	DocsOnlyTierB          bool                              `json:"docs_only_tier_b,omitempty"`
+	SubjectID              string                               `json:"subject_id"`
+	CandidateHeadOrTreeOID string                               `json:"candidate_head_or_tree_oid"`
+	Cycle                  int                                  `json:"cycle"`
+	ExpectedReviewID       string                               `json:"expected_review_id"`
+	PriorCompletedAttempts []review.PriorCompletedReviewAttempt `json:"prior_completed_attempts,omitempty"`
+	ChangedFiles           []string                             `json:"changed_files,omitempty"`
+	NeighborFiles          []string                             `json:"neighbor_files,omitempty"`
+	AssignedRequiredPaths  []string                             `json:"assigned_required_paths,omitempty"`
+	DeletedPaths           []string                             `json:"deleted_paths,omitempty"`
+	AllowedScopePaths      []string                             `json:"allowed_scope_paths,omitempty"`
+	ModelRoutes            []review.ReviewModelRoute            `json:"model_routes,omitempty"`
+	DeclaredDegradation    bool                                 `json:"declared_degradation,omitempty"`
+	Cycle1Proof            *review.ReviewCycle1Proof            `json:"cycle1_proof,omitempty"`
+	DocsOnlyTierB          bool                                 `json:"docs_only_tier_b,omitempty"`
 }
 
 func runGateReviewGovernance(args []string, stdout, stderr io.Writer) int {
@@ -1573,7 +1576,7 @@ func runGateReviewGovernance(args []string, stdout, stderr io.Writer) int {
 	}
 	switch opts.Mode {
 	case "tier-precedence":
-		input, err := readEfficiencyJSON[ops.TieredReviewEvaluationInput](opts.Workspace, opts.Input)
+		input, err := readEfficiencyJSON[review.TieredReviewEvaluationInput](opts.Workspace, opts.Input)
 		if err != nil {
 			writef(stderr, "%v\n", err)
 			return 2
@@ -1581,21 +1584,21 @@ func runGateReviewGovernance(args []string, stdout, stderr io.Writer) int {
 		if input.SubjectID != "" && input.SubjectID != authority.SubjectID {
 			return efficiencyJSONOrText(stdout, stderr, opts.JSON, nil, fmt.Errorf("review subject mismatch"))
 		}
-		if !reflect.DeepEqual(input.ProseRoots, ops.ReviewProseRootConfig{}) {
+		if !reflect.DeepEqual(input.ProseRoots, review.ReviewProseRootConfig{}) {
 			return efficiencyJSONOrText(stdout, stderr, opts.JSON, nil, errors.New("review prose roots must come from workspace configuration, not reviewer input"))
 		}
 		input.ProseRoots = proseRoots
 		input.SubjectID = authority.SubjectID
 		input.Cycle = authority.Cycle
 		input.PriorCompletedAttempts = authority.PriorCompletedAttempts
-		decision, gateErr := ops.EvaluateTieredReviewPrecedence(input)
+		decision, gateErr := review.EvaluateTieredReviewPrecedence(input)
 		code := efficiencyJSONOrText(stdout, stderr, opts.JSON, decision, gateErr)
 		if code == 0 && decision.Outcome == "BLOCKED" {
 			return 1
 		}
 		return code
 	case "coverage-matrix":
-		input, err := readEfficiencyJSON[ops.ReviewCoverageRequest](opts.Workspace, opts.Input)
+		input, err := readEfficiencyJSON[review.ReviewCoverageRequest](opts.Workspace, opts.Input)
 		if err != nil {
 			writef(stderr, "%v\n", err)
 			return 2
@@ -1603,7 +1606,7 @@ func runGateReviewGovernance(args []string, stdout, stderr io.Writer) int {
 		input.Cycle = authority.Cycle
 		input.ChangedSincePriorCycle = authority.ChangedFiles
 		input.NeighborFiles = authority.NeighborFiles
-		input.CallerAuthorityModelRoutes = append([]ops.ReviewModelRoute(nil), authority.ModelRoutes...)
+		input.CallerAuthorityModelRoutes = append([]review.ReviewModelRoute(nil), authority.ModelRoutes...)
 		input.CallerAuthorityDegradation = authority.DeclaredDegradation
 		input.CallerAuthorityCycle1Proof = authority.Cycle1Proof
 		input.CallerAuthorityDocsOnlyTierB = authority.DocsOnlyTierB
@@ -1615,7 +1618,7 @@ func runGateReviewGovernance(args []string, stdout, stderr io.Writer) int {
 			if baseRef == "" {
 				baseRef = "refs/remotes/origin/main"
 			}
-			baseOID, baseErr := workflowResolveCommit(context.Background(), opts.Workspace, baseRef)
+			baseOID, baseErr := workflow.ResolveCommit(context.Background(), opts.Workspace, baseRef)
 			if baseErr != nil {
 				return efficiencyJSONOrText(stdout, stderr, opts.JSON, nil, fmt.Errorf("resolve docs-only Tier B base: %w", baseErr))
 			}
@@ -1637,10 +1640,10 @@ func runGateReviewGovernance(args []string, stdout, stderr io.Writer) int {
 		if len(input.ChangedFiles) == 0 {
 			input.ChangedFiles = append(append([]string(nil), authority.ChangedFiles...), authority.NeighborFiles...)
 		}
-		plan, gateErr := ops.BuildReviewCoverageMatrix(input)
+		plan, gateErr := review.BuildReviewCoverageMatrix(input)
 		return efficiencyJSONOrText(stdout, stderr, opts.JSON, plan, gateErr)
 	case "ack-preflight":
-		payload, err := readEfficiencyJSON[ops.ReviewerPayload](opts.Workspace, opts.Input)
+		payload, err := readEfficiencyJSON[review.ReviewerPayload](opts.Workspace, opts.Input)
 		if err != nil {
 			writef(stderr, "%v\n", err)
 			return 2
@@ -1650,18 +1653,18 @@ func runGateReviewGovernance(args []string, stdout, stderr io.Writer) int {
 			payload.CandidateHeadOrTreeOID != "" && payload.CandidateHeadOrTreeOID != authority.CandidateHeadOrTreeOID {
 			return efficiencyJSONOrText(stdout, stderr, opts.JSON, nil, errors.New("review payload identity mismatch"))
 		}
-		gateErr := ops.ValidateReviewerPayloadPreflight(context.Background(), opts.Workspace, ops.ReviewerExpectation{
+		gateErr := review.ValidateReviewerPayloadPreflight(context.Background(), opts.Workspace, review.ReviewerExpectation{
 			ReviewID: authority.ExpectedReviewID, SubjectID: authority.SubjectID, CandidateHeadOrTreeOID: authority.CandidateHeadOrTreeOID,
 			AssignedRequiredPaths: authority.AssignedRequiredPaths, DeletedPaths: authority.DeletedPaths, AllowedScopePaths: authority.AllowedScopePaths,
 		}, payload)
 		return efficiencyJSONOrText(stdout, stderr, opts.JSON, map[string]any{"status": "pass"}, gateErr)
 	case "findings-yield":
-		outcomes, err := readEfficiencyJSON[[]ops.ClassifiedFindingOutcome](opts.Workspace, opts.Input)
+		outcomes, err := readEfficiencyJSON[[]review.ClassifiedFindingOutcome](opts.Workspace, opts.Input)
 		if err != nil {
 			writef(stderr, "%v\n", err)
 			return 2
 		}
-		return efficiencyJSONOrText(stdout, stderr, opts.JSON, ops.ComputeFindingsYield(outcomes), nil)
+		return efficiencyJSONOrText(stdout, stderr, opts.JSON, review.ComputeFindingsYield(outcomes), nil)
 	default:
 		writef(stderr, "mode must be tier-precedence, coverage-matrix, ack-preflight, or findings-yield\n")
 		return 2

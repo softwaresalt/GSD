@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/review"
 )
 
 const (
@@ -125,14 +125,14 @@ func TestReviewValidateVerdictCommand(t *testing.T) {
 		`"schema_version":"1.0.0","persona":"Correctness Reviewer","review_pass":2,` +
 		`"fix_cycles_completed":0,"ack_head_sha":"` + head + `",` +
 		`"scope_mode":"full_branch","verdict":"PASS","findings":[]}]`
-	fingerprint, err := ops.ReviewSourceFingerprint([]string{sourcePath}, map[string][]byte{sourcePath: source})
+	fingerprint, err := review.ReviewSourceFingerprint([]string{sourcePath}, map[string][]byte{sourcePath: source})
 	if err != nil {
 		t.Fatal(err)
 	}
-	payload, err := json.Marshal(ops.ReviewerPayload{
+	payload, err := json.Marshal(review.ReviewerPayload{
 		ReviewID: "review-u4", SubjectID: "246-F", CandidateHeadOrTreeOID: head,
 		ReadPaths: []string{sourcePath},
-		Files:     []ops.ReviewerPayloadFile{{Path: sourcePath, RawBytes: source}},
+		Files:     []review.ReviewerPayloadFile{{Path: sourcePath, RawBytes: source}},
 		LeafDepth: 1, SourceFingerprint: fingerprint,
 		ACK: "ACK:review-u4:" + fingerprint, Body: input,
 	})
@@ -200,8 +200,8 @@ func TestReviewValidateVerdictCommandRequiresAuthorityMetadata(t *testing.T) {
 
 func TestReviewRecordCycleCommand(t *testing.T) {
 	workspace := t.TempDir()
-	receipt := ops.ReviewCycleReceipt{
-		SchemaVersion:       ops.ReviewCycleReceiptSchemaVersion,
+	receipt := review.ReviewCycleReceipt{
+		SchemaVersion:       review.ReviewCycleReceiptSchemaVersion,
 		ShipmentID:          "253-S",
 		SubjectID:           "246-F",
 		BaseOID:             strings.Repeat("a", 40),
@@ -233,14 +233,14 @@ func TestReviewRecordCycleWritesCONTINUEAndPlannerGates(t *testing.T) {
 	workspace := t.TempDir()
 	yes := true
 	head := strings.Repeat("c", 40)
-	receipt := ops.ReviewCycleReceipt{
-		SchemaVersion:       ops.ReviewCycleReceiptSchemaVersion,
+	receipt := review.ReviewCycleReceipt{
+		SchemaVersion:       review.ReviewCycleReceiptSchemaVersion,
 		ShipmentID:          "254-S",
 		SubjectID:           "247.002-T",
 		BaseOID:             strings.Repeat("a", 40),
 		Cycle1HeadOID:       strings.Repeat("b", 40),
 		DistinctModelRoutes: 3,
-		BudgetInput: &ops.ReviewFixCycleInput{
+		BudgetInput: &review.ReviewFixCycleInput{
 			ShipmentID:         "254-S",
 			SubjectID:          "247.002-T",
 			HeadOID:            head,
@@ -252,7 +252,7 @@ func TestReviewRecordCycleWritesCONTINUEAndPlannerGates(t *testing.T) {
 				"internal/ops/reviewfixdag.go",
 			},
 			BranchDiffPaths: []string{"internal/ops/reviewfixdag.go"},
-			Findings: []ops.ReviewFixCycleFinding{{
+			Findings: []review.ReviewFixCycleFinding{{
 				ID:                     "P1-budget",
 				Severity:               "P1",
 				C1InScope:              &yes,
@@ -279,17 +279,17 @@ func TestReviewRecordCycleWritesCONTINUEAndPlannerGates(t *testing.T) {
 	}
 
 	fixInput := struct {
-		ShipmentID string                 `json:"shipment_id"`
-		SubjectID  string                 `json:"subject_id"`
-		HeadOID    string                 `json:"head_oid"`
-		ReviewPass int                    `json:"review_pass"`
-		Findings   []ops.ReviewFixFinding `json:"findings"`
+		ShipmentID string                    `json:"shipment_id"`
+		SubjectID  string                    `json:"subject_id"`
+		HeadOID    string                    `json:"head_oid"`
+		ReviewPass int                       `json:"review_pass"`
+		Findings   []review.ReviewFixFinding `json:"findings"`
 	}{
 		ShipmentID: "254-S",
 		SubjectID:  "247.002-T",
 		HeadOID:    head,
 		ReviewPass: 1,
-		Findings: []ops.ReviewFixFinding{{
+		Findings: []review.ReviewFixFinding{{
 			ID:         "P1-budget",
 			Severity:   "P1",
 			C1InScope:  &yes,
@@ -314,12 +314,12 @@ func TestReviewRecordCycleWritesCONTINUEAndPlannerGates(t *testing.T) {
 
 	for _, tc := range []struct {
 		name     string
-		findings []ops.ReviewFixFinding
+		findings []review.ReviewFixFinding
 	}{
 		{name: "empty", findings: nil},
 		{
 			name: "only nonblocking",
-			findings: []ops.ReviewFixFinding{{
+			findings: []review.ReviewFixFinding{{
 				ID:         "P2-budget",
 				Severity:   "P2",
 				C1InScope:  &yes,
@@ -352,7 +352,7 @@ func TestReviewRecordCycleWritesCONTINUEAndPlannerGates(t *testing.T) {
 	}
 
 	wrongPaths := fixInput
-	wrongPaths.Findings = append([]ops.ReviewFixFinding(nil), fixInput.Findings...)
+	wrongPaths.Findings = append([]review.ReviewFixFinding(nil), fixInput.Findings...)
 	wrongPaths.Findings[0].OwnedPaths = []string{"internal/cli/review_cmd.go"}
 	raw, err = json.Marshal(wrongPaths)
 	if err != nil {
@@ -371,7 +371,7 @@ func TestReviewRecordCycleWritesCONTINUEAndPlannerGates(t *testing.T) {
 	}
 
 	wrongID := fixInput
-	wrongID.Findings = append([]ops.ReviewFixFinding(nil), fixInput.Findings...)
+	wrongID.Findings = append([]review.ReviewFixFinding(nil), fixInput.Findings...)
 	wrongID.Findings[0].ID = "P1-substituted"
 	raw, err = json.Marshal(wrongID)
 	if err != nil {
@@ -412,14 +412,14 @@ func TestReviewRecordCycleExtensionGrantAudit(t *testing.T) {
 	yes := true
 	head := strings.Repeat("c", 40)
 	grantPath := filepath.Join(".gsd", "runtime", "receipts", "review", "254-S-extension-grant.json")
-	receipt := ops.ReviewCycleReceipt{
-		SchemaVersion:       ops.ReviewCycleReceiptSchemaVersion,
+	receipt := review.ReviewCycleReceipt{
+		SchemaVersion:       review.ReviewCycleReceiptSchemaVersion,
 		ShipmentID:          "254-S",
 		SubjectID:           "247.002-T",
 		BaseOID:             strings.Repeat("a", 40),
 		Cycle1HeadOID:       strings.Repeat("b", 40),
 		DistinctModelRoutes: 3,
-		BudgetInput: &ops.ReviewFixCycleInput{
+		BudgetInput: &review.ReviewFixCycleInput{
 			ShipmentID:         "254-S",
 			SubjectID:          "247.002-T",
 			HeadOID:            head,
@@ -429,7 +429,7 @@ func TestReviewRecordCycleExtensionGrantAudit(t *testing.T) {
 			OpenP0P1:           1,
 			OwnedPaths:         []string{"internal/ops/reviewfixdag.go"},
 			BranchDiffPaths:    []string{"internal/ops/reviewfixdag.go"},
-			Findings: []ops.ReviewFixCycleFinding{{
+			Findings: []review.ReviewFixCycleFinding{{
 				ID:        "P1-extension",
 				Severity:  "P1",
 				C1InScope: &yes,
@@ -437,7 +437,7 @@ func TestReviewRecordCycleExtensionGrantAudit(t *testing.T) {
 			}},
 		},
 	}
-	grant := ops.ReviewFixCycleExtensionGrant{
+	grant := review.ReviewFixCycleExtensionGrant{
 		GrantID:               "grant-247.002-1",
 		ShipmentID:            "254-S",
 		SubjectID:             "247.002-T",
@@ -477,7 +477,7 @@ func TestReviewRecordCycleExtensionGrantAudit(t *testing.T) {
 	}, &stdout, &stderr); rc != 0 {
 		t.Fatalf("247.002-T:extension grant rc=%d stderr=%q", rc, stderr.String())
 	}
-	stored, err := ops.ReadReviewCycleReceipt(context.Background(), workspace, "254-S")
+	stored, err := review.ReadReviewCycleReceipt(context.Background(), workspace, "254-S")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -496,17 +496,17 @@ func TestReviewRecordCycleExtensionGrantAudit(t *testing.T) {
 		t.Fatalf("247.002-T:audit record missing grant evidence: %s", auditRaw)
 	}
 	planInput := struct {
-		ShipmentID string                 `json:"shipment_id"`
-		SubjectID  string                 `json:"subject_id"`
-		HeadOID    string                 `json:"head_oid"`
-		ReviewPass int                    `json:"review_pass"`
-		Findings   []ops.ReviewFixFinding `json:"findings"`
+		ShipmentID string                    `json:"shipment_id"`
+		SubjectID  string                    `json:"subject_id"`
+		HeadOID    string                    `json:"head_oid"`
+		ReviewPass int                       `json:"review_pass"`
+		Findings   []review.ReviewFixFinding `json:"findings"`
 	}{
 		ShipmentID: "254-S",
 		SubjectID:  "247.002-T",
 		HeadOID:    head,
 		ReviewPass: 3,
-		Findings: []ops.ReviewFixFinding{{
+		Findings: []review.ReviewFixFinding{{
 			ID:         "P1-extension",
 			Severity:   "P1",
 			C1InScope:  &yes,
@@ -547,14 +547,14 @@ func TestReviewRecordCycleRejectsInlineExtensionGrant(t *testing.T) {
 	workspace := t.TempDir()
 	yes := true
 	head := strings.Repeat("c", 40)
-	receipt := ops.ReviewCycleReceipt{
-		SchemaVersion:       ops.ReviewCycleReceiptSchemaVersion,
+	receipt := review.ReviewCycleReceipt{
+		SchemaVersion:       review.ReviewCycleReceiptSchemaVersion,
 		ShipmentID:          "254-S",
 		SubjectID:           "247.002-T",
 		BaseOID:             strings.Repeat("a", 40),
 		Cycle1HeadOID:       strings.Repeat("b", 40),
 		DistinctModelRoutes: 3,
-		BudgetInput: &ops.ReviewFixCycleInput{
+		BudgetInput: &review.ReviewFixCycleInput{
 			ShipmentID:         "254-S",
 			SubjectID:          "247.002-T",
 			HeadOID:            head,
@@ -564,13 +564,13 @@ func TestReviewRecordCycleRejectsInlineExtensionGrant(t *testing.T) {
 			OpenP0P1:           1,
 			OwnedPaths:         []string{"internal/ops/reviewfixdag.go"},
 			BranchDiffPaths:    []string{"internal/ops/reviewfixdag.go"},
-			Findings: []ops.ReviewFixCycleFinding{{
+			Findings: []review.ReviewFixCycleFinding{{
 				ID:        "P1-inline",
 				Severity:  "P1",
 				C1InScope: &yes,
 				Path:      "internal/ops/reviewfixdag.go",
 			}},
-			ExtensionGrant: &ops.ReviewFixCycleExtensionGrant{
+			ExtensionGrant: &review.ReviewFixCycleExtensionGrant{
 				GrantID: "inline-grant",
 			},
 		},
@@ -651,7 +651,7 @@ func TestReviewRecordCycleGrantContinuesBudgetHaltIdempotently(t *testing.T) {
 			yes := true
 			head := strings.Repeat("c", 40)
 			ancestor := strings.Repeat("b", 40)
-			input := ops.ReviewFixCycleInput{
+			input := review.ReviewFixCycleInput{
 				ShipmentID:         "254-S",
 				SubjectID:          "247.002-T",
 				HeadOID:            head,
@@ -661,15 +661,15 @@ func TestReviewRecordCycleGrantContinuesBudgetHaltIdempotently(t *testing.T) {
 				OpenP0P1:           1,
 				OwnedPaths:         []string{"internal/ops/reviewfixdag.go"},
 				BranchDiffPaths:    []string{"internal/ops/reviewfixdag.go"},
-				Findings: []ops.ReviewFixCycleFinding{{
+				Findings: []review.ReviewFixCycleFinding{{
 					ID:        "P1-granted",
 					Severity:  "P1",
 					C1InScope: &yes,
 					Path:      "internal/ops/reviewfixdag.go",
 				}},
 			}
-			receipt := ops.ReviewCycleReceipt{
-				SchemaVersion:       ops.ReviewCycleReceiptSchemaVersion,
+			receipt := review.ReviewCycleReceipt{
+				SchemaVersion:       review.ReviewCycleReceiptSchemaVersion,
 				ShipmentID:          input.ShipmentID,
 				SubjectID:           input.SubjectID,
 				BaseOID:             strings.Repeat("a", 40),
@@ -696,7 +696,7 @@ func TestReviewRecordCycleGrantContinuesBudgetHaltIdempotently(t *testing.T) {
 			if rc := runReview(args, &stdout, &stderr); rc != 0 {
 				t.Fatalf("initial halt rc=%d stderr=%q", rc, stderr.String())
 			}
-			stored, err := ops.ReadReviewCycleReceipt(context.Background(), workspace, "254-S")
+			stored, err := review.ReadReviewCycleReceipt(context.Background(), workspace, "254-S")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -716,7 +716,7 @@ func TestReviewRecordCycleGrantContinuesBudgetHaltIdempotently(t *testing.T) {
 			}
 			writeReviewCLIInput(t, workspace, "continue.json", string(raw))
 
-			grant := ops.ReviewFixCycleExtensionGrant{
+			grant := review.ReviewFixCycleExtensionGrant{
 				GrantID:               "grant-continue",
 				ShipmentID:            input.ShipmentID,
 				SubjectID:             input.SubjectID,
@@ -761,7 +761,7 @@ func TestReviewRecordCycleGrantContinuesBudgetHaltIdempotently(t *testing.T) {
 			if rc := runReview(continueArgs, &stdout, &stderr); rc != 0 {
 				t.Fatalf("grant continuation rc=%d stderr=%q", rc, stderr.String())
 			}
-			stored, err = ops.ReadReviewCycleReceipt(context.Background(), workspace, "254-S")
+			stored, err = review.ReadReviewCycleReceipt(context.Background(), workspace, "254-S")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -790,7 +790,7 @@ func TestReviewRecordCycleGrantContinuesBudgetHaltIdempotently(t *testing.T) {
 			if rc := runReview(currentRetryArgs, &stdout, &stderr); rc != 0 {
 				t.Fatalf("current-state idempotent retry rc=%d stderr=%q", rc, stderr.String())
 			}
-			stored, err = ops.ReadReviewCycleReceipt(context.Background(), workspace, "254-S")
+			stored, err = review.ReadReviewCycleReceipt(context.Background(), workspace, "254-S")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -810,7 +810,7 @@ func TestReviewRecordCycleGrantContinuesBudgetHaltIdempotently(t *testing.T) {
 			if rc := runReview(continueArgs, &stdout, &stderr); rc != 0 {
 				t.Fatalf("idempotent retry rc=%d stderr=%q", rc, stderr.String())
 			}
-			stored, err = ops.ReadReviewCycleReceipt(context.Background(), workspace, "254-S")
+			stored, err = review.ReadReviewCycleReceipt(context.Background(), workspace, "254-S")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -828,14 +828,14 @@ func TestReviewRecordCycleGrantContinuesBudgetHaltIdempotently(t *testing.T) {
 
 func TestReviewRecordCycleRejectsUnauthoritativeBudgetDecision(t *testing.T) {
 	workspace := t.TempDir()
-	receipt := ops.ReviewCycleReceipt{
-		SchemaVersion:       ops.ReviewCycleReceiptSchemaVersion,
+	receipt := review.ReviewCycleReceipt{
+		SchemaVersion:       review.ReviewCycleReceiptSchemaVersion,
 		ShipmentID:          "254-S",
 		SubjectID:           "247.002-T",
 		BaseOID:             strings.Repeat("a", 40),
 		Cycle1HeadOID:       strings.Repeat("b", 40),
 		DistinctModelRoutes: 3,
-		BudgetDecisions: []ops.ReviewCycleBudgetDecision{{
+		BudgetDecisions: []review.ReviewCycleBudgetDecision{{
 			ShipmentID:      "254-S",
 			SubjectID:       "247.002-T",
 			HeadOID:         strings.Repeat("c", 40),
@@ -862,15 +862,15 @@ func TestReviewRecordCycleRejectsUnauthoritativeBudgetDecision(t *testing.T) {
 }
 
 func TestAppendReviewCycleBudgetDecisionRequiresDurablePriorState(t *testing.T) {
-	receipt := ops.ReviewCycleReceipt{
-		SchemaVersion:       ops.ReviewCycleReceiptSchemaVersion,
+	receipt := review.ReviewCycleReceipt{
+		SchemaVersion:       review.ReviewCycleReceiptSchemaVersion,
 		ShipmentID:          "254-S",
 		SubjectID:           "247.002-T",
 		BaseOID:             strings.Repeat("a", 40),
 		Cycle1HeadOID:       strings.Repeat("b", 40),
 		DistinctModelRoutes: 3,
 	}
-	_, err := ops.AppendReviewCycleBudgetDecision(&receipt, ops.ReviewFixCycleInput{
+	_, err := review.AppendReviewCycleBudgetDecision(&receipt, review.ReviewFixCycleInput{
 		ShipmentID:         "254-S",
 		SubjectID:          "247.002-T",
 		HeadOID:            strings.Repeat("c", 40),
@@ -881,7 +881,7 @@ func TestAppendReviewCycleBudgetDecisionRequiresDurablePriorState(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = ops.AppendReviewCycleBudgetDecision(&receipt, ops.ReviewFixCycleInput{
+	_, err = review.AppendReviewCycleBudgetDecision(&receipt, review.ReviewFixCycleInput{
 		ShipmentID:         "254-S",
 		SubjectID:          "247.002-T",
 		HeadOID:            strings.Repeat("d", 40),
@@ -895,8 +895,8 @@ func TestAppendReviewCycleBudgetDecisionRequiresDurablePriorState(t *testing.T) 
 }
 
 func TestAppendReviewCycleBudgetDecisionRejectsDuplicatePassBinding(t *testing.T) {
-	receipt := ops.ReviewCycleReceipt{
-		SchemaVersion:       ops.ReviewCycleReceiptSchemaVersion,
+	receipt := review.ReviewCycleReceipt{
+		SchemaVersion:       review.ReviewCycleReceiptSchemaVersion,
 		ShipmentID:          "254-S",
 		SubjectID:           "247.002-T",
 		BaseOID:             strings.Repeat("a", 40),
@@ -904,7 +904,7 @@ func TestAppendReviewCycleBudgetDecisionRejectsDuplicatePassBinding(t *testing.T
 		DistinctModelRoutes: 3,
 	}
 	head := strings.Repeat("c", 40)
-	input := ops.ReviewFixCycleInput{
+	input := review.ReviewFixCycleInput{
 		ShipmentID:         "254-S",
 		SubjectID:          "247.002-T",
 		HeadOID:            head,
@@ -912,13 +912,13 @@ func TestAppendReviewCycleBudgetDecisionRejectsDuplicatePassBinding(t *testing.T
 		ReviewPass:         1,
 		FixCyclesCompleted: 0,
 	}
-	if _, err := ops.AppendReviewCycleBudgetDecision(&receipt, input); err != nil {
+	if _, err := review.AppendReviewCycleBudgetDecision(&receipt, input); err != nil {
 		t.Fatal(err)
 	}
 	input.PreviousReviewPass = 1
 	input.PreviousFixCyclesCompleted = 0
 	input.PreviousBudgetStatus = receipt.BudgetDecisions[0].BudgetStatus
-	if _, err := ops.AppendReviewCycleBudgetDecision(&receipt, input); err == nil ||
+	if _, err := review.AppendReviewCycleBudgetDecision(&receipt, input); err == nil ||
 		!strings.Contains(err.Error(), "immutable budget decision already exists") {
 		t.Fatalf("duplicate subject/head/pass binding was accepted: %v", err)
 	}
@@ -928,15 +928,15 @@ func TestReviewPlanFixesCommand(t *testing.T) {
 	workspace := t.TempDir()
 	yes := true
 	head := strings.Repeat("c", 40)
-	receipt := ops.ReviewCycleReceipt{
-		SchemaVersion:       ops.ReviewCycleReceiptSchemaVersion,
+	receipt := review.ReviewCycleReceipt{
+		SchemaVersion:       review.ReviewCycleReceiptSchemaVersion,
 		ShipmentID:          "254-S",
 		SubjectID:           "247.002-T",
 		BaseOID:             strings.Repeat("a", 40),
 		Cycle1HeadOID:       strings.Repeat("b", 40),
 		DistinctModelRoutes: 3,
 	}
-	_, err := ops.AppendReviewCycleBudgetDecision(&receipt, ops.ReviewFixCycleInput{
+	_, err := review.AppendReviewCycleBudgetDecision(&receipt, review.ReviewFixCycleInput{
 		ShipmentID:         "254-S",
 		SubjectID:          "247.002-T",
 		HeadOID:            head,
@@ -944,7 +944,7 @@ func TestReviewPlanFixesCommand(t *testing.T) {
 		ReviewPass:         1,
 		FixCyclesCompleted: 0,
 		OpenP0P1:           1,
-		Findings: []ops.ReviewFixCycleFinding{{
+		Findings: []review.ReviewFixCycleFinding{{
 			ID:         "U4-1",
 			Severity:   "P1",
 			C1InScope:  &yes,
@@ -954,30 +954,30 @@ func TestReviewPlanFixesCommand(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = ops.WriteReviewCycleReceipt(context.Background(), workspace, "254-S", receipt)
+	_, err = review.WriteReviewCycleReceipt(context.Background(), workspace, "254-S", receipt)
 	if err != nil {
 		t.Fatal(err)
 	}
 	input := struct {
-		ShipmentID string                 `json:"shipment_id"`
-		SubjectID  string                 `json:"subject_id"`
-		HeadOID    string                 `json:"head_oid"`
-		ReviewPass int                    `json:"review_pass"`
-		Findings   []ops.ReviewFixFinding `json:"findings"`
-		Edges      []ops.ImpactEdge       `json:"impact_edges"`
+		ShipmentID string                    `json:"shipment_id"`
+		SubjectID  string                    `json:"subject_id"`
+		HeadOID    string                    `json:"head_oid"`
+		ReviewPass int                       `json:"review_pass"`
+		Findings   []review.ReviewFixFinding `json:"findings"`
+		Edges      []review.ImpactEdge       `json:"impact_edges"`
 	}{
 		ShipmentID: "254-S",
 		SubjectID:  "247.002-T",
 		HeadOID:    head,
 		ReviewPass: 1,
-		Findings: []ops.ReviewFixFinding{{
+		Findings: []review.ReviewFixFinding{{
 			ID:         "U4-1",
 			Severity:   "P1",
 			Summary:    "wire the CLI",
 			C1InScope:  &yes,
 			OwnedPaths: []string{"internal/cli/review_cmd.go", "internal/cli/review_cmd_test.go"},
 		}},
-		Edges: []ops.ImpactEdge{},
+		Edges: []review.ImpactEdge{},
 	}
 	raw, err := json.Marshal(input)
 	if err != nil {
@@ -1026,8 +1026,8 @@ func TestReviewCycle2LoadsAuthenticatedProof(t *testing.T) {
 	mustReviewWorkflowGit(t, workspace, "add", ".")
 	mustReviewWorkflowGit(t, workspace, "commit", "-qm", "cycle two")
 	candidate := mustReviewWorkflowGit(t, workspace, "rev-parse", "HEAD")
-	_, err := ops.WriteReviewCycleReceipt(context.Background(), workspace, "253-S", ops.ReviewCycleReceipt{
-		SchemaVersion:       ops.ReviewCycleReceiptSchemaVersion,
+	_, err := review.WriteReviewCycleReceipt(context.Background(), workspace, "253-S", review.ReviewCycleReceipt{
+		SchemaVersion:       review.ReviewCycleReceiptSchemaVersion,
 		ShipmentID:          "253-S",
 		SubjectID:           "246-F",
 		BaseOID:             base,
@@ -1039,7 +1039,7 @@ func TestReviewCycle2LoadsAuthenticatedProof(t *testing.T) {
 			"rubber-duck",
 		},
 		FixCommits: []string{candidate},
-		Attestations: []ops.ReviewCycleAttestation{
+		Attestations: []review.ReviewCycleAttestation{
 			{Persona: "Correctness Reviewer", ReviewPass: 1, HeadOID: cycle1, Verdict: "PASS"},
 			{Persona: "Security Reviewer", ReviewPass: 1, HeadOID: cycle1, Verdict: "PASS"},
 			{Persona: "rubber-duck", ReviewPass: 1, HeadOID: cycle1, Verdict: "PASS"},
@@ -1088,24 +1088,24 @@ func TestReviewCycle1ProofRejectsIncompleteOrNonPassEvidence(t *testing.T) {
 	mustReviewWorkflowGit(t, workspace, "commit", "-qm", "candidate")
 	candidate := mustReviewWorkflowGit(t, workspace, "rev-parse", "HEAD")
 
-	receipt := ops.ReviewCycleReceipt{
-		SchemaVersion: ops.ReviewCycleReceiptSchemaVersion, ShipmentID: "253-S", SubjectID: "246-F",
+	receipt := review.ReviewCycleReceipt{
+		SchemaVersion: review.ReviewCycleReceiptSchemaVersion, ShipmentID: "253-S", SubjectID: "246-F",
 		BaseOID: base, Cycle1HeadOID: cycle1, DistinctModelRoutes: 3,
 		RequiredPersonas: []string{"Correctness Reviewer", "Security Reviewer"},
-		Attestations: []ops.ReviewCycleAttestation{{
+		Attestations: []review.ReviewCycleAttestation{{
 			Persona: "Correctness Reviewer", ReviewPass: 1, HeadOID: cycle1, Verdict: "PASS",
 		}},
 	}
-	if _, err := ops.WriteReviewCycleReceipt(context.Background(), workspace, "253-S", receipt); err != nil {
+	if _, err := review.WriteReviewCycleReceipt(context.Background(), workspace, "253-S", receipt); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := reviewCycle1Proof(context.Background(), workspace, "253-S", "246-F", candidate); err == nil {
 		t.Fatal("incomplete PASS roster admitted")
 	}
-	receipt.Attestations = append(receipt.Attestations, ops.ReviewCycleAttestation{
+	receipt.Attestations = append(receipt.Attestations, review.ReviewCycleAttestation{
 		Persona: "Security Reviewer", ReviewPass: 1, HeadOID: cycle1, Verdict: "FAIL",
 	})
-	if _, err := ops.WriteReviewCycleReceipt(context.Background(), workspace, "253-S", receipt); err != nil {
+	if _, err := review.WriteReviewCycleReceipt(context.Background(), workspace, "253-S", receipt); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := reviewCycle1Proof(context.Background(), workspace, "253-S", "246-F", candidate); err == nil {
@@ -1143,11 +1143,11 @@ func TestReviewDocsOnlyTierBDerivesFromCommittedTree(t *testing.T) {
 	if err != nil || !docsOnly {
 		t.Fatalf("%s: docs-only authority=%v err=%v", reviewDocsOnlyMarker, docsOnly, err)
 	}
-	routes := []ops.ReviewModelRoute{
+	routes := []review.ReviewModelRoute{
 		{RouteID: "one", ModelFamily: "family-a", ModelProvider: "provider-a", ReasoningEffort: "high"},
 		{RouteID: "two", ModelFamily: "family-b", ModelProvider: "provider-b", ReasoningEffort: "high"},
 	}
-	if _, err := ops.BuildReviewCoverageMatrix(ops.ReviewCoverageRequest{
+	if _, err := review.BuildReviewCoverageMatrix(review.ReviewCoverageRequest{
 		Adversarial:                  true,
 		Cycle:                        1,
 		ChangedFiles:                 []string{"docs/guide.md"},
@@ -1191,7 +1191,7 @@ func TestReviewDocsOnlyTierBDerivesFromCommittedTree(t *testing.T) {
 	if gateRemovalOnly {
 		t.Fatalf("%s: gate-frontmatter removal retained Tier B authority", reviewDocsOnlyMarker)
 	}
-	roots, err := ops.ResolveReviewProseRoots(workspace)
+	roots, err := review.ResolveReviewProseRoots(workspace)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1277,7 +1277,7 @@ func TestReviewDocsOnlyTierBDerivesFromCommittedTree(t *testing.T) {
 	if docsOnly {
 		t.Fatalf("%s: docs-to-code transition retained Tier B authority", reviewDocsOnlyMarker)
 	}
-	_, err = ops.BuildReviewCoverageMatrix(ops.ReviewCoverageRequest{
+	_, err = review.BuildReviewCoverageMatrix(review.ReviewCoverageRequest{
 		Adversarial:                  true,
 		Cycle:                        1,
 		ChangedFiles:                 []string{"docs/guide.md", "internal/cli/code.go"},
@@ -1287,7 +1287,7 @@ func TestReviewDocsOnlyTierBDerivesFromCommittedTree(t *testing.T) {
 		CallerAuthorityCandidateHead: codeHead,
 		Personas:                     []string{"Correctness Reviewer", "Security Reviewer", "rubber-duck"},
 	})
-	if !errors.Is(err, ops.ErrInsufficientAdversarialModels) {
+	if !errors.Is(err, review.ErrInsufficientAdversarialModels) {
 		t.Fatalf("%s: docs-to-code transition accepted with %v", reviewDocsOnlyMarker, err)
 	}
 }

@@ -165,11 +165,11 @@ CI:        {{ci_platform}}
 Artifacts to generate:
   Constitution:     1 file   (adapted for {{primary_language}})
   AGENTS.md:        1 file   (quality gates, conventions)
-  Instructions:     {{N}} files ({{language}}, commit, markdown, git, PR, style, prompts)
-  Agents:           {{N}} files (pipeline + support + expert + review orchestrators + review personas)
-  Skills:           {{N}} files (brainstorm, deliberate, spike, build, compact, compound, compound-refresh, fix-ci, impl-plan, plan-harden, runtime-verification, operational-closure, safety-modes, plus observe/learn/evolve, which are core skills)
+  Instructions:     <count> files ({{language}}, commit, markdown, git, PR, style, prompts)
+  Agents:           <count> files (pipeline + support + expert + review orchestrators + review personas)
+  Skills:           <count> files (brainstorm, deliberate, spike, build, compact, compound, compound-refresh, fix-ci, impl-plan, plan-harden, runtime-verification, operational-closure, safety-modes, plus observe/learn/evolve, which are core skills)
   Policies:         1 file   (5 workflow policies)
-  Prompts:          {{N}} files (feature-flow routing shims, gated on Primitive 4 / P-017)
+  Prompts:          <count> files (feature-flow routing shims, gated on Primitive 4 / P-017)
   Backlog:          2 dirs  (queue, archive) + config.yml + .stash.md
   Docs:             5 dirs  (compound, plans, decisions, memory, closure)
 ```

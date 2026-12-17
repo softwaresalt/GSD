@@ -256,7 +256,7 @@ func TestDefaultRegistryIsStableAndAuthoritative(t *testing.T) {
 	if r1 == nil || r1 != r2 {
 		t.Fatal("DefaultRegistry must return one non-nil instance")
 	}
-	want := []string{"git_diff", "git_show_blob", "review_record-result", "review_recover-recording"}
+	want := []string{"git_diff", "git_show_blob"}
 	if got := DefaultRegistry().ProjectionAllowlist(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("DefaultRegistry projection allowlist = %v, want %v", got, want)
 	}

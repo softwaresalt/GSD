@@ -127,7 +127,7 @@ func openVerifiedSubRoot(parent *os.Root, name string, createIfMissing bool) (*o
 
 func acquireLifecycleLock(lockAbs string) (func(), error) {
 	for i := 0; i < lifecycleLockRetryAttempts; i++ {
-		rel, err := acquireOSLockFile(lockAbs)
+		rel, err := AcquireFileLock(lockAbs)
 		if err == nil {
 			return rel, nil
 		}

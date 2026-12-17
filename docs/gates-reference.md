@@ -5,6 +5,8 @@ doc_type: reference
 source: docs/gates-reference.md
 ---
 
+# Validation Gates Reference
+
 > **Navigation**: [README](../README.md) · [Getting Started](getting-started.md) · [Primitives](primitives.md) · [Capability Packs](capability-packs.md) · [Tuning Guide](tuning-guide.md) · [Backlog Integration](backlog-integration.md)
 
 ## Overview
@@ -23,6 +25,38 @@ and [the design document](design-docs/gsd-evals-gates-design.md) §4.
 Gates are **entirely opt-in**. When no `lifecycle_hooks` block is configured, the
 harness behaves exactly as it did before gates existed (fail-open-to-current). See
 the [Kill-Switch Rollback](#kill-switch-rollback) below.
+
+## Coarse Lifecycle Commands
+
+These commands accept `--workspace PATH` and either `--json` or
+`--format toon|json|text`. They return an ordered summary of named checks.
+
+| Command | What it does |
+| --- | --- |
+| `gsd stage verify [--shipment ID] [--plan PATH]` | Checks frontmatter and Markdown on the committed diff and pending documents, self-install render drift, backlog DAG readiness, and plan cadence when a plan is supplied. Does not authorize a claim. |
+| `gsd ship start SHIPMENT [--session-id ID]` | Validates branch and topology, verifies or acquires a Ship lease, claims a queued shipment, and refreshes the test graph. An already-active target is not claimed again. Checkpoint recovery still requires its existing approval path. |
+| `gsd ship verify --shipment ID [--task ID \| --linux-ci]` | Runs selective checks over a task's File Budget, or the pre-PR lanes plus workspace hygiene and pre-review detectors for the entire shipment. Detector findings are reported as review signals. |
+| `gsd ship close SHIPMENT [--feature ID] [--dry-run]` | Selects the normal SAFE_CLOSE path and reports compaction thresholds without running compaction. Supply `--anchor-sha` for in-branch closure or `--merge-sha` for post-merge closure when the lease does not already record the proof. `--dry-run` previews without closing. Cascade approval and reanchor remain on `gsd shipment close-bundle`. |
+
+Stage verify, Ship start, and Ship verify accept `--base REF` (default
+`main`). Ship commands accept `--session-id ID`; otherwise they use
+`GSD_SESSION_ID` or `ship:<shipment-id>`. Legacy `gate`, `workflow`, `session`,
+and `shipment` commands remain available.
+`ship start` binds the lease to its parent process by default. When an
+automation launches a fresh shell on each call, pass `--owner-pid PID` to name
+the same long-lived local owner. A dead owner still requires checkpoint recovery.
+
+Task-finish, rubber-duck, and pre-PR receipts record an additive
+`code_tree_oid` in `.gsd/runtime/receipts/`. The digest covers committed Git
+paths, modes, and object IDs. It ignores regular evidence Markdown under the
+backlog, closure, memory, and review roots when it contains no closure-gate
+frontmatter, and ignores the known backlog stash logs. Executable files,
+structured close evidence, and other non-prose files still affect the digest.
+A passing receipt can
+be reused at the original commit or at a descendant with the same code tree.
+Ownership, lineage, runner, execution environment, and fast hygiene checks
+still apply where relevant. Source, template, or `.github/` changes invalidate
+tree-based reuse; legacy receipt fields are unchanged.
 
 ## Configuration Schema
 
@@ -248,7 +282,7 @@ gsd gate pre-review --base <ref> [--json]
 | `--base <ref>` | *required* | Git ref passed to `gates.DiscoverChangedFiles(".", false, baseRef)` to scope target files for detector applicability. Option-injection guard rejects any `--base` value starting with `-` (exit `2`). |
 | `--json` | off | Emit the assembled `detectors.AssembleSignals` report via `detectors.RenderJSONReport` instead of the default Markdown summary (`detectors.RenderMarkdownSummary`). |
 
-`runGatePreReview` in `internal/cli/cli.go` registers the built-in Go detectors
+`preReviewReport` in `internal/cli/gate_cmd.go` registers the built-in Go detectors
 (`art.Register`, `par.Register`, `doc.Register`), discovers changed files relative
 to `--base <ref>`, constructs a `detectors.DetectorContext` for `.`, evaluates
 each detector via `detectors.AssembleSignals`, and prints either the JSON signal

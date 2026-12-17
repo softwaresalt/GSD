@@ -58,6 +58,7 @@ type CloseBundleOptions struct {
 	Timeout                int
 	CallerWaitSeconds      *int
 	Detach                 bool
+	DryRun                 bool
 	Classification         *gates.CascadeEligibilityResult
 	SelectClosePath        func(gates.CascadeEligibilityResult) gates.ClosePathSelection
 	Exec                   func(context.Context, ops.ExecSpec) (ops.ExecResult, error)
@@ -131,14 +132,17 @@ func RunCloseBundle(ctx context.Context, opts CloseBundleOptions) CascadeCloseOu
 			return closeBundleFailure(ExitInput, fmt.Errorf("%s must not be option-like", name))
 		}
 	}
-	if opts.ClosureMode == "in_branch" && !sha40Re.MatchString(opts.LastCodeAffectingHead) {
+	if opts.ClosureMode == "in_branch" && !opts.DryRun && !sha40Re.MatchString(opts.LastCodeAffectingHead) {
 		return closeBundleFailureAt(ExitInput, "in_branch close-bundle requires a 40-character lowercase anchor", "pre_close")
 	}
-	if opts.ClosureMode == "in_branch" &&
+	if opts.ClosureMode == "in_branch" && !opts.DryRun &&
 		(!sha40Re.MatchString(opts.AnchorSHA) || opts.AnchorSHA != opts.LastCodeAffectingHead) {
 		return closeBundleFailureAt(ExitInput, "in_branch close-bundle requires AnchorSHA to equal LastCodeAffectingHead", "pre_close")
 	}
 
+	if opts.DryRun && opts.ReanchorInBranch {
+		return closeBundleFailure(ExitInput, errors.New("close-bundle dry-run cannot reanchor"))
+	}
 	if opts.ReanchorInBranch {
 		if !opts.AllowReanchor || strings.TrimSpace(opts.OperatorReason) == "" {
 			return closeBundleFailureAt(ExitInput, "REANCHOR_APPROVAL_REQUIRED: --allow-reanchor and --operator-reason are required", "pre_close")
@@ -148,8 +152,10 @@ func RunCloseBundle(ctx context.Context, opts CloseBundleOptions) CascadeCloseOu
 		}
 		return reanchorCloseBundle(ctx, opts)
 	}
-	if outcome, handled := resumePendingSafeCloseTransition(ctx, opts); handled {
-		return outcome
+	if !opts.DryRun {
+		if outcome, handled := resumePendingSafeCloseTransition(ctx, opts); handled {
+			return outcome
+		}
 	}
 	if err := verifyCloseBundleAdmission(opts); err != nil {
 		return closeBundleFailureAt(ExitInput, err.Error(), "pre_close")
@@ -171,6 +177,18 @@ func RunCloseBundle(ctx context.Context, opts CloseBundleOptions) CascadeCloseOu
 		selection.SelectedClosePath = gates.ClosePathSafeClose
 		if selection.ReasonCode == "" {
 			selection.ReasonCode = "CASCADE_APPROVAL_NOT_GRANTED"
+		}
+	}
+	if opts.DryRun {
+		if selection.SelectedClosePath == gates.ClosePathSafeClose && opts.Classification == nil {
+			if err := verifySafeCloseEligibility(gates.ResolveBacklogStorageRoot(opts.Workspace, nil), opts.ShipmentID, classification.ManifestItemIDs); err != nil {
+				return closeBundleFailure(ExitInput, err)
+			}
+		}
+		return CascadeCloseOutcome{
+			DryRun: true, Message: "close path selected; no state changed",
+			SelectedClosePath: strPtr(selection.SelectedClosePath), ClassifierVerdict: strPtr(selection.ClassifierVerdict),
+			EngineVerdict: strPtr(selection.EngineVerdict),
 		}
 	}
 	if selection.SelectedClosePath == gates.ClosePathCascade {
@@ -513,6 +531,13 @@ func resumePendingSafeCloseTransition(ctx context.Context, opts CloseBundleOptio
 		return CascadeCloseOutcome{
 			ExitCode: ExitLocked, Message: message, EvidencePath: strPtr(evPath), JournalPath: strPtr(jDir),
 			RecoveryAvailable: boolPtr(true), Failures: []string{message},
+		}, true
+	}
+	if transitionComplete && journal.State == "complete" {
+		return CascadeCloseOutcome{
+			ExitCode: ExitOK, Message: "SAFE_CLOSE already completed",
+			EvidencePath: strPtr(evPath), JournalPath: strPtr(jDir), PhaseWritten: strPtr("post_close"),
+			SelectedClosePath: strPtr(gates.ClosePathSafeClose), PostconditionVerdict: strPtr("pass"),
 		}, true
 	}
 	lock, err := AcquirePairLock(opts.Workspace, opts.ShipmentID, opts.FeatureID, runID, "safe_close_recovery")

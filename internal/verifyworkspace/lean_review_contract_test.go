@@ -11,7 +11,7 @@ import (
 	"testing"
 
 	"github.com/softwaresalt/GSD/internal/frontmatter"
-	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/review"
 )
 
 const leanReviewMarker = "246.009-T:TestLeanDynamicReviewContract"
@@ -428,11 +428,11 @@ func leanReview253SRemediationContract(t *testing.T, root string) {
 		}
 	}
 
-	wideRoster, err := ops.BuildDynamicReviewRoster(ops.ReviewRosterRequest{
+	wideRoster, err := review.BuildDynamicReviewRoster(review.ReviewRosterRequest{
 		Workspace:  root,
 		ReviewPass: 1,
 		Phase:      "ship",
-		Changes: []ops.ReviewPathChange{
+		Changes: []review.ReviewPathChange{
 			{Path: "internal/pkgone/file.go", Mode: "100644"},
 			{Path: "internal/pkgtwo/file.go", Mode: "100644"},
 			{Path: "internal/pkgthree/file.go", Mode: "100644"},
@@ -535,11 +535,11 @@ func leanReviewScopeContract(t *testing.T, root string) {
 		}
 	}
 
-	smallDelta, err := ops.BuildDynamicReviewRoster(ops.ReviewRosterRequest{
+	smallDelta, err := review.BuildDynamicReviewRoster(review.ReviewRosterRequest{
 		Workspace:  root,
 		ReviewPass: 2,
 		Phase:      "ship",
-		Changes: []ops.ReviewPathChange{
+		Changes: []review.ReviewPathChange{
 			{Path: "internal/ops/one.go", Mode: "100644"},
 			{Path: "internal/ops/two.go", Mode: "100644"},
 		},
@@ -552,14 +552,14 @@ func leanReviewScopeContract(t *testing.T, root string) {
 		t.Fatalf("%s: small Cycle 2+ bug fix admitted Scope Boundary Auditor: %v", leanReviewMarker, smallDelta.Personas)
 	}
 
-	wideCycleOne := make([]ops.ReviewPathChange, 6)
+	wideCycleOne := make([]review.ReviewPathChange, 6)
 	for index := range wideCycleOne {
-		wideCycleOne[index] = ops.ReviewPathChange{
+		wideCycleOne[index] = review.ReviewPathChange{
 			Path: filepath.ToSlash(filepath.Join("internal", "pkg"+string(rune('a'+index)), "file.go")),
 			Mode: "100644",
 		}
 	}
-	wide, err := ops.BuildDynamicReviewRoster(ops.ReviewRosterRequest{
+	wide, err := review.BuildDynamicReviewRoster(review.ReviewRosterRequest{
 		Workspace: root, ReviewPass: 1, Phase: "ship", Changes: wideCycleOne, ScopeDiff: []byte("+func f() {}"),
 	})
 	if err != nil {
@@ -598,15 +598,15 @@ func leanReviewParallelFixContract(t *testing.T, root string) {
 	}
 
 	yes := true
-	findings := []ops.ReviewFixFinding{
+	findings := []review.ReviewFixFinding{
 		{ID: "F-1", Severity: "P0", C1InScope: &yes, OwnedPaths: []string{"a/one.go"}},
 		{ID: "F-2", Severity: "P1", C1InScope: &yes, OwnedPaths: []string{"b/two.go"}},
 		{ID: "F-3", Severity: "P1", C1InScope: &yes, OwnedPaths: []string{"c/three.go"}},
 		{ID: "F-4", Severity: "P1", C1InScope: &yes, OwnedPaths: []string{"d/four.go"}},
 	}
 	workspace := t.TempDir()
-	receipt := ops.ReviewCycleReceipt{
-		SchemaVersion:       ops.ReviewCycleReceiptSchemaVersion,
+	receipt := review.ReviewCycleReceipt{
+		SchemaVersion:       review.ReviewCycleReceiptSchemaVersion,
 		ShipmentID:          "246-S",
 		SubjectID:           "246.009-T",
 		BaseOID:             strings.Repeat("a", 40),
@@ -614,7 +614,7 @@ func leanReviewParallelFixContract(t *testing.T, root string) {
 		DistinctModelRoutes: 3,
 	}
 	head := strings.Repeat("c", 40)
-	budgetInput := ops.ReviewFixCycleInput{
+	budgetInput := review.ReviewFixCycleInput{
 		ShipmentID:         receipt.ShipmentID,
 		SubjectID:          receipt.SubjectID,
 		HeadOID:            head,
@@ -628,20 +628,20 @@ func leanReviewParallelFixContract(t *testing.T, root string) {
 		findings[index].SubjectID = receipt.SubjectID
 		findings[index].HeadOID = head
 		findings[index].ReviewPass = 1
-		budgetInput.Findings = append(budgetInput.Findings, ops.ReviewFixCycleFinding{
+		budgetInput.Findings = append(budgetInput.Findings, review.ReviewFixCycleFinding{
 			ID:         findings[index].ID,
 			Severity:   findings[index].Severity,
 			C1InScope:  findings[index].C1InScope,
 			OwnedPaths: findings[index].OwnedPaths,
 		})
 	}
-	if _, err := ops.AppendReviewCycleBudgetDecision(&receipt, budgetInput); err != nil {
+	if _, err := review.AppendReviewCycleBudgetDecision(&receipt, budgetInput); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ops.WriteReviewCycleReceipt(context.Background(), workspace, receipt.ShipmentID, receipt); err != nil {
+	if _, err := review.WriteReviewCycleReceipt(context.Background(), workspace, receipt.ShipmentID, receipt); err != nil {
 		t.Fatal(err)
 	}
-	plan, err := ops.PlanReviewFixes(findings, nil, 3, workspace)
+	plan, err := review.PlanReviewFixes(findings, nil, 3, workspace)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -659,7 +659,7 @@ func leanReviewParallelFixContract(t *testing.T, root string) {
 			}
 		}
 	}
-	overlap := append([]ops.ReviewFixFinding(nil), findings[:2]...)
+	overlap := append([]review.ReviewFixFinding(nil), findings[:2]...)
 	overlap[0].OwnedPaths = []string{"shared/file.go"}
 	overlap[1].OwnedPaths = []string{"shared/file.go"}
 	overlapWorkspace := t.TempDir()
@@ -668,13 +668,13 @@ func leanReviewParallelFixContract(t *testing.T, root string) {
 	overlapBudgetInput := budgetInput
 	overlapBudgetInput.OpenP0P1 = len(overlap)
 	overlapBudgetInput.Findings = overlapBudgetInput.Findings[:2]
-	overlapBudgetInput.Findings = append([]ops.ReviewFixCycleFinding(nil), overlapBudgetInput.Findings...)
+	overlapBudgetInput.Findings = append([]review.ReviewFixCycleFinding(nil), overlapBudgetInput.Findings...)
 	overlapBudgetInput.Findings[0].OwnedPaths = []string{"shared/file.go"}
 	overlapBudgetInput.Findings[1].OwnedPaths = []string{"shared/file.go"}
-	if _, err := ops.AppendReviewCycleBudgetDecision(&overlapReceipt, overlapBudgetInput); err != nil {
+	if _, err := review.AppendReviewCycleBudgetDecision(&overlapReceipt, overlapBudgetInput); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ops.WriteReviewCycleReceipt(
+	if _, err := review.WriteReviewCycleReceipt(
 		context.Background(),
 		overlapWorkspace,
 		overlapReceipt.ShipmentID,
@@ -682,11 +682,11 @@ func leanReviewParallelFixContract(t *testing.T, root string) {
 	); err != nil {
 		t.Fatal(err)
 	}
-	_, err = ops.PlanReviewFixes(overlap, nil, 3, overlapWorkspace)
+	_, err = review.PlanReviewFixes(overlap, nil, 3, overlapWorkspace)
 	if err == nil || !strings.Contains(err.Error(), "overlapping or aliased owned paths") {
 		t.Fatalf("%s: overlap error missing from replanning failure: %v", leanReviewMarker, err)
 	}
-	if _, err := ops.PlanReviewFixes(findings, nil, 4, workspace); err == nil {
+	if _, err := review.PlanReviewFixes(findings, nil, 4, workspace); err == nil {
 		t.Fatalf("%s: worker count above three was accepted", leanReviewMarker)
 	}
 
@@ -709,45 +709,45 @@ func leanReview251SDefectContract(t *testing.T, root string) {
 	fixtures := []struct {
 		name       string
 		severity   string
-		changes    []ops.ReviewPathChange
+		changes    []review.ReviewPathChange
 		scopeDiff  string
 		wantSignal string
 	}{
 		{
 			name: "U4-home-precedence", severity: "P0",
-			changes:   []ops.ReviewPathChange{{Path: "internal/deploy/engine.go", Mode: "100644"}},
+			changes:   []review.ReviewPathChange{{Path: "internal/deploy/engine.go", Mode: "100644"}},
 			scopeDiff: "+func resolveBootstrapSource() error", wantSignal: "Correctness Reviewer",
 		},
 		{
 			name: "U7-json-stdout", severity: "P0",
-			changes:   []ops.ReviewPathChange{{Path: "internal/cli/bootstrap.go", Mode: "100644"}},
+			changes:   []review.ReviewPathChange{{Path: "internal/cli/bootstrap.go", Mode: "100644"}},
 			scopeDiff: "+fmt.Fprintln(stdout, payload)", wantSignal: "Correctness Reviewer",
 		},
 		{
 			name: "U8-json-stdout", severity: "P0",
-			changes:   []ops.ReviewPathChange{{Path: "internal/cli/install.go", Mode: "100644"}},
+			changes:   []review.ReviewPathChange{{Path: "internal/cli/install.go", Mode: "100644"}},
 			scopeDiff: "+return writeJSON(stdout, report)", wantSignal: "Correctness Reviewer",
 		},
 		{
 			name: "U11-bootstrap-plan-clone", severity: "P0",
-			changes:   []ops.ReviewPathChange{{Path: "internal/deploy/engine.go", Mode: "100644"}},
+			changes:   []review.ReviewPathChange{{Path: "internal/deploy/engine.go", Mode: "100644"}},
 			scopeDiff: "+SourceKind: plan.SourceKind", wantSignal: "Security Reviewer",
 		},
 		{
 			name: "U12-home-precedence", severity: "P0",
-			changes:   []ops.ReviewPathChange{{Path: "internal/deploy/engine.go", Mode: "100644"}},
+			changes:   []review.ReviewPathChange{{Path: "internal/deploy/engine.go", Mode: "100644"}},
 			scopeDiff: "+if plan.SourceKind != sourceMissing", wantSignal: "Correctness Reviewer",
 		},
 		{
 			name: "SourceKind-trust-boundary", severity: "P0",
-			changes:   []ops.ReviewPathChange{{Path: "internal/deploy/engine.go", Mode: "100644"}},
+			changes:   []review.ReviewPathChange{{Path: "internal/deploy/engine.go", Mode: "100644"}},
 			scopeDiff: "+func sealSourceKind(kind SourceKind) error", wantSignal: "Security Reviewer",
 		},
 	}
 
 	for _, fixture := range fixtures {
 		t.Run(fixture.name, func(t *testing.T) {
-			roster, err := ops.BuildDynamicReviewRoster(ops.ReviewRosterRequest{
+			roster, err := review.BuildDynamicReviewRoster(review.ReviewRosterRequest{
 				Workspace: root, ReviewPass: 1, Phase: "ship",
 				Changes: fixture.changes, ScopeDiff: []byte(fixture.scopeDiff),
 			})

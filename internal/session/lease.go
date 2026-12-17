@@ -640,11 +640,11 @@ func reacquireExisting(ctx context.Context, root *os.Root, canonical string, lea
 		return nil, leaseInput(SessionAlreadyClosed, "shipment lease is already closed", nil)
 	}
 	liveness := shipmentclose.CheckRecordedProcessLiveness(shipmentclose.ProcessIdentity{PID: lease.PID, Host: lease.Host})
+	if liveness.ProvablyDead {
+		return nil, leaseInput(SessionRecoveryRequired, "recorded owner is provably dead", nil)
+	}
 	exact := lease.SessionID == sessionID && lease.PID == pid && strings.EqualFold(lease.Host, host)
 	if !exact {
-		if liveness.ProvablyDead {
-			return nil, leaseInput(SessionRecoveryRequired, "recorded owner is provably dead", nil)
-		}
 		return nil, leaseInput(SessionAlreadyActive, "shipment already has an active owner", nil)
 	}
 	if lease.Attempt == 1 && !lease.BriefEmitted {

@@ -19,6 +19,7 @@ import (
 	"github.com/softwaresalt/GSD/internal/bundle"
 	"github.com/softwaresalt/GSD/internal/detectors"
 	"github.com/softwaresalt/GSD/internal/ops"
+	_ "github.com/softwaresalt/GSD/internal/review" // Registers review MCP operations.
 	"github.com/softwaresalt/GSD/internal/version"
 )
 

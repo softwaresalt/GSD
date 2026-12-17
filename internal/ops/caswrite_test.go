@@ -869,7 +869,7 @@ func TestCASWriteWithBackoff_RecoversDeadPIDStaleLockAndVerifiesReleaseToken(t *
 		if err := os.WriteFile(liveLock, liveMeta, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := acquireSharedFileLock(filepath.Join(root, "live.md")); !errors.Is(err, ErrRecordingActive) {
+		if _, err := AcquireSharedFileLock(filepath.Join(root, "live.md")); !errors.Is(err, ErrRecordingActive) {
 			t.Fatalf("%s: live PID lock err=%v, want ErrRecordingActive", marker, err)
 		}
 
@@ -877,7 +877,7 @@ func TestCASWriteWithBackoff_RecoversDeadPIDStaleLockAndVerifiesReleaseToken(t *
 		if err := os.WriteFile(scriptLock, []byte(`{"owner_digest":"script-owned"}`+"\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := acquireSharedFileLock(filepath.Join(root, "script.md")); !errors.Is(err, ErrRecordingActive) {
+		if _, err := AcquireSharedFileLock(filepath.Join(root, "script.md")); !errors.Is(err, ErrRecordingActive) {
 			t.Fatalf("%s: script lock err=%v, want ErrRecordingActive", marker, err)
 		}
 
@@ -887,7 +887,7 @@ func TestCASWriteWithBackoff_RecoversDeadPIDStaleLockAndVerifiesReleaseToken(t *
 		if err := os.WriteFile(foreignLock, foreignMeta, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := acquireSharedFileLock(filepath.Join(root, "foreign.md")); !errors.Is(err, ErrRecordingActive) {
+		if _, err := AcquireSharedFileLock(filepath.Join(root, "foreign.md")); !errors.Is(err, ErrRecordingActive) {
 			t.Fatalf("%s: foreign host lock err=%v, want ErrRecordingActive", marker, err)
 		}
 
@@ -898,7 +898,7 @@ func TestCASWriteWithBackoff_RecoversDeadPIDStaleLockAndVerifiesReleaseToken(t *
 		}
 		prevAlive := isProcessAliveFunc
 		isProcessAliveFunc = func(int) bool { return true }
-		_, unknownErr := acquireSharedFileLock(filepath.Join(root, "unknown.md"))
+		_, unknownErr := AcquireSharedFileLock(filepath.Join(root, "unknown.md"))
 		isProcessAliveFunc = prevAlive
 		if !errors.Is(unknownErr, ErrRecordingActive) {
 			t.Fatalf("%s: unknown/access-denied PID lock err=%v, want ErrRecordingActive", marker, unknownErr)
@@ -911,7 +911,7 @@ func TestCASWriteWithBackoff_RecoversDeadPIDStaleLockAndVerifiesReleaseToken(t *
 		}
 		symLock := filepath.Join(root, ".sym.md.lock")
 		if err := os.Symlink(target, symLock); err == nil {
-			if _, err := acquireSharedFileLock(filepath.Join(root, "sym.md")); !errors.Is(err, ErrPathEscape) {
+			if _, err := AcquireSharedFileLock(filepath.Join(root, "sym.md")); !errors.Is(err, ErrPathEscape) {
 				t.Fatalf("%s: symlinked lock err=%v, want ErrPathEscape", marker, err)
 			}
 			// Also test symlinked .lock.recover leaf.
@@ -925,7 +925,7 @@ func TestCASWriteWithBackoff_RecoversDeadPIDStaleLockAndVerifiesReleaseToken(t *
 				t.Fatal(err)
 			}
 			if err := os.Symlink(recTarget, recDocLock+".recover"); err == nil {
-				if _, err := acquireSharedFileLock(filepath.Join(root, "symrec.md")); !errors.Is(err, ErrPathEscape) {
+				if _, err := AcquireSharedFileLock(filepath.Join(root, "symrec.md")); !errors.Is(err, ErrPathEscape) {
 					t.Fatalf("%s: symlinked recover lock err=%v, want ErrPathEscape", marker, err)
 				}
 			}
@@ -935,7 +935,7 @@ func TestCASWriteWithBackoff_RecoversDeadPIDStaleLockAndVerifiesReleaseToken(t *
 	t.Run("release refuses tampered owner_digest and multiply linked lock leaf", func(t *testing.T) {
 		root := t.TempDir()
 		target := filepath.Join(root, "tamper.md")
-		lock, err := acquireSharedFileLock(target)
+		lock, err := AcquireSharedFileLock(target)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -943,7 +943,7 @@ func TestCASWriteWithBackoff_RecoversDeadPIDStaleLockAndVerifiesReleaseToken(t *
 		if err := os.WriteFile(lock.path, []byte(`{"owner_digest":"tampered","pid":1}`+"\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if err := lock.release(); err == nil {
+		if err := lock.Release(); err == nil {
 			t.Fatalf("%s: release succeeded despite tampered owner_digest", marker)
 		}
 		if _, err := os.Lstat(lock.path); err != nil {
@@ -951,13 +951,13 @@ func TestCASWriteWithBackoff_RecoversDeadPIDStaleLockAndVerifiesReleaseToken(t *
 		}
 
 		target2 := filepath.Join(root, "hardlink.md")
-		lock2, err := acquireSharedFileLock(target2)
+		lock2, err := AcquireSharedFileLock(target2)
 		if err != nil {
 			t.Fatal(err)
 		}
 		hardLink := filepath.Join(root, "hardlink.alias")
 		if err := os.Link(lock2.path, hardLink); err == nil {
-			if err := lock2.release(); err == nil {
+			if err := lock2.Release(); err == nil {
 				t.Fatalf("%s: release succeeded despite nlink > 1", marker)
 			}
 			if _, err := os.Lstat(lock2.path); err != nil {
@@ -1060,7 +1060,7 @@ func TestCaptureFilePreStateSingleLinkAndWindowsLockSharingRetry(t *testing.T) {
 		lockPath := filepath.Join(root, "review.lock")
 
 		if runtime.GOOS == "windows" {
-			release1, err := acquireOSLockFile(lockPath)
+			release1, err := AcquireFileLock(lockPath)
 			if err != nil {
 				t.Fatalf("%s: initial acquireOSLockFile failed: %v", marker, err)
 			}
@@ -1068,7 +1068,7 @@ func TestCaptureFilePreStateSingleLinkAndWindowsLockSharingRetry(t *testing.T) {
 				time.Sleep(15 * time.Millisecond)
 				release1()
 			}()
-			release2, err := acquireOSLockFile(lockPath)
+			release2, err := AcquireFileLock(lockPath)
 			if err != nil {
 				t.Fatalf("%s: expected transient contention retry to succeed, got %v", marker, err)
 			}
@@ -1076,12 +1076,12 @@ func TestCaptureFilePreStateSingleLinkAndWindowsLockSharingRetry(t *testing.T) {
 		}
 
 		// Hold past the retry budget and confirm ErrRecordingActive is returned.
-		release3, err := acquireOSLockFile(lockPath)
+		release3, err := AcquireFileLock(lockPath)
 		if err != nil {
 			t.Fatalf("%s: acquireOSLockFile failed: %v", marker, err)
 		}
 		defer release3()
-		if _, err := acquireOSLockFile(lockPath); !errors.Is(err, ErrRecordingActive) {
+		if _, err := AcquireFileLock(lockPath); !errors.Is(err, ErrRecordingActive) {
 			t.Fatalf("%s: expected ErrRecordingActive when lock remains held, got %v", marker, err)
 		}
 	})
@@ -1152,7 +1152,7 @@ func TestAcquireSharedFileLockPublishesCompleteSingleLinkMetadataAtomically(t *t
 			}
 			published = true
 		}
-		lock, err := acquireSharedFileLock(target)
+		lock, err := AcquireSharedFileLock(target)
 		testHookOnSharedLockPublished = nil
 		if err != nil {
 			t.Fatalf("%s: acquire long-name lock: %v", marker, err)
@@ -1171,7 +1171,7 @@ func TestAcquireSharedFileLockPublishesCompleteSingleLinkMetadataAtomically(t *t
 			t.Fatalf("%s: published lock link count is not one: %v", marker, err)
 		}
 		assertNoTempLeaves(t, root)
-		if err := lock.release(); err != nil {
+		if err := lock.Release(); err != nil {
 			t.Fatalf("%s: release: %v", marker, err)
 		}
 	})
@@ -1185,7 +1185,7 @@ func TestAcquireSharedFileLockPublishesCompleteSingleLinkMetadataAtomically(t *t
 			}
 			return r.Remove(name)
 		}
-		lock, err := acquireSharedFileLock(filepath.Join(singleRoot, "single.md"))
+		lock, err := AcquireSharedFileLock(filepath.Join(singleRoot, "single.md"))
 		removeLeafInRootFunc = originalRemove
 		if lock != nil || !errors.Is(err, errTmpOnly) {
 			t.Fatalf("%s: single temp failure lock=%+v err=%v", marker, lock, err)
@@ -1211,7 +1211,7 @@ func TestAcquireSharedFileLockPublishesCompleteSingleLinkMetadataAtomically(t *t
 				return r.Remove(name)
 			}
 		}
-		lock, err = acquireSharedFileLock(target)
+		lock, err = AcquireSharedFileLock(target)
 		removeLeafInRootFunc = originalRemove
 		if lock != nil || !errors.Is(err, errTmp) || !errors.Is(err, errRollback) {
 			t.Fatalf("%s: double failure lock=%+v err=%v, want nil with both injected errors", marker, lock, err)
@@ -1224,7 +1224,7 @@ func TestAcquireSharedFileLockPublishesCompleteSingleLinkMetadataAtomically(t *t
 			t.Fatalf("%s: abandoned registry count=%d, want 1", marker, abandonedCount)
 		}
 
-		recovered, err := acquireSharedFileLock(target)
+		recovered, err := AcquireSharedFileLock(target)
 		if err != nil {
 			t.Fatalf("%s: same-process recovery acquire: %v", marker, err)
 		}
@@ -1234,7 +1234,7 @@ func TestAcquireSharedFileLockPublishesCompleteSingleLinkMetadataAtomically(t *t
 		if abandonedCount != 0 {
 			t.Fatalf("%s: abandoned registry retained %d entries", marker, abandonedCount)
 		}
-		if err := recovered.release(); err != nil {
+		if err := recovered.Release(); err != nil {
 			t.Fatalf("%s: recovered release: %v", marker, err)
 		}
 	})
@@ -1242,21 +1242,21 @@ func TestAcquireSharedFileLockPublishesCompleteSingleLinkMetadataAtomically(t *t
 	t.Run("release and ownership checks do not wait on recover lock", func(t *testing.T) {
 		root := t.TempDir()
 		target := filepath.Join(root, "release.md")
-		lock, err := acquireSharedFileLock(target)
+		lock, err := AcquireSharedFileLock(target)
 		if err != nil {
 			t.Fatal(err)
 		}
 		dirRoot := mustOpenRoot(t, root)
 		defer func() { _ = dirRoot.Close() }()
-		releaseRecover, err := acquireOSLockFileInRoot(dirRoot, filepath.Base(lock.path)+".recover")
+		releaseRecover, err := AcquireRootedFileLock(dirRoot, filepath.Base(lock.path)+".recover")
 		if err != nil {
 			t.Fatalf("%s: hold recover lock: %v", marker, err)
 		}
 		defer releaseRecover()
-		if err := lock.checkOwnership(); err != nil {
+		if err := lock.CheckOwnership(); err != nil {
 			t.Fatalf("%s: ownership check contended on recover: %v", marker, err)
 		}
-		if err := lock.release(); err != nil {
+		if err := lock.Release(); err != nil {
 			t.Fatalf("%s: release contended on recover: %v", marker, err)
 		}
 	})
@@ -1302,7 +1302,7 @@ func TestAcquireSharedFileLockPublishesCompleteSingleLinkMetadataAtomically(t *t
 				case "before-link":
 					testHookBeforeLink = swap
 				}
-				_, err := acquireSharedFileLock(filepath.Join(parent, "swap.md"))
+				_, err := AcquireSharedFileLock(filepath.Join(parent, "swap.md"))
 				if !swapped {
 					t.Skipf("directory symlink swap unavailable")
 				}
@@ -1333,7 +1333,7 @@ func TestAcquireSharedFileLockPublishesCompleteSingleLinkMetadataAtomically(t *t
 				movedParent = true
 			}
 		}
-		_, err := acquireSharedFileLock(filepath.Join(parent, "moved.md"))
+		_, err := AcquireSharedFileLock(filepath.Join(parent, "moved.md"))
 		testHookBeforeLink = nil
 		if !movedParent {
 			t.Skipf("parent relocation unavailable")

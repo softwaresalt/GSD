@@ -1,0 +1,417 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/softwaresalt/GSD/internal/backlogroot"
+	"github.com/softwaresalt/GSD/internal/docsonlycheck"
+	"github.com/softwaresalt/GSD/internal/gates"
+	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/preprci"
+	"github.com/softwaresalt/GSD/internal/session"
+	"github.com/softwaresalt/GSD/internal/shipmentclose"
+	"github.com/softwaresalt/GSD/internal/testgraph"
+	"github.com/softwaresalt/GSD/internal/workflow"
+)
+
+const shipUsage = `Usage:
+  gsd ship start SHIPMENT [--session-id ID] [--owner-pid PID]
+  gsd ship verify --shipment ID [--task ID | --linux-ci] [--session-id ID]
+  gsd ship close SHIPMENT [--feature ID] [--dry-run] [--session-id ID]
+                         [--merge-sha COMMIT | --anchor-sha COMMIT]
+
+All commands accept --workspace PATH and --json or --format toon|json|text.
+Start and verify also accept --base REF (default main).
+`
+
+func runShip(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 || hasHelpFlag(args) {
+		write(stdout, shipUsage)
+		return 0
+	}
+	sub, rest := args[0], args[1:]
+	values := map[string]bool{"--workspace": true, "--session-id": true}
+	bools := make(map[string]bool)
+	var shipment string
+	switch sub {
+	case "start", "close":
+		if len(rest) == 0 || strings.HasPrefix(rest[0], "-") {
+			writef(stderr, "ship %s requires a shipment ID\n", sub)
+			return 2
+		}
+		shipment, rest = rest[0], rest[1:]
+		if sub == "start" {
+			values["--base"] = true
+			values["--owner-pid"] = true
+		} else {
+			values["--feature"], values["--merge-sha"], values["--anchor-sha"] = true, true, true
+			bools["--dry-run"] = true
+		}
+	case "verify":
+		values["--shipment"], values["--task"], values["--base"] = true, true, true
+		bools["--linux-ci"] = true
+	default:
+		writef(stderr, "unknown ship command %q\n", sub)
+		return 2
+	}
+	flags, err := parseCommandFlags(rest, values, bools, FormatText)
+	if err == nil {
+		err = allowCommandFormats(flags, FormatText, FormatJSON, FormatTOON)
+	}
+	if err != nil {
+		writeln(stderr, err)
+		return 2
+	}
+	if sub == "verify" {
+		shipment = flags.values["--shipment"]
+	}
+	if _, err := gates.ValidateClosureID(shipment, "shipment_id"); err != nil {
+		writeln(stderr, err)
+		return 2
+	}
+	if task := flags.values["--task"]; task != "" && (!workflow.ValidTaskID(task) || flags.bools["--linux-ci"]) {
+		writeln(stderr, "--task requires a task ID and cannot be combined with --linux-ci")
+		return 2
+	}
+	workspace, err := lifecycleWorkspace(flags)
+	if err != nil {
+		writeln(stderr, err)
+		return 2
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Minute)
+	defer cancel()
+	report := lifecycleReport{Command: "ship " + sub, Shipment: shipment}
+	sessionID := shipSessionID(shipment, flags.values["--session-id"])
+	switch sub {
+	case "start":
+		pid := os.Getppid()
+		if raw := flags.values["--owner-pid"]; raw != "" {
+			pid, err = strconv.Atoi(raw)
+		}
+		if err != nil || pid <= 1 {
+			writeln(stderr, "ship start needs a durable owner PID greater than 1")
+			return 2
+		}
+		shipStart(ctx, workspace, shipment, sessionID, lifecycleBase(flags), pid, &report)
+	case "verify":
+		shipVerify(ctx, workspace, shipment, sessionID, lifecycleBase(flags), flags.values["--task"], flags.bools["--linux-ci"], &report)
+	case "close":
+		shipClose(ctx, workspace, shipment, sessionID, flags, &report)
+	}
+	return report.emit(flags.format, stdout, stderr)
+}
+
+func shipSessionID(shipment, supplied string) string {
+	if supplied != "" {
+		return supplied
+	}
+	if id := strings.TrimSpace(os.Getenv("GSD_SESSION_ID")); id != "" {
+		return id
+	}
+	return "ship:" + shipment
+}
+
+func shipStart(ctx context.Context, workspace, shipment, sessionID, base string, ownerPID int, report *lifecycleReport) {
+	dir, err := ops.ResolveContainedPath(workspace, filepath.Join(".gsd", "runtime"))
+	if !report.check("start_lock_directory", nil, err) {
+		return
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		report.check("start_lock", nil, err)
+		return
+	}
+	runtimeRoot, err := os.OpenRoot(dir)
+	if err != nil {
+		report.check("start_lock", nil, err)
+		return
+	}
+	defer runtimeRoot.Close()
+	release, err := ops.AcquireOSLockFileInRoot(ctx, runtimeRoot, "ship-start.lock")
+	if !report.check("start_lock", nil, err) {
+		return
+	}
+	defer release()
+
+	backlog, err := backlogroot.Resolve(workspace, nil)
+	if !report.check("backlog_root", nil, err) {
+		return
+	}
+	location, _, item := gates.LocateItemFile(backlog, shipment)
+	status, _ := item["status"].(string)
+	if !report.check("shipment_state", status, shipStartStateError(location, status)) {
+		return
+	}
+	phase := "pre_claim"
+	if status == "active" {
+		phase = "post_claim"
+	}
+	if !shipStartTopology(workspace, shipment, phase, report) {
+		return
+	}
+	mode, err := gates.ResolveWorkflowPRMode(workspace, "")
+	if !report.check("pr_mode", mode, err) {
+		return
+	}
+	owner := shipmentclose.CheckRecordedProcessLiveness(shipmentclose.ProcessIdentity{
+		PID: ownerPID, Host: shipmentclose.CurrentHost(),
+	})
+	if !owner.Alive && !report.check("session_owner", nil, fmt.Errorf("cannot verify durable owner PID %d: %s", ownerPID, owner.Reason)) {
+		return
+	}
+	baseSHA, err := workflow.ResolveCommit(ctx, workspace, base)
+	if !report.check("base", baseSHA, err) {
+		return
+	}
+	lease, err := session.Acquire(ctx, workspace, session.AcquireOptions{
+		ShipmentID: shipment, SessionID: sessionID, Role: session.RoleShip, PRMode: mode, BaseSHA: baseSHA, PID: ownerPID,
+	})
+	if err == nil {
+		if lease.Role != session.RoleShip || lease.Phase != session.PhaseExecuting {
+			err = errors.New("shipment does not have an executing Ship lease")
+		}
+	}
+	if !report.check("session_lease", map[string]string{"session_id": sessionID}, err) {
+		return
+	}
+	if status == "queued" {
+		prefix := backlogPrefixOf(workspace)
+		baseline, err := gates.LoadWorktreeBaseline(workspace)
+		if err == nil && (baseline == nil || baseline.ShipmentID != shipment) {
+			_, err = gates.CaptureWorktreeBaselineForShipment(workspace, prefix, shipment)
+		}
+		if !report.check("worktree_baseline", nil, err) {
+			return
+		}
+		check := gates.WorktreeCleanlinessCheck(workspace, &gates.FilesystemTopologyReaders{
+			Workspace: workspace, ShipmentID: shipment, BacklogPrefix: prefix,
+		})
+		if !report.check(check.Name, check, topologyCheckError(check)) {
+			return
+		}
+		if !report.check("claim", nil, claimWorkspaceShipment(ctx, workspace, shipment)) {
+			return
+		}
+	}
+	check := gates.EvaluateActiveShipmentInvariant(workspace, shipment, "post_claim")
+	if !report.check("active_shipment", check, topologyCheckError(check)) {
+		return
+	}
+	if status == "active" {
+		report.skip("claim", "shipment already active")
+	}
+	graph, err := testgraph.Build(workspace, shipment, base)
+	var path string
+	if err == nil {
+		path, err = testgraph.Save(graph)
+	}
+	report.check("test_graph", path, err)
+}
+
+func shipStartStateError(location, status string) error {
+	if location == "queue" && (status == "queued" || status == "active") {
+		return nil
+	}
+	return fmt.Errorf("shipment must be queued or active (location %q, status %q)", location, status)
+}
+
+func shipStartTopology(workspace, shipment, phase string, report *lifecycleReport) bool {
+	current := currentGitBranch(workspace)
+	branch := gates.EvaluateBranchTopology(workspace, shipment, "post_claim", current)
+	var branchErr error
+	if branch.Status == "block" {
+		branchErr = fmt.Errorf("%s: %s", branch.Token, branch.Message)
+	} else if current == "HEAD" || current == "" || current != branch.SelectedBranch {
+		branchErr = fmt.Errorf("ship start requires the selected implementation branch %q (current %q)", branch.SelectedBranch, current)
+	}
+	report.check("branch_ownership", branch, branchErr)
+	_, checks := pipelineTopologyShipmentChecks(workspace, shipment, phase)
+	if gates.HasConfiguredWorkflowPRMode(workspace) {
+		checks = append(checks, gates.EvaluatePRModeStagingAdmission(workspace, shipment, phase, ""))
+	}
+	for _, check := range checks {
+		report.check(check.Name, check, topologyCheckError(check))
+	}
+	holds, err := gates.EvaluateWorkspaceHolds(workspace)
+	if err == nil && len(holds[shipment]) != 0 {
+		err = fmt.Errorf("shipment %s is held", shipment)
+	}
+	report.check("hold_eligibility", nil, err)
+	if phase == "pre_claim" {
+		pass, token, message, err := gates.EvaluatePredecessorClosureComplete(workspace, shipment)
+		if err == nil && !pass {
+			err = fmt.Errorf("%s: %s", token, message)
+		}
+		report.check("predecessor_closure", nil, err)
+	}
+	return report.Status != "FAIL"
+}
+
+func claimWorkspaceShipment(ctx context.Context, workspace, shipment string) error {
+	binary, err := shipmentclose.ResolveWorkspaceBacklogit(workspace)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	result, err := ops.ExecFixedArgv(ctx, ops.ExecSpec{
+		Allowlist: []string{binary.Path}, Argv: []string{binary.Path, "shipment", "claim", shipment},
+		Dir: workspace, WorkspaceRoot: workspace, Env: gates.SanitizedGitEnv(),
+		MaxOutputBytes: 64 << 10,
+	})
+	if err != nil {
+		return err
+	}
+	if result.ExitCode != 0 {
+		return fmt.Errorf("backlogit claim failed (exit %d): %s", result.ExitCode, preprci.RedactOutput(result.Stderr))
+	}
+	return nil
+}
+
+func shipVerify(ctx context.Context, workspace, shipment, sessionID, base, task string, linuxCI bool, report *lifecycleReport) {
+	if task != "" {
+		shipVerifyTask(ctx, workspace, shipment, sessionID, base, task, report)
+		return
+	}
+	args := []string{"--workspace", workspace, "--shipment", shipment, "--session-id", sessionID, "--base", base, "--json"}
+	if linuxCI {
+		args = append(args, "--linux-ci")
+	}
+	var out, diagnostics bytes.Buffer
+	rc := workflow.RunPrePR(args, &out, &diagnostics)
+	reportWorkflowOutcome(report, "pre_pr", rc, &out, &diagnostics)
+	signals, err := preReviewReport(workspace, base)
+	report.check("pre_review", signals, err)
+}
+
+func shipVerifyTask(ctx context.Context, workspace, shipment, sessionID, base, task string, report *lifecycleReport) {
+	enforced, err := workflow.SessionEnforcement(workspace)
+	if err == nil && enforced {
+		_, err = session.Verify(ctx, workspace, session.VerifyOptions{ShipmentID: shipment, SessionID: sessionID})
+	}
+	if !report.check("session_lease", nil, err) {
+		return
+	}
+	backlog, err := backlogroot.Resolve(workspace, nil)
+	if !report.check("backlog_root", nil, err) {
+		return
+	}
+	prefix, err := filepath.Rel(workspace, backlog)
+	if !report.check("backlog_prefix", nil, err) {
+		return
+	}
+	members, err := docsonlycheck.ReadManifestIDs(workspace, filepath.ToSlash(prefix), shipment)
+	if err == nil && !slices.Contains(members, task) {
+		err = fmt.Errorf("task %s is not a member of shipment %s", task, shipment)
+	}
+	if !report.check("shipment_task", task, err) {
+		return
+	}
+	owned, err := workflow.TaskOwnedPaths(workspace, task, "HEAD")
+	if !report.check("file_budget", owned, err) {
+		return
+	}
+	line, err := gates.EvaluateLineEndingPreflightContext(ctx, workspace, owned)
+	if err == nil && line.HasViolations() {
+		err = errors.New("task File Budget has line-ending violations")
+	}
+	if !report.check("line_endings", line, err) {
+		return
+	}
+	runner, err := workflow.ConfiguredTestCommand(workspace)
+	if !report.check("test_runner", runner, err) {
+		return
+	}
+	result, err := testgraph.RunSelectiveSinceContext(ctx, workspace, shipment, base, "", owned, false, runner)
+	var detail any
+	if err == nil {
+		detail = map[string]any{"executed": result.Executed, "exit_code": result.ExitCode, "selection": result.Selection}
+		if !result.Passed {
+			err = fmt.Errorf("selective tests exited %d: %s", result.ExitCode, preprci.RedactOutput([]byte(result.Stdout+result.Stderr)))
+		}
+	}
+	report.check("selective_tests", detail, err)
+}
+
+func reportWorkflowOutcome(report *lifecycleReport, name string, rc int, out, diagnostics *bytes.Buffer) {
+	var detail json.RawMessage
+	var err error
+	if out.Len() != 0 {
+		err = json.Unmarshal(out.Bytes(), &detail)
+	}
+	if rc != 0 {
+		err = fmt.Errorf("%s exited %d: %s", name, rc, strings.TrimSpace(diagnostics.String()))
+	}
+	report.check(name, detail, err)
+}
+
+func shipClose(ctx context.Context, workspace, shipment, sessionID string, flags commandFlags, report *lifecycleReport) {
+	mode, err := gates.ResolveWorkflowPRMode(workspace, "")
+	if !report.check("pr_mode", mode, err) {
+		return
+	}
+	feature, err := workflow.ShipmentFeatureID(workspace, shipment)
+	if supplied := flags.values["--feature"]; err == nil && supplied != "" && supplied != feature {
+		err = fmt.Errorf("requested feature %q does not match shipment feature %q", supplied, feature)
+	}
+	if !report.check("shipment_feature", feature, err) {
+		return
+	}
+	dryRun := flags.bools["--dry-run"]
+	args := []string{"--workspace", workspace, "--shipment", shipment, "--feature", feature, "--session-id", sessionID, "--json"}
+	merge, anchor := flags.values["--merge-sha"], flags.values["--anchor-sha"]
+	if dryRun {
+		args = append(args, "--dry-run")
+	}
+	if mode == "combined" && merge != "" {
+		report.check("close_proof", nil, errors.New("combined mode closes in-branch; use --anchor-sha instead of --merge-sha"))
+		return
+	}
+	if merge == "" || anchor == "" {
+		lease, err := session.Status(ctx, workspace, shipment)
+		if err == nil && lease.SessionID == sessionID {
+			if mode == "split" && merge == "" {
+				merge = lease.MergeSHA
+			}
+			if anchor == "" {
+				anchor = lease.AnchorSHA
+			}
+		} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+			report.check("session_lease", nil, err)
+			return
+		}
+	}
+	switch {
+	case merge != "":
+		args = append(args, "--merge-sha", merge)
+		if anchor != "" {
+			args = append(args, "--anchor-sha", anchor)
+		}
+	case mode == "combined":
+		args = append(args, "--in-branch")
+		if anchor == "" && !dryRun {
+			anchor, err = workflow.PrePRCloseAnchor(ctx, workspace, shipment)
+			if !report.check("close_anchor", anchor, err) {
+				return
+			}
+		}
+		if anchor != "" {
+			args = append(args, "--anchor-sha", anchor, "--last-code-affecting-head", anchor)
+		}
+	}
+	var out, diagnostics bytes.Buffer
+	rc := workflow.RunWorkspaceCloseBundle(args, &out, &diagnostics)
+	reportWorkflowOutcome(report, "close_bundle", rc, &out, &diagnostics)
+	compaction, err := shipmentclose.CheckCompactContextThresholds(ctx, shipmentclose.CompactContextOptions{Workspace: workspace, Target: "all"})
+	report.check("compact_context", compaction, err)
+}
