@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -25,7 +26,7 @@ import (
 )
 
 const shipUsage = `Usage:
-  gsd ship start SHIPMENT [--session-id ID]
+  gsd ship start SHIPMENT [--session-id ID] [--owner-pid PID]
   gsd ship verify --shipment ID [--task ID | --linux-ci] [--session-id ID]
   gsd ship close SHIPMENT [--feature ID] [--dry-run] [--session-id ID]
                          [--merge-sha COMMIT | --anchor-sha COMMIT]
@@ -52,6 +53,7 @@ func runShip(args []string, stdout, stderr io.Writer) int {
 		shipment, rest = rest[0], rest[1:]
 		if sub == "start" {
 			values["--base"] = true
+			values["--owner-pid"] = true
 		} else {
 			values["--feature"], values["--merge-sha"], values["--anchor-sha"] = true, true, true
 			bools["--dry-run"] = true
@@ -93,7 +95,15 @@ func runShip(args []string, stdout, stderr io.Writer) int {
 	sessionID := shipSessionID(shipment, flags.values["--session-id"])
 	switch sub {
 	case "start":
-		shipStart(ctx, workspace, shipment, sessionID, lifecycleBase(flags), &report)
+		pid := os.Getppid()
+		if raw := flags.values["--owner-pid"]; raw != "" {
+			pid, err = strconv.Atoi(raw)
+		}
+		if err != nil || pid <= 1 {
+			writeln(stderr, "ship start needs a durable owner PID greater than 1")
+			return 2
+		}
+		shipStart(ctx, workspace, shipment, sessionID, lifecycleBase(flags), pid, &report)
 	case "verify":
 		shipVerify(ctx, workspace, shipment, sessionID, lifecycleBase(flags), flags.values["--task"], flags.bools["--linux-ci"], &report)
 	case "close":
@@ -112,7 +122,7 @@ func shipSessionID(shipment, supplied string) string {
 	return "ship:" + shipment
 }
 
-func shipStart(ctx context.Context, workspace, shipment, sessionID, base string, report *lifecycleReport) {
+func shipStart(ctx context.Context, workspace, shipment, sessionID, base string, ownerPID int, report *lifecycleReport) {
 	dir, err := ops.ResolveContainedPath(workspace, filepath.Join(".gsd", "runtime"))
 	if !report.check("start_lock_directory", nil, err) {
 		return
@@ -153,19 +163,21 @@ func shipStart(ctx context.Context, workspace, shipment, sessionID, base string,
 	if !report.check("pr_mode", mode, err) {
 		return
 	}
-	lease, err := session.Status(ctx, workspace, shipment)
-	if errors.Is(err, os.ErrNotExist) {
-		baseSHA, baseErr := workflow.ResolveCommit(ctx, workspace, base)
-		if !report.check("base", baseSHA, baseErr) {
-			return
-		}
-		lease, err = session.Acquire(ctx, workspace, session.AcquireOptions{
-			ShipmentID: shipment, SessionID: sessionID, Role: session.RoleShip, PRMode: mode, BaseSHA: baseSHA,
-		})
+	owner := shipmentclose.CheckRecordedProcessLiveness(shipmentclose.ProcessIdentity{
+		PID: ownerPID, Host: shipmentclose.CurrentHost(),
+	})
+	if !owner.Alive && !report.check("session_owner", nil, fmt.Errorf("cannot verify durable owner PID %d: %s", ownerPID, owner.Reason)) {
+		return
 	}
+	baseSHA, err := workflow.ResolveCommit(ctx, workspace, base)
+	if !report.check("base", baseSHA, err) {
+		return
+	}
+	lease, err := session.Acquire(ctx, workspace, session.AcquireOptions{
+		ShipmentID: shipment, SessionID: sessionID, Role: session.RoleShip, PRMode: mode, BaseSHA: baseSHA, PID: ownerPID,
+	})
 	if err == nil {
-		lease, err = session.Verify(ctx, workspace, session.VerifyOptions{ShipmentID: shipment, SessionID: sessionID})
-		if err == nil && (lease.Role != session.RoleShip || lease.Phase != session.PhaseExecuting) {
+		if lease.Role != session.RoleShip || lease.Phase != session.PhaseExecuting {
 			err = errors.New("shipment does not have an executing Ship lease")
 		}
 	}
@@ -214,10 +226,13 @@ func shipStartStateError(location, status string) error {
 }
 
 func shipStartTopology(workspace, shipment, phase string, report *lifecycleReport) bool {
-	branch := gates.EvaluateBranchTopology(workspace, shipment, phase, currentGitBranch(workspace))
+	current := currentGitBranch(workspace)
+	branch := gates.EvaluateBranchTopology(workspace, shipment, "post_claim", current)
 	var branchErr error
 	if branch.Status == "block" {
 		branchErr = fmt.Errorf("%s: %s", branch.Token, branch.Message)
+	} else if current == "HEAD" || current == "" || current != branch.SelectedBranch {
+		branchErr = fmt.Errorf("ship start requires the selected implementation branch %q (current %q)", branch.SelectedBranch, current)
 	}
 	report.check("branch_ownership", branch, branchErr)
 	_, checks := pipelineTopologyShipmentChecks(workspace, shipment, phase)

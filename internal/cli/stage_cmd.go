@@ -111,23 +111,24 @@ func stageRenderCheck(ctx context.Context, workspace string, report *lifecycleRe
 }
 
 func stageDAGCheck(workspace, shipment string, report *lifecycleReport) {
-	dirs := gates.DiscoverBacklogDirs(workspace)
-	if len(dirs) == 0 {
-		if shipment != "" {
-			report.check("dag_readiness", nil, errors.New("backlog queue not found"))
-		} else {
+	storage, err := backlogroot.Resolve(workspace, nil)
+	if err != nil {
+		var unavailable *backlogroot.UnavailableError
+		if shipment == "" && errors.As(err, &unavailable) && !unavailable.Ambiguous &&
+			unavailable.Reason == "backlog directory is unavailable" && stageBacklogCandidatesAbsent(workspace) {
 			report.skip("dag_readiness", "backlog queue not found")
+		} else {
+			report.check("dag_readiness", nil, err)
 		}
 		return
 	}
-	nodes, err := gates.LoadDAGFromDirectory(dirs[0])
+	nodes, err := gates.LoadDAGFromDirectory(filepath.Join(storage, "queue"))
 	if err != nil {
 		report.check("dag_readiness", nil, err)
 		return
 	}
 	archived := make(map[string]bool)
-	storage, err := backlogroot.Resolve(workspace, nil)
-	if err == nil {
+	{
 		archive := filepath.Join(storage, "archive")
 		if _, statErr := os.Stat(archive); statErr == nil {
 			var archivedNodes map[string]gates.DAGNode
@@ -152,6 +153,15 @@ func stageDAGCheck(workspace, shipment string, report *lifecycleReport) {
 		_, check := gates.EvaluateShipmentSequencingAndReadiness(workspace, shipment, "pre_claim")
 		report.check("shipment_readiness", check, topologyCheckError(check))
 	}
+}
+
+func stageBacklogCandidatesAbsent(workspace string) bool {
+	for _, name := range backlogroot.CandidateNames {
+		if _, err := os.Lstat(filepath.Join(workspace, name)); !os.IsNotExist(err) {
+			return false
+		}
+	}
+	return true
 }
 
 func stageCheckPlan(workspace, planPath string) error {

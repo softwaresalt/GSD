@@ -312,25 +312,65 @@ func CodeTreeOID(ctx context.Context, workspace, head string) (string, error) {
 		return "", fmt.Errorf("read code tree: %w", err)
 	}
 	digest := sha256.New()
-	for _, row := range bytes.Split(raw, []byte{0}) {
+	rows := bytes.Split(raw, []byte{0})
+	entries := make(map[string]workflowGitTreeEntry)
+	var candidates []string
+	for _, row := range rows {
 		if len(row) == 0 {
 			continue
 		}
-		rel, _, err := workflowParseGitTreeEntry(row)
+		rel, entry, err := workflowParseGitTreeEntry(row)
 		if err != nil {
 			return "", err
 		}
-		first, _, _ := strings.Cut(rel, "/")
-		if first == ".backlogit" || first == ".backlog" ||
-			strings.HasPrefix(rel, "docs/closure/") ||
-			strings.HasPrefix(rel, "docs/memory/") ||
-			strings.HasPrefix(rel, "docs/reviews/") {
+		if entry.Mode == "100644" && codeTreeEvidenceMarkdown(rel) {
+			entries[rel] = entry
+			candidates = append(candidates, rel)
+		}
+	}
+	prose := make(map[string]bool, len(candidates))
+	for batch := range slices.Chunk(candidates, 32) {
+		tree := workflowGitTreeSnapshot{Entries: entries, Blobs: make(map[string][]byte, len(batch))}
+		if err := tree.loadBlobs(ctx, workspace, batch); err != nil {
+			return "", fmt.Errorf("classify code tree evidence: %w", err)
+		}
+		for _, path := range batch {
+			if blob, ok := tree.blob(path); ok && !workflowBytesHaveGateReadFrontmatter(blob) {
+				prose[path] = true
+			}
+		}
+	}
+	_, _ = digest.Write([]byte("gsd-code-tree-v2\x00"))
+	for _, row := range rows {
+		if len(row) == 0 {
 			continue
+		}
+		rel, entry, _ := workflowParseGitTreeEntry(row) // All rows were validated above.
+		if entry.Mode == "100644" {
+			switch rel {
+			case ".backlog/stash.jsonl", ".backlog/archive/stash.jsonl", ".backlogit/stash.jsonl", ".backlogit/archive/stash.jsonl":
+				continue
+			}
+			if prose[rel] {
+				continue
+			}
 		}
 		_, _ = digest.Write(row)
 		_, _ = digest.Write([]byte{0})
 	}
 	return hex.EncodeToString(digest.Sum(nil)), nil
+}
+
+func codeTreeEvidenceMarkdown(rel string) bool {
+	if filepath.Ext(rel) != ".md" {
+		return false
+	}
+	for _, root := range []string{".backlog/", ".backlogit/", "docs/closure/", "docs/memory/", "docs/reviews/"} {
+		if strings.HasPrefix(rel, root) {
+			return true
+		}
+	}
+	return false
 }
 
 func computeCodeRelevantTreeDigest(ctx context.Context, workspace, head string) (string, error) {

@@ -42,11 +42,17 @@ Stage verify, Ship start, and Ship verify accept `--base REF` (default
 `main`). Ship commands accept `--session-id ID`; otherwise they use
 `GSD_SESSION_ID` or `ship:<shipment-id>`. Legacy `gate`, `workflow`, `session`,
 and `shipment` commands remain available.
+`ship start` binds the lease to its parent process by default. When an
+automation launches a fresh shell on each call, pass `--owner-pid PID` to name
+the same long-lived local owner. A dead owner still requires checkpoint recovery.
 
 Task-finish, rubber-duck, and pre-PR receipts record an additive
 `code_tree_oid` in `.gsd/runtime/receipts/`. The digest covers committed Git
-paths, modes, and object IDs, excluding `.backlogit/`, `.backlog/`,
-`docs/closure/`, `docs/memory/`, and `docs/reviews/`. A passing receipt can
+paths, modes, and object IDs. It ignores regular evidence Markdown under the
+backlog, closure, memory, and review roots when it contains no closure-gate
+frontmatter, and ignores the known backlog stash logs. Executable files,
+structured close evidence, and other non-prose files still affect the digest.
+A passing receipt can
 be reused at the original commit or at a descendant with the same code tree.
 Ownership, lineage, runner, execution environment, and fast hygiene checks
 still apply where relevant. Source, template, or `.github/` changes invalidate

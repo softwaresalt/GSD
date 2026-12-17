@@ -14,19 +14,20 @@ import (
 )
 
 type workflowTaskReceipt struct {
-	SchemaVersion     string `json:"schema_version"`
-	ShipmentID        string `json:"shipment_id"`
-	TaskID            string `json:"task_id"`
-	HeadSHA           string `json:"head_sha"`
-	CodeTreeOID       string `json:"code_tree_oid,omitempty"`
-	OwnedPathsDigest  string `json:"owned_paths_digest"`
-	DocsOnly          bool   `json:"docs_only"`
-	Passed            bool   `json:"passed"`
-	Executed          bool   `json:"executed"`
-	CreatedAtUTC      string `json:"created_at_utc"`
-	Runner            string `json:"canonical_runner,omitempty"`
-	ShaperTokensSaved int    `json:"shaper_tokens_saved,omitempty"`
-	ToonTokensSaved   int    `json:"toon_tokens_saved,omitempty"`
+	SchemaVersion        string `json:"schema_version"`
+	ShipmentID           string `json:"shipment_id"`
+	TaskID               string `json:"task_id"`
+	HeadSHA              string `json:"head_sha"`
+	CodeTreeOID          string `json:"code_tree_oid,omitempty"`
+	OwnedPathsDigest     string `json:"owned_paths_digest"`
+	DocsOnly             bool   `json:"docs_only"`
+	Passed               bool   `json:"passed"`
+	Executed             bool   `json:"executed"`
+	CreatedAtUTC         string `json:"created_at_utc"`
+	Runner               string `json:"canonical_runner,omitempty"`
+	ExecutionFingerprint string `json:"execution_fingerprint,omitempty"`
+	ShaperTokensSaved    int    `json:"shaper_tokens_saved,omitempty"`
+	ToonTokensSaved      int    `json:"toon_tokens_saved,omitempty"`
 }
 
 type workflowRubberDuckReceipt struct {

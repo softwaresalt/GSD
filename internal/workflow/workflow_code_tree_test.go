@@ -30,11 +30,16 @@ func TestCodeTreeOIDAndPrePRReceiptReuse(t *testing.T) {
 	for _, path := range []string{
 		"docs/closure/17-S.md", "docs/memory/run.md", "docs/reviews/17-S.md", ".backlogit/stash.jsonl", ".backlog/archive.md",
 		"internal/source.go", "templates/agent.md.tmpl", ".github/workflows/build.yml",
+		"docs/reviews/probe_test.go", "docs/closure/evidence/17-S.json", "docs/closure/attestation.md",
 	} {
 		t.Run(path, func(t *testing.T) {
 			// Each candidate is a child of the same original verification commit.
 			mustWorkflowGit(t, root, "switch", "-q", "--detach", head)
-			writeWorkflowHarnessFile(t, root, path, "changed\n")
+			content := "changed\n"
+			if path == "docs/closure/attestation.md" {
+				content = "---\nclosure_status: READY\n---\n# Attestation\n"
+			}
+			writeWorkflowHarnessFile(t, root, path, content)
 			mustWorkflowGit(t, root, "add", filepath.ToSlash(path))
 			mustWorkflowGit(t, root, "commit", "-qm", "candidate")
 			candidate := mustWorkflowGit(t, root, "rev-parse", "HEAD")
@@ -42,7 +47,8 @@ func TestCodeTreeOIDAndPrePRReceiptReuse(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			want := path != "internal/source.go" && path != "templates/agent.md.tmpl" && path != ".github/workflows/build.yml"
+			want := path == "docs/closure/17-S.md" || path == "docs/memory/run.md" ||
+				path == "docs/reviews/17-S.md" || path == ".backlogit/stash.jsonl" || path == ".backlog/archive.md"
 			if (got == oid) != want {
 				t.Fatalf("candidate OID = %q, original %q, want equal: %t", got, oid, want)
 			}

@@ -77,8 +77,14 @@ func RunTaskFinish(args []string, stdout, stderr io.Writer) (exitCode int) {
 		writeln(stderr, err.Error())
 		return 2
 	}
+	runnerArgv, err := parseWorkflowRunner(opts.runner)
+	if err != nil {
+		writef(stderr, "invalid --runner: %v\n", err)
+		return 2
+	}
+	fingerprint := workflowPrePROSArchToolFingerprintForWorkspaceContext(ctx, opts.workspace, runnerArgv)
 	if opts.baseline == "" && opts.ownedCSV == "" && opts.sinceRef == "" && !opts.baseRefProvided {
-		receipt, err := reusableTaskFinishReceipt(ctx, opts, head, codeTreeOID, digest)
+		receipt, err := reusableTaskFinishReceipt(ctx, opts, head, codeTreeOID, digest, fingerprint)
 		if err != nil {
 			writef(stderr, "task receipt reuse: %v\n", err)
 			return 2
@@ -189,11 +195,6 @@ func RunTaskFinish(args []string, stdout, stderr io.Writer) (exitCode int) {
 		writef(stderr, "line-ending preflight failed: %s\n", raw)
 		return 1
 	}
-	runnerArgv, err := parseWorkflowRunner(opts.runner)
-	if err != nil {
-		writef(stderr, "invalid --runner: %v\n", err)
-		return 2
-	}
 	run, err := testgraph.RunSelectiveSinceContext(ctx, opts.workspace, opts.shipment, opts.baseRef, opts.sinceRef, nil, false, opts.runner)
 	if err != nil {
 		writef(stderr, "selective tests: %v\n", err)
@@ -219,11 +220,14 @@ func RunTaskFinish(args []string, stdout, stderr io.Writer) (exitCode int) {
 		writeln(stderr, shaped)
 		return run.ExitCode
 	}
+	if workflowPrePROSArchToolFingerprintForWorkspaceContext(ctx, opts.workspace, runnerArgv) != fingerprint {
+		return workflowFailure(stderr, "task-finish", "execution environment changed during verification")
+	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	receipt := workflowTaskReceipt{
 		SchemaVersion: "1.0.0", ShipmentID: opts.shipment, TaskID: opts.task, HeadSHA: head,
 		CodeTreeOID: codeTreeOID, OwnedPathsDigest: digest, DocsOnly: docsOnly, Passed: true, Executed: run.Executed,
-		CreatedAtUTC: now, Runner: opts.runner, ShaperTokensSaved: shaperSaved,
+		CreatedAtUTC: now, Runner: opts.runner, ExecutionFingerprint: fingerprint, ShaperTokensSaved: shaperSaved,
 	}
 	digestPayload := map[string]any{
 		"schema_version":     "1.0.0",
@@ -260,7 +264,7 @@ func RunTaskFinish(args []string, stdout, stderr io.Writer) (exitCode int) {
 	return EmitValue(payload, opts.format, stdout, stderr)
 }
 
-func reusableTaskFinishReceipt(ctx context.Context, opts workflowOptions, head, codeTreeOID, ownedDigest string) (*workflowTaskReceipt, error) {
+func reusableTaskFinishReceipt(ctx context.Context, opts workflowOptions, head, codeTreeOID, ownedDigest, fingerprint string) (*workflowTaskReceipt, error) {
 	var receipt workflowTaskReceipt
 	err := readWorkflowBoundedReceiptJSON(opts.workspace, filepath.Join(".gsd", "runtime", "receipts", "tasks", opts.task+".json"), &receipt)
 	if os.IsNotExist(err) {
@@ -270,6 +274,7 @@ func reusableTaskFinishReceipt(ctx context.Context, opts workflowOptions, head, 
 		return nil, err
 	}
 	if receipt.SchemaVersion != "1.0.0" || !receipt.Executed || receipt.Runner != opts.runner ||
+		receipt.ExecutionFingerprint == "" || receipt.ExecutionFingerprint != fingerprint ||
 		(receipt.HeadSHA != head && receipt.CodeTreeOID != codeTreeOID) ||
 		!workflowTaskReceiptFresh(ctx, opts.workspace, receipt, opts.shipment, opts.task, head, ownedDigest) {
 		return nil, nil

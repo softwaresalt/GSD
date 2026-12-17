@@ -5730,6 +5730,13 @@ status: active
 		reused.Status != "TASK_FINISH_RECEIPT_REUSED" || reused.Executed {
 		t.Fatalf("closure-only commit did not reuse task receipt: rc=%d stdout=%s stderr=%s", rc, stdout.String(), stderr.String())
 	}
+	t.Setenv("GOFLAGS", "-tags=review_fix")
+	stdout.Reset()
+	stderr.Reset()
+	rc = RunTaskFinish([]string{"--workspace", workspace, "--shipment", "249-S", "--task", "242.001-T", "--json"}, &stdout, &stderr)
+	if rc == 0 || strings.Contains(stdout.String(), "TASK_FINISH_RECEIPT_REUSED") {
+		t.Fatalf("runner environment change reused the old receipt: rc=%d stdout=%s stderr=%s", rc, stdout.String(), stderr.String())
+	}
 }
 
 func TestWorkflowTaskFinishRejectsCommitThatExpandsItsOwnFileBudget(t *testing.T) {

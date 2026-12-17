@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -16,6 +17,30 @@ func TestLifecycleHelp(t *testing.T) {
 			!strings.Contains(out.String(), "gsd "+command+" verify") {
 			t.Fatalf("%s help: exit %d: %s %s", command, rc, &out, &errOut)
 		}
+	}
+}
+
+func TestStageVerifyRejectsAmbiguousBacklog(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("BACKLOGIT_WORKSPACE_DIR", ".backlog")
+	holdWriteFile(t, root, ".backlogit/queue/.keep", "")
+	holdWriteFile(t, root, ".backlog/queue/.keep", "")
+	if err := os.Unsetenv("BACKLOGIT_WORKSPACE_DIR"); err != nil {
+		t.Fatal(err)
+	}
+	report := lifecycleReport{}
+	stageDAGCheck(root, "", &report)
+	if report.Status != "FAIL" || !strings.Contains(report.Checks[0].Message, "multiple backlog directories") {
+		t.Fatalf("ambiguous root was not rejected: %+v", report)
+	}
+}
+
+func TestShipStartTopologyRejectsWrongPreClaimBranch(t *testing.T) {
+	root := topoFixture(t, "main", "    implementation_branch: feat/nine\n")
+	report := lifecycleReport{}
+	shipStartTopology(root, "9-S", "pre_claim", &report)
+	if report.Checks[0].Name != "branch_ownership" || report.Checks[0].Status != "fail" {
+		t.Fatalf("pre-claim branch check accepted main: %+v", report.Checks[0])
 	}
 }
 
@@ -73,5 +98,11 @@ func TestShipStartReusesActiveShipmentWithoutBacklogit(t *testing.T) {
 		if rc != 0 || !strings.Contains(out.String(), "shipment already active") {
 			t.Fatalf("ship start attempt %d: exit %d: %s %s", i+1, rc, &out, &errOut)
 		}
+	}
+	var out, errOut bytes.Buffer
+	if rc := Run([]string{"ship", "start", "9-S", "--workspace", root, "--session-id", "test-ship",
+		"--owner-pid", strconv.Itoa(os.Getpid()), "--json"}, &out, &errOut); os.Getpid() != os.Getppid() &&
+		(rc != 1 || !strings.Contains(out.String(), "SESSION_ALREADY_ACTIVE")) {
+		t.Fatalf("ship start accepted a copied session ID from a different owner: exit %d: %s %s", rc, &out, &errOut)
 	}
 }
