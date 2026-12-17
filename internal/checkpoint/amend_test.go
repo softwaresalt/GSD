@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -186,6 +187,23 @@ func TestCheckpointAmendSupersedesLegacyReadOnly(t *testing.T) {
 	if err := json.Unmarshal(readU8File(t, filepath.Join(ws, rep.Records[0].AmendmentPath)), &latest); err != nil ||
 		latest.SupersedesAmendmentSHA256 != u8SHA256(previous) {
 		t.Fatalf("second supersession did not retain the immediate predecessor: %+v, %v", latest, err)
+	}
+	if err := os.Remove(legacy); err != nil {
+		t.Fatal(err)
+	}
+	rep, err = Scan(ws)
+	if err != nil || rep.ExitCode() != ScanExitBlocking || rep.Records[0].AmendmentPath != "" {
+		t.Fatalf("missing declared historical anchor did not block projection: %+v, %v", rep, err)
+	}
+	for _, preview := range []bool{true, false} {
+		attempt := req
+		attempt.Preview, attempt.Apply, attempt.Supersede = preview, !preview, !preview
+		for _, reason := range []string{req.Reason, "new supersession"} {
+			attempt.Reason = reason
+			if outcome := Amend(t.Context(), ws, attempt); outcome.OK || !strings.Contains(outcome.Message, "historical amendment") {
+				t.Fatalf("missing historical anchor accepted (preview=%v): %+v", preview, outcome)
+			}
+		}
 	}
 	writeU8File(t, legacy, append(append([]byte(nil), legacyBytes...), '\n'))
 	rep, err = Scan(ws)

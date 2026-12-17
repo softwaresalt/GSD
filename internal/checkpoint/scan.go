@@ -765,12 +765,20 @@ func classifyAmendments(workspace string, artifacts []scanArtifact, targets map[
 	}
 	for targetPath, currentIndex := range current {
 		legacyIndex, exists := legacy[targetPath]
-		if !exists || byTarget[targetPath].supersedesHistorical(results[legacyIndex].AmendmentSHA256) {
+		digest := ""
+		if exists {
+			digest = results[legacyIndex].AmendmentSHA256
+		}
+		if byTarget[targetPath].validatesHistoricalAnchor(digest) {
 			continue
 		}
 		targets[targetPath].integrity = true
 		delete(byTarget, targetPath)
-		for _, index := range []int{legacyIndex, currentIndex} {
+		affected := []int{currentIndex}
+		if exists {
+			affected = append(affected, legacyIndex)
+		}
+		for _, index := range affected {
 			results[index].Blocking = true
 			results[index].Reason = "conflicting historical and current amendments: missing verified supersession"
 			failures[results[index].File] = true
