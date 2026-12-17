@@ -562,6 +562,60 @@ func TestBacklogitDeliberationPlanCommandsAndFailure(t *testing.T) {
 	}
 }
 
+func TestBacklogitDispositionRequiresCurrentManifestProvenance(t *testing.T) {
+	for _, tt := range []struct {
+		name, link, query, expected string
+	}{
+		{"dependency only", "dependencies: [100-DL]\n", "", "retained_no_manifest_provenance"},
+		{"active stash link", strongLink, `[{"active_links":1}]`, "retained_active_stash_links"},
+		{"unverifiable stash", strongLink, `{}`, "retained_active_stash_links"},
+		{"explicit accepted target", strongLink, `[{"active_links":0}]`, "archived"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := linkedScenario(t, tt.link, "Body\n")
+			f.item("queue", "100-DL", "deliberation", "queued", "", "Decision\n")
+			plan, err := PlanLinkedDeliberationDispositions(f.ws, "090-S", "accepted", f.root)
+			if err != nil || len(plan.Entries) != 1 {
+				t.Fatalf("plan = %+v, err = %v", plan, err)
+			}
+			var commands []string
+			got, err := ApplyBacklogitDeliberationPlan(t.Context(), f.ws, f.root, "backlogit", plan,
+				func(_ context.Context, spec ops.ExecSpec) (ops.ExecResult, error) {
+					args := spec.Argv[4:]
+					switch args[0] {
+					case "--log-level":
+						if tt.query == "" {
+							t.Fatalf("unexpected stash query: %v", args)
+						}
+						return ops.ExecResult{Stdout: []byte(tt.query)}, nil
+					case "move":
+						commands = append(commands, args[3])
+						f.item("queue", "100-DL", "deliberation", args[3], "", "Decision\n")
+					case "archive":
+						commands = append(commands, "archive")
+						if err := os.Remove(filepath.Join(f.root, "queue", "100-DL.md")); err != nil {
+							t.Fatal(err)
+						}
+						f.item("archive", "100-DL", "deliberation", "archived", "archived_from: queue\narchived_status: accepted\n", "Decision\n")
+					default:
+						t.Fatalf("unexpected command %v", args)
+					}
+					return ops.ExecResult{}, nil
+				})
+			if err != nil || got.Entries[0].ReasonCode != tt.expected {
+				t.Fatalf("disposition = %+v, err = %v", got, err)
+			}
+			var want []string
+			if tt.expected == "archived" {
+				want = []string{"active", "accepted", "archive"}
+			}
+			if !reflect.DeepEqual(commands, want) {
+				t.Fatalf("mutations = %v, want %v", commands, want)
+			}
+		})
+	}
+}
+
 func applyEntry(t *testing.T, plan DispositionPlanResult, id string) (DeliberationDispositionEntry, bool) {
 	t.Helper()
 	for _, e := range plan.Entries {

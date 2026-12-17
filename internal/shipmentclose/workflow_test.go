@@ -1190,6 +1190,29 @@ func TestRunCascadeClosePersistsFailedSessionTransition(t *testing.T) {
 	}
 }
 
+func TestNativeCloseBundleResumesArchivedShipmentSessionWithoutReplaying(t *testing.T) {
+	tmp, qDir, aDir := engineProbeWorkspace(t)
+	execs := stubShip(t, qDir, aDir)
+	merge := strings.Repeat("b", 40)
+	first := RunCascadeClose(RunCascadeCloseOptions{
+		Workspace: tmp, ShipmentID: "050-S", FeatureID: "050-F",
+		MergeSHA: merge, Message: "Ship", Author: "ship",
+		Resolved: testResolvedBinary(), Timeout: 60,
+		SessionTransitionFunc: func(context.Context) error { return errors.New("session transition interrupted") },
+	})
+	if first.ExitCode != ExitPostconditionFailed {
+		t.Fatalf("first close = %+v", first)
+	}
+	transitioned := 0
+	out := RunCloseBundle(t.Context(), CloseBundleOptions{
+		Workspace: tmp, ShipmentID: "050-S", FeatureID: "050-F", MergeSHA: merge, NativeShipOnly: true,
+		SessionTransitionFunc: func(context.Context) error { transitioned++; return nil },
+	})
+	if out.ExitCode != ExitOK || !out.Recovered || transitioned != 1 || *execs != 1 {
+		t.Fatalf("closure recovery = %+v, session transitions = %d, engine invocations = %d", out, transitioned, *execs)
+	}
+}
+
 func TestRunCascadeCloseRecoversDurableCompleteTransitionWithStaleJournal(t *testing.T) {
 	for _, staleState := range []string{"transition_pending", "spawned"} {
 		t.Run(staleState, func(t *testing.T) {

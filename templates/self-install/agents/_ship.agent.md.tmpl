@@ -335,10 +335,9 @@ Run this audit **once per shipment**, after all tasks in the derived executable 
 
 #### `74AF1E14` Mode Contract (NON-NEGOTIABLE)
 
-Prefer `gsd ship close {shipment_id} --feature {feature_id} --session-id {session_id} --anchor-sha {last_code_affecting_head} --format toon`
-for normal combined in-branch closure. It returns the close-bundle result and compaction thresholds together.
-Use `--dry-run` to preview without closing. The legacy closure commands below are alternatives,
-not additional runs; a cascade or reanchor still uses its separately approved path.
+Use `gsd shipment close-bundle` for normal combined in-branch closure.
+Reserve `gsd ship close` for preview or an independently approved native cascade
+with `--allow-cascade` and `--operator-reason`. Do not run both paths for the same close.
 
 * **`combined` Phase 1 — Draft PR**: acquire the one active lease with `gsd session acquire` (use `gsd session resume` only after explicit checkpoint recovery), verify it with `gsd session verify --shipment {shipment_id} --session-id {session_id}`, run the adapter-qualified `gsd workflow pre-pr` command (`--linux-ci` only when an isolated Linux adapter is registered) after the 1x End-of-Ship review converges on `last_code_affecting_head`, push `feat/{capability_slug}`, create or reuse exactly one `gh pr create --draft` PR, and then require hosted Phase 1 CI green for that immutable `last_code_affecting_head`.
 * **`combined` Phase 2 — In-Branch Closure**: on the same Draft-PR branch run `gsd shipment close-bundle --shipment {shipment_id} --session-id {session_id} --in-branch --anchor-sha {last_code_affecting_head} --format toon`. `SAFE_CLOSE` is the default. Ship MUST NOT self-authorize `--allow-cascade` or `--skip-rubber-duck-check`; any exception requires an independent, per-closure operator approval with `--operator-reason`, and the rubber-duck receipt remains separately required. Run `gsd compact-context --check --format toon`; invoke compact-context only when `candidates_found: true`, retire every distinct `custom_fields.source_stash_id` from all explicit manifest members, write and validate `docs/closure/{shipment_id}-{feature_id}-closure.md` through `gsd gate closure-evidence`, run bounded candidate-tree Delta Re-Audit, and commit all Phase 2 evidence onto the feature branch.

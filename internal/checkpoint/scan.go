@@ -152,7 +152,7 @@ func ScanWithOptions(workspace string, opts ScanOptions) (Report, error) {
 	}
 	effectiveStrict := configStrict || opts.StrictArchive
 
-	root, err := backlogroot.Resolve(workspace, nil)
+	root, err := resolveCheckpointStore(workspace)
 	if err != nil {
 		return rep, fmt.Errorf("checkpoint store unavailable: %w", err)
 	}
@@ -272,7 +272,7 @@ func collectScanArtifacts(workspace, root string) ([]scanArtifact, error) {
 		{filepath.Join(root, "archive", "checkpoints"), "archive/checkpoints", "archive/checkpoints/", scanArchive},
 		{filepath.Join(root, legacyAmendmentDir), legacyAmendmentDir, legacyAmendmentDir + "/", scanAmendments},
 		{filepath.Join(root, "archive", "checkpoint-repairs"), "archive/checkpoint-repairs", "archive/checkpoint-repairs/", scanRepairs},
-		{filepath.Join(workspace, amendmentDir), amendmentDir, amendmentDir + "/", scanAmendments},
+		{filepath.Join(workspace, rootAmendmentDir(root)), rootAmendmentDir(root), rootAmendmentDir(root) + "/", scanAmendments},
 	}
 	containedRoot, err := os.OpenRoot(root)
 	if err != nil {
@@ -303,7 +303,7 @@ func collectScanArtifacts(workspace, root string) ([]scanArtifact, error) {
 	var artifacts []scanArtifact
 	for _, store := range stores {
 		storeBase, storeRel := containedRoot, store.rel
-		if store.rel == amendmentDir {
+		if store.rel == rootAmendmentDir(root) {
 			storeBase = workspaceRoot
 		} else if store.area != scanLive {
 			if !archiveExists {
@@ -696,7 +696,8 @@ func classifyRepairs(workspace string, artifacts []scanArtifact, targets map[str
 
 func classifyAmendments(workspace string, artifacts []scanArtifact, targets map[string]*scanTarget, repairs map[string][]*RepairAttestationRecord) (map[string]*AmendmentRecord, []AmendmentResult, map[string]bool) {
 	byTarget := make(map[string]*AmendmentRecord)
-	current := make(map[string]bool)
+	current := make(map[string]int)
+	legacy := make(map[string]int)
 	results := []AmendmentResult{}
 	failures := make(map[string]bool)
 	for index := range artifacts {
@@ -752,11 +753,28 @@ func classifyAmendments(workspace string, artifacts []scanArtifact, targets map[
 		result.TargetPath = targetPath
 		result.AmendmentSHA256 = artifact.hash
 		isCurrent := strings.HasPrefix(artifact.id, amendmentDir+"/")
-		if isCurrent || !current[targetPath] {
+		if isCurrent {
+			current[targetPath] = len(results)
+		} else {
+			legacy[targetPath] = len(results)
+		}
+		if _, hasCurrent := current[targetPath]; isCurrent || !hasCurrent {
 			byTarget[targetPath] = &record
-			current[targetPath] = isCurrent
 		}
 		results = append(results, result)
+	}
+	for targetPath, currentIndex := range current {
+		legacyIndex, exists := legacy[targetPath]
+		if !exists || byTarget[targetPath].SupersedesAmendmentSHA256 == results[legacyIndex].AmendmentSHA256 {
+			continue
+		}
+		targets[targetPath].integrity = true
+		delete(byTarget, targetPath)
+		for _, index := range []int{legacyIndex, currentIndex} {
+			results[index].Blocking = true
+			results[index].Reason = "conflicting historical and current amendments: missing verified supersession"
+			failures[results[index].File] = true
+		}
 	}
 	return byTarget, results, failures
 }
@@ -1045,16 +1063,14 @@ func amendmentsContinuity(amendment *AmendmentRecord, target *scanArtifact, _ ma
 
 func amendmentPathForTarget(artifacts []scanArtifact, targetPath string) string {
 	rel := strings.TrimPrefix(targetPath, "archive/checkpoints/")
-	current := pathpkg.Join(amendmentDir, rel+".amendment.json")
 	legacy := pathpkg.Join(legacyAmendmentDir, rel+".amendment.json")
 	var fallback string
 	for _, artifact := range artifacts {
 		if artifact.area == scanAmendments {
-			switch artifact.id {
-			case current:
-				return current
-			case legacy:
+			if artifact.id == legacy {
 				fallback = legacy
+			} else if target, err := amendmentTargetFromPath(artifact.id); err == nil && target == targetPath {
+				return artifact.id
 			}
 		}
 	}
@@ -1197,7 +1213,11 @@ func (recordType RecordType) String() string {
 }
 
 func amendmentTargetFromPath(artifactPath string) (string, error) {
-	for _, dir := range []string{amendmentDir, legacyAmendmentDir} {
+	dirs := []string{legacyAmendmentDir}
+	for _, root := range backlogroot.CandidateNames {
+		dirs = append(dirs, rootAmendmentDir(root))
+	}
+	for _, dir := range dirs {
 		if rel, ok := strings.CutPrefix(artifactPath, dir+"/"); ok && strings.HasSuffix(rel, ".amendment.json") {
 			_, target, err := canonicalAmendmentTarget("archive/checkpoints/" + strings.TrimSuffix(rel, ".amendment.json"))
 			return target, err
@@ -1214,6 +1234,35 @@ func repairTargetFromPath(artifactPath string) (string, error) {
 	rel := strings.TrimSuffix(strings.TrimPrefix(artifactPath, prefix), ".repair.json")
 	_, target, err := canonicalAmendmentTarget(pathpkg.Join("archive", "checkpoints", rel))
 	return target, err
+}
+
+func resolveCheckpointStore(workspace string) (string, error) {
+	root, err := backlogroot.Resolve(workspace, nil)
+	if err != nil {
+		return "", err
+	}
+	raw, _, err := ops.ReadContainedReviewFile(workspace, filepath.Join(".gsd", "config.yaml"), scanLimits.MaxBytes)
+	if errors.Is(err, os.ErrNotExist) {
+		return root, nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("read established checkpoint store config: %w", err)
+	}
+	var config struct {
+		Backlog struct {
+			Tool      string `yaml:"tool"`
+			Directory string `yaml:"directory"`
+		} `yaml:"backlog"`
+	}
+	if err := yaml.Unmarshal(raw, &config); err != nil {
+		return "", fmt.Errorf("parse established checkpoint store config: %w", err)
+	}
+	if config.Backlog.Tool == "backlogit" && config.Backlog.Directory != "" &&
+		config.Backlog.Directory != filepath.Base(root) {
+		return "", fmt.Errorf("resolved backlog root %q differs from the established root %q",
+			filepath.Base(root), config.Backlog.Directory)
+	}
+	return root, nil
 }
 
 func configuredStrictArchive(workspace string) (bool, error) {

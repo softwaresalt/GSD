@@ -342,7 +342,7 @@ mutated or repaired by this mode.
   auto-deletes non-manifest artifacts; on cascade detection it reverts the
   unintended change and halts.
 * **Single-writer lock.** When invoked from Ship post-merge closure, this skill holds the
-  `.backlogit/queue/{shipment_id}.md` file lock (via the `file-lock` skill) for
+  `.gsd/runtime/reconcile/locks/{shipment_id}.md` file lock (via the `file-lock` skill) for
   the duration of pre-mode → safe-close → post-mode. See lock protocol in the
   Required Protocol section below.
 * **Halt on RECONCILE_FAIL.** Do not proceed to safe-close unless pre-mode
@@ -392,7 +392,9 @@ unchanged for `split` mode.
 ### Pre-Mode
 
 1. **Acquire single-writer lock** (Ship post-merge closure invocations only, not intake):
-   Invoke the `file-lock` skill to acquire `.backlogit/queue/{shipment_id}.md`
+   Ensure the empty, persistent lock target
+   `.gsd/runtime/reconcile/locks/{shipment_id}.md` exists without truncating or
+   replacing an existing target. Invoke the `file-lock` skill to lock that target
    with `scripts/acquire_lock.ps1 <filepath> [-WorkspaceRoot <path>]` or
    `scripts/acquire_lock.sh <filepath> [--workspace-root <path>]`. Capture the
    stdout `LOCK_TOKEN=<token>` line into an in-memory variable only — never echo,
@@ -586,7 +588,7 @@ unchanged for `split` mode.
      restoring. Never commit before the `mode: post` re-run returns `PROCEED`.
 
 6. **Release lock** (acquired in step 1 of pre-mode):
-   Invoke `file-lock` release for `.backlogit/queue/{shipment_id}.md` with
+   Invoke `file-lock` release for `.gsd/runtime/reconcile/locks/{shipment_id}.md` with
    `scripts/release_lock.ps1 <filepath> -Token <token> [-WorkspaceRoot <path>]` or
    `scripts/release_lock.sh <filepath> --token <token> [--workspace-root <path>]`,
    using the token captured in memory at Pre-Mode step 1 (or `LOCK_TOKEN` in

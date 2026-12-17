@@ -32,7 +32,7 @@ func TestCheckpointAmendLifecycleAndIntegrity(t *testing.T) {
 	if !preview.OK {
 		t.Fatalf("U8:CheckpointAmend:preview: %s", preview.Message)
 	}
-	amendmentAbs := filepath.Join(ws, ".gsd", "checkpoints", "amendments", targetRel+".amendment.json")
+	amendmentAbs := filepath.Join(ws, rootAmendmentDir(".backlogit"), targetRel+".amendment.json")
 	if _, err := os.Stat(amendmentAbs); !os.IsNotExist(err) {
 		t.Fatalf("preview wrote amendment: %v", err)
 	}
@@ -49,7 +49,7 @@ func TestCheckpointAmendLifecycleAndIntegrity(t *testing.T) {
 	}
 	report, err := Scan(ws)
 	if err != nil || report.ExitCode() != 0 || len(report.Records) != 1 ||
-		report.Records[0].AmendmentPath != ".gsd/checkpoints/amendments/old/session.json.amendment.json" {
+		report.Records[0].AmendmentPath != ".gsd/checkpoints/amendments/.backlogit/old/session.json.amendment.json" {
 		t.Fatalf("scan did not apply workspace amendment: %+v, %v", report, err)
 	}
 	assertU8Bytes(t, targetAbs, targetBytes)
@@ -170,8 +170,31 @@ func TestCheckpointAmendSupersedesLegacyReadOnly(t *testing.T) {
 	assertU8Bytes(t, legacy, legacyBytes)
 	rep, err := Scan(ws)
 	if err != nil || rep.ExitCode() != 0 || len(rep.Records) != 1 ||
-		rep.Records[0].NormalizedStatus != "abandoned" || rep.Records[0].AmendmentPath != amendmentDir+"/legacy.json.amendment.json" {
+		rep.Records[0].NormalizedStatus != "abandoned" || rep.Records[0].AmendmentPath != rootAmendmentDir(".backlogit")+"/legacy.json.amendment.json" {
 		t.Fatalf("superseding amendment not selected: %+v, %v", rep, err)
+	}
+	writeU8File(t, legacy, append(append([]byte(nil), legacyBytes...), '\n'))
+	rep, err = Scan(ws)
+	if err != nil || rep.ExitCode() != ScanExitBlocking {
+		t.Fatalf("divergent historical predecessor did not block: %+v, %v", rep, err)
+	}
+	if outcome := Amend(t.Context(), ws, req); outcome.OK {
+		t.Fatal("apply accepted conflicting historical predecessor")
+	}
+
+	t.Setenv("BACKLOGIT_WORKSPACE_DIR", ".backlog")
+	writeU8File(t, filepath.Join(ws, ".backlog", targetPath), readU8File(t, target))
+	rep, err = Scan(ws)
+	if err != nil || rep.ExitCode() != 0 || len(rep.Amendments) != 0 ||
+		len(rep.Records) != 1 || rep.Records[0].AmendmentPath != "" {
+		t.Fatalf("amendments from another root leaked into scan: %+v, %v", rep, err)
+	}
+	writeU8File(t, filepath.Join(ws, ".gsd", "config.yaml"), []byte("backlog:\n  tool: backlogit\n  directory: .backlogit\n"))
+	if _, err = Scan(ws); err == nil {
+		t.Fatal("environment override switched away from the established root")
+	}
+	if outcome := Amend(t.Context(), ws, req); outcome.OK {
+		t.Fatal("amend accepted an override of the established root")
 	}
 }
 

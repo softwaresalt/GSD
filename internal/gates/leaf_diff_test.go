@@ -43,6 +43,24 @@ func TestLeafDiff_ParentClaimWritesBeforeSnapshotCauseZeroFalseHalts(t *testing.
 	}
 }
 
+func TestLeafDiffRejectsEmptySecondBacklogRoot(t *testing.T) {
+	dir := wtRepo(t)
+	pre, err := CaptureLeafDispatchSnapshot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, ".backlog"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	delta, err := ComputeLeafDelta(dir, pre)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if check := VerifyLeafSurfaceBounds(delta, []string{".backlog"}, true); check.Status != "blocked" {
+		t.Fatalf("empty second backlog root was allowed: %+v (delta=%+v)", check, delta)
+	}
+}
+
 func TestLeafDiffBacklogIsForbiddenEvenIfAllowlisted(t *testing.T) {
 	dir := wtRepo(t)
 	cfWrite(t, dir, ".gitignore", ".backlogit/runtime/\n")

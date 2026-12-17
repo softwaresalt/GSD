@@ -243,7 +243,7 @@ func TestReviewFixAmendPublicationRollsBackWhenTargetChanges(t *testing.T) {
 	if result.OK || !changedTarget {
 		t.Fatalf("target change at publication was accepted: %+v", result)
 	}
-	amendmentPath := filepath.Join(ws, amendmentDir, "race.json.amendment.json")
+	amendmentPath := filepath.Join(ws, rootAmendmentDir(".backlogit"), "race.json.amendment.json")
 	if _, err := os.Stat(amendmentPath); !os.IsNotExist(err) {
 		t.Fatalf("stale amendment survived failed publication: %v", err)
 	}
@@ -263,7 +263,7 @@ func TestReviewFixFailedSupersessionRestoresPredecessorAmendment(t *testing.T) {
 	if result := Amend(t.Context(), ws, req); !result.OK {
 		t.Fatalf("seed amendment failed: %s", result.Message)
 	}
-	amendmentPath := filepath.Join(ws, amendmentDir, "rollback.json.amendment.json")
+	amendmentPath := filepath.Join(ws, rootAmendmentDir(".backlogit"), "rollback.json.amendment.json")
 	predecessor := readU8File(t, amendmentPath)
 
 	originalHook := testHookBeforeAmendPublication
@@ -333,7 +333,7 @@ func TestReviewFixAmendSupersessionPreservesOriginalAcrossRepair(t *testing.T) {
 	if result := Amend(t.Context(), ws, req); !result.OK {
 		t.Fatalf("repair-continuous supersede failed: %s", result.Message)
 	}
-	amendmentPath := filepath.Join(ws, amendmentDir, "supersede.json.amendment.json")
+	amendmentPath := filepath.Join(ws, rootAmendmentDir(".backlogit"), "supersede.json.amendment.json")
 	var record AmendmentRecord
 	if err := json.Unmarshal(readU8File(t, amendmentPath), &record); err != nil {
 		t.Fatal(err)
@@ -526,7 +526,7 @@ func TestCycle3CASNoopRevalidatesDecisionEvidenceUnderLock(t *testing.T) {
 	if result := Amend(t.Context(), ws, req); !result.OK {
 		t.Fatalf("seed amendment: %s", result.Message)
 	}
-	amendmentAbs := filepath.Join(ws, amendmentDir, "noop-lock.json.amendment.json")
+	amendmentAbs := filepath.Join(ws, rootAmendmentDir(".backlogit"), "noop-lock.json.amendment.json")
 	predecessor := readU8File(t, amendmentAbs)
 
 	oldHook := testHookBeforeAmendPublication
@@ -606,7 +606,7 @@ func TestCycle3CASRevalidatesExpectedRepairAbsence(t *testing.T) {
 	if result.OK || !injected {
 		t.Fatalf("expected-absent repair attestation was not revalidated: %+v", result)
 	}
-	amendment := filepath.Join(ws, amendmentDir, "repair-absence.json.amendment.json")
+	amendment := filepath.Join(ws, rootAmendmentDir(".backlogit"), "repair-absence.json.amendment.json")
 	if _, err := os.Stat(amendment); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("stale amendment was published: %v", err)
 	}
@@ -877,7 +877,7 @@ func TestCycle3SupersessionUsesScanEquivalentPredecessorValidation(t *testing.T)
 	if result := Amend(t.Context(), ws, req); !result.OK {
 		t.Fatalf("seed amendment: %s", result.Message)
 	}
-	amendmentAbs := filepath.Join(ws, amendmentDir, "predecessor.json.amendment.json")
+	amendmentAbs := filepath.Join(ws, rootAmendmentDir(".backlogit"), "predecessor.json.amendment.json")
 	var predecessor AmendmentRecord
 	if err := json.Unmarshal(readU8File(t, amendmentAbs), &predecessor); err != nil {
 		t.Fatal(err)

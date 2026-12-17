@@ -157,6 +157,33 @@ func RunCloseBundle(ctx context.Context, opts CloseBundleOptions) CascadeCloseOu
 		if outcome, handled := resumePendingSafeCloseTransition(ctx, opts); handled {
 			return outcome
 		}
+		if opts.NativeShipOnly {
+			path, err := BuildEvidencePath(opts.Workspace, opts.ShipmentID, opts.FeatureID)
+			if err != nil {
+				return closeBundleFailure(ExitInput, err)
+			}
+			record, _, exists, err := ReadAndVerifyPairEvidenceRecord(path, opts.ShipmentID, opts.FeatureID)
+			if exists && err != nil {
+				return closeBundleFailure(ExitLocked, err)
+			}
+			if exists && hasRecoverableCascadeTransition(record) {
+				lock, err := AcquirePairLock(opts.Workspace, opts.ShipmentID, opts.FeatureID, opts.RunID, "cascade_session_recovery")
+				if err != nil {
+					code, message := pairLockFailure(err)
+					return closeBundleFailure(code, errors.New(message))
+				}
+				defer lock.Release()
+				record, _, exists, err := ReadAndVerifyPairEvidenceRecord(path, opts.ShipmentID, opts.FeatureID)
+				if err != nil || !exists || !hasRecoverableCascadeTransition(record) {
+					return closeBundleFailure(ExitLocked, errors.New("recoverable cascade evidence changed while acquiring the pair lock"))
+				}
+				return resumePendingCascadeTransition(RunCascadeCloseOptions{
+					Workspace: opts.Workspace, ShipmentID: opts.ShipmentID, FeatureID: opts.FeatureID,
+					MergeSHA: opts.MergeSHA, ClosureMode: opts.ClosureMode, LastCodeAffectingHead: opts.LastCodeAffectingHead,
+					SessionTransitionFunc: opts.SessionTransitionFunc,
+				}, path, record)
+			}
+		}
 	}
 	if err := verifyCloseBundleAdmission(opts); err != nil {
 		return closeBundleFailureAt(ExitInput, err.Error(), "pre_close")
@@ -431,19 +458,14 @@ func runSafeCloseBundle(ctx context.Context, opts CloseBundleOptions, classifica
 	if err := verifyArchiveDeletionBound(ctx, execFn, opts.Workspace); err != nil {
 		return fail(err)
 	}
-	appliedDeliberations, err := gates.ApplyBacklogitDeliberationPlan(ctx, opts.Workspace, storageRoot, resolved.Path, delibPlan, execFn)
-	if err != nil {
-		return fail(fmt.Errorf("apply linked deliberation dispositions: %w", err))
-	}
 	if err := verifySafeCloseFinalState(opts, storageRoot, members, preClose); err != nil {
 		return fail(err)
 	}
 	record["phase"] = "post_close"
 	record["mutation_state"] = "complete"
 	record["post_close"] = map[string]any{
-		"postcondition_verdict":           "pass",
-		"session_transition":              "pending",
-		"linked_deliberation_disposition": appliedDeliberations.ToMap(),
+		"postcondition_verdict": "pass",
+		"session_transition":    "pending",
 		"bundle": map[string]any{
 			"verification_mode": "safe_close_verify_after_each",
 			"operations":        operation,

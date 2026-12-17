@@ -264,7 +264,8 @@ Classify by path and filename suffix before JSON schema validation:
   `<backlog_root>/archive/checkpoints/*.json` contain checkpoint records;
 * `<backlog_root>/archive/checkpoints/*.disposition.json` contains disposition
   sidecars and never contributes to checkpoint `total`;
-* `.gsd/checkpoints/amendments/*.amendment.json` contains new amendment records;
+* `.gsd/checkpoints/amendments/<backlog_root_name>/` contains new amendment records
+  bound to that workspace's established root;
   `<backlog_root>/archive/checkpoint-amendments/` is historical and read-only;
 * `<backlog_root>/archive/checkpoint-repairs/*.repair.json` contains repair
   attestations.
@@ -335,7 +336,7 @@ Use `gsd checkpoint amend` only for an original target under
 or recognized. The amendment overlay itself must project a terminal status.
 Live `checkpoints/` targets remain forbidden. The operation is CLI-only (`MCP: false`): `--preview`
 is non-mutating, `--apply` writes an append-only
-`.gsd/checkpoints/amendments/*.amendment.json`, and `--supersede` is permitted
+`.gsd/checkpoints/amendments/<backlog_root_name>/`, and `--supersede` is permitted
 only with `--apply` for an explicit replacement chain. Re-applying identical
 amendments is idempotent. The amendment auto-computes and binds the original target's
 raw-byte SHA-256, records its source schema and terminal projection, and must

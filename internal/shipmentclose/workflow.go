@@ -1135,6 +1135,9 @@ func RunCascadeClose(opts RunCascadeCloseOptions) CascadeCloseOutcome {
 		"argv_match":          true,
 		"pre_close":           preClose,
 	}
+	if opts.ApplyLinkedDispositions {
+		invokingRecord["linked_disposition_pending"] = true
+	}
 	applyClosureIdentity(invokingRecord, opts.ClosureMode, commandSHA, supersedesRunID)
 	if err := checkCascadeFinalSizeBudget(evPath, invokingRecord, preClose, cascadeFinalOverheadEstimate); err != nil {
 		return CascadeCloseOutcome{ExitCode: ExitInput, Message: err.Error(), Failures: []string{err.Error()}}
@@ -1333,7 +1336,7 @@ func executeSupervisedClose(s cascadeRunState) CascadeCloseOutcome {
 
 	var applied *gates.DispositionPlanResult
 	if !timedOut && rc == 0 && bundle.Passed && opts.ApplyLinkedDispositions {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeout)*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), time.Duration(SupervisionMarginSeconds/2)*time.Second)
 		result, err := gates.ApplyBacklogitDeliberationPlan(ctx, opts.Workspace, storageRoot, opts.Resolved.Path, delibPlan, ops.ExecFixedArgv)
 		cancel()
 		applied = &result
@@ -2144,6 +2147,13 @@ func RecoverCascadeClose(workspaceRoot, shipmentID, featureID string, opts Recov
 			Action:               strPtr("rerun_close_bundle_with_session_transition"),
 			DryRun:               opts.DryRun,
 			Failures:             postCloseFailures(rec),
+		}
+	}
+	if rec["phase"] == "invoking" && rec["linked_disposition_pending"] == true {
+		msg := "native close may still require linked deliberation disposition; shipment archival alone cannot prove completion"
+		return CascadeCloseOutcome{
+			ExitCode: ExitRecoveryRefused, Message: msg, EvidencePath: strPtr(evPath), JournalPath: strPtr(jDir),
+			DryRun: opts.DryRun, Failures: []string{msg},
 		}
 	}
 	if rec["phase"] != "invoking" {

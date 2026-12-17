@@ -173,18 +173,16 @@ func TestShipRealBacklogitLifecycle(t *testing.T) {
 	if err != nil || closedLease.Phase != session.PhaseInBranchClosed || closedLease.AnchorSHA != head {
 		t.Fatalf("closed lease = %+v, %v", closedLease, err)
 	}
-	archived := map[string]string{shipment: "shipped", feature: "done", task: "done", delib: "done"}
+	archived := map[string]string{shipment: "shipped", feature: "done", task: "done"}
 	for id, status := range archived {
 		if loc, _, fm := gates.LocateItemFile(root, id); loc != "archive" || fm["archived_status"] != status {
 			t.Fatalf("%s: location=%s archived_status=%v, want archive/%s", id, loc, fm["archived_status"], status)
 		}
 		requireText(backlog("get", id, "--format", "json"), `"archived_status": "`+status+`"`)
 	}
-	repair, err := gates.ApplyLinkedDeliberationDispositions(ws, shipment, "accepted", false, "")
-	if err != nil || repair.AppliedCount != 1 {
-		t.Fatalf("native archived deliberation repair: %+v, %v", repair, err)
+	if loc, _, fm := gates.LocateItemFile(root, delib); loc != "queue" || fm["status"] != "queued" {
+		t.Fatalf("dependency-only deliberation was modified by close: location=%s, status=%v", loc, fm["status"])
 	}
-	requireText(backlog("get", delib, "--format", "json"), `"archived_status": "accepted"`)
 	index := backlog("query", "SELECT id FROM items WHERE status = 'archived'")
 	for id := range archived {
 		requireText(index, id)

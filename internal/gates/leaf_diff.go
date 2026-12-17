@@ -133,7 +133,7 @@ func PartitionLeafBaselineState(pre *LeafDispatchSnapshot, callerOperationalPath
 		return false
 	}
 	for name, state := range pre.Paths {
-		if state.StatusCode == "" {
+		if state.StatusCode == "" || state.FileMode.IsDir() {
 			continue
 		}
 		if isCallerOperational(name) {
@@ -152,7 +152,7 @@ func PartitionLeafBaselineState(pre *LeafDispatchSnapshot, callerOperationalPath
 	return preservedTracked, preservedUntracked, callerOperational
 }
 
-const leafObservationScope = "git-index-status-and-backlog/v2"
+const leafObservationScope = "git-index-status-and-backlog/v3"
 
 func captureLeafDispatchSnapshot(workspace string, requireCleanGitlinks bool) (*LeafDispatchSnapshot, error) {
 	root, err := filepath.Abs(workspace)
@@ -326,6 +326,11 @@ func captureLeafDispatchSnapshot(workspace string, requireCleanGitlinks bool) (*
 			return nil, err
 		}
 		if state.IndexMode == "160000" && info.IsDir() && !isReparsePoint(info) {
+			snapshot.Paths[name] = state
+			continue
+		}
+		if backlogroot.IsStoragePath(name) && info.IsDir() && !isReparsePoint(info) && state.IndexMode == "" {
+			state.Exists, state.FileMode = true, info.Mode()
 			snapshot.Paths[name] = state
 			continue
 		}
@@ -504,7 +509,7 @@ func addLeafBacklogPaths(workspace string, snapshot *LeafDispatchSnapshot) error
 					return fmt.Errorf("unsafe backlog observation directory %q: %v", dir, err)
 				}
 			}
-			if err != nil || entry.IsDir() {
+			if err != nil {
 				return err
 			}
 			rel, err := filepath.Rel(workspace, full)

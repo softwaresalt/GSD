@@ -33,6 +33,10 @@ const (
 	legacyAmendmentDir = "archive/checkpoint-amendments"
 )
 
+func rootAmendmentDir(root string) string {
+	return pathpkg.Join(amendmentDir, filepath.Base(root))
+}
+
 var testHookBeforeAmendPublication func()
 
 // AmendmentOverlay is the terminal compatibility projection authored by Amend.
@@ -108,7 +112,7 @@ func Amend(ctx context.Context, workspace string, req AmendRequest) ops.Operatio
 	if err != nil {
 		return refuse(CodePathRejected, "%v", err)
 	}
-	root, err := backlogroot.Resolve(workspace, nil)
+	root, err := resolveCheckpointStore(workspace)
 	if err != nil {
 		return refuse(CodePathRejected, "checkpoint store unavailable: %v", err)
 	}
@@ -159,7 +163,7 @@ func Amend(ctx context.Context, workspace string, req AmendRequest) ops.Operatio
 		Reason:                  req.Reason,
 		Note:                    req.Note,
 	}
-	amendmentRel := pathpkg.Join(amendmentDir, targetRel+".amendment.json")
+	amendmentRel := pathpkg.Join(rootAmendmentDir(root), targetRel+".amendment.json")
 	legacyRel := pathpkg.Join(legacyAmendmentDir, targetRel+".amendment.json")
 	if _, err := encodeAndValidateAmendment(workspace, record); err != nil {
 		return refuse(string(TokenAmendmentIntegrityFailed), "authored amendment is invalid: %v", err)
@@ -199,6 +203,9 @@ func Amend(ctx context.Context, workspace string, req AmendRequest) ops.Operatio
 			if !req.Supersede {
 				return nil, false, errors.New("different amendment already exists; supersede is required")
 			}
+			if legacyExists && existingRecord.SupersedesAmendmentSHA256 == sha256Hex(legacy) {
+				return nil, false, errors.New("cannot supersede a current amendment while its historical predecessor remains present")
+			}
 			candidate.AppliedAtUTC = appliedAt
 			candidate.SupersedesAmendmentSHA256 = sha256Hex(existing)
 		}
@@ -213,6 +220,11 @@ func Amend(ctx context.Context, workspace string, req AmendRequest) ops.Operatio
 		existing, exists, err := readOptionalAmendment(workspace, amendmentRel)
 		if err != nil {
 			return refuse(CodePathRejected, "existing amendment rejected: %v", err)
+		}
+		if exists && legacyExists {
+			if current, err := decodeAndValidateAmendment(workspace, req.TargetPath, existing); err != nil || current.SupersedesAmendmentSHA256 != sha256Hex(legacy) {
+				return refuse(string(TokenAmendmentIntegrityFailed), "conflicting historical and current amendments: missing verified supersession")
+			}
 		}
 		useLegacy := !exists && legacyExists
 		if useLegacy {
@@ -271,6 +283,11 @@ func Amend(ctx context.Context, workspace string, req AmendRequest) ops.Operatio
 		AdditionalGuardAbsent: guardAbsent,
 	}, func(pre ops.FilePreState) ([]byte, error) {
 		existing, exists := pre.RawBytes, pre.Exists
+		if exists && legacyExists {
+			if current, err := decodeAndValidateAmendment(workspace, req.TargetPath, existing); err != nil || current.SupersedesAmendmentSHA256 != sha256Hex(legacy) {
+				return nil, errors.New("conflicting historical and current amendments: missing verified supersession")
+			}
+		}
 		useLegacy := !exists && legacyExists
 		if useLegacy {
 			existing, exists = legacy, true
