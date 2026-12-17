@@ -275,25 +275,25 @@ func TestInspectAndDryRunDoNotExecutePackBinaries(t *testing.T) {
 func TestBootstrapPlanExecutionUsesFrozenRuntimeDistribution(t *testing.T) {
 	ws := t.TempDir()
 	custom := RuntimeDistribution{
-		Repo:                "example.invalid/backlogit",
-		BinaryName:          "backlogit",
+		Repo:                "example.invalid/kbdb",
+		BinaryName:          "kbdb",
 		MinSupportedVersion: "9.9.9",
 		BaselineTag:         "v9.9.9",
 		ArchiveFormat:       "raw",
 		AssetPatterns: map[string][]string{
-			runtime.GOOS + "/" + runtime.GOARCH: {"backlogit-" + runtime.GOOS + "-" + runtime.GOARCH},
+			runtime.GOOS + "/" + runtime.GOARCH: {"kbdb-" + runtime.GOOS + "-" + runtime.GOARCH},
 		},
-		BaselineSHA256: map[string]string{"backlogit": strings.Repeat("a", 64)},
+		BaselineSHA256: map[string]string{"kbdb": strings.Repeat("a", 64)},
 	}
 	inspection := &WorkspaceInspection{
 		SchemaVersion: "1.0.0",
 		Workspace:     ws,
 		PackRegistry: []registryEntry{{
-			ID: "backlogit", DefaultInPreset: []string{"full"}, RuntimeDistribution: &custom,
+			ID: "kbdb", DefaultInPreset: []string{"full"}, RuntimeDistribution: &custom,
 		}},
 	}
 	opts := InstallOptions{
-		Workspace: ws, Preset: "full", Register: "none", Packs: "backlogit", Offline: true,
+		Workspace: ws, Preset: "full", Register: "none", Packs: "kbdb", Offline: true,
 	}
 	plan, code, err := BuildBootstrapPlan(context.Background(), inspection, opts, NonInteractiveChecklistPrompter{})
 	if err != nil || code != ExitOK {
@@ -302,6 +302,74 @@ func TestBootstrapPlanExecutionUsesFrozenRuntimeDistribution(t *testing.T) {
 	_, err = ProvisionSelectedPackBinaries(context.Background(), ws, plan.installOptions(), plan.SelectedPacks)
 	if err == nil || !strings.Contains(err.Error(), "minimum 9.9.9") {
 		t.Fatalf("execution did not use frozen distribution: %v", err)
+	}
+}
+
+func TestBacklogitBootstrapPlanAndProvisioning(t *testing.T) {
+	for _, name := range []string{"reject-incompatible", "seal-compiled", "skip-incompatible"} {
+		t.Run(name, func(t *testing.T) {
+			ws := t.TempDir()
+			custom := compiledBacklogitDistribution()
+			skip := name == "skip-incompatible"
+			if name != "seal-compiled" {
+				custom.BaselineTag = "v1.12.0"
+			} else {
+				custom.MinSupportedVersion = "9.9.9"
+				custom.AssetPatterns = nil
+				custom.BaselineSHA256 = nil
+			}
+			opts := InstallOptions{Workspace: ws, Preset: "full", Register: "none", Packs: "backlogit", Offline: true, SkipPackBinaries: skip}
+			inspection := &WorkspaceInspection{
+				SchemaVersion: "1.0.0",
+				Workspace:     ws,
+				PackRegistry:  []registryEntry{{ID: "backlogit", RuntimeDistribution: custom}},
+			}
+			plan, code, err := BuildBootstrapPlan(t.Context(), inspection, opts, NonInteractiveChecklistPrompter{})
+			if name == "reject-incompatible" {
+				if plan != nil || code != ExitBootstrap || err == nil || !strings.Contains(err.Error(), "Backlogit distribution must use") {
+					t.Fatalf("planning did not reject incompatible Backlogit before activation: code=%d err=%v", code, err)
+				}
+				if _, statErr := os.Stat(filepath.Join(ws, ".bin")); !errors.Is(statErr, os.ErrNotExist) {
+					t.Fatalf("rejected plan wrote workspace binaries: %v", statErr)
+				}
+				return
+			}
+			if plan == nil || code != ExitOK || err != nil {
+				t.Fatalf("planning rejected %s: code=%d err=%v", name, code, err)
+			}
+			if got := plan.RuntimeDistribution["backlogit"]; !reflect.DeepEqual(got, *compiledBacklogitDistribution()) {
+				t.Errorf("plan did not seal compiled Backlogit distribution: %+v", got)
+			}
+			if name == "seal-compiled" {
+				_, err = ProvisionSelectedPackBinaries(t.Context(), ws, plan.installOptions(), plan.SelectedPacks)
+				if err == nil || !strings.Contains(err.Error(), "minimum 1.13.0") {
+					t.Fatalf("planned execution did not use the sealed baseline: %v", err)
+				}
+				opts.planned = &BootstrapPlan{RuntimeDistribution: map[string]RuntimeDistribution{"backlogit": *custom}}
+				_, err = ProvisionSelectedPackBinaries(t.Context(), ws, opts, plan.SelectedPacks)
+				if err == nil || !strings.Contains(err.Error(), "minimum 1.13.0") {
+					t.Fatalf("direct execution did not use the compiled baseline: %v", err)
+				}
+			}
+			if skip {
+				binary := filepath.Join(ws, ".bin", platformPackExecutableName("backlogit"))
+				if err := os.Mkdir(filepath.Dir(binary), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(binary, []byte("do not probe this binary"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				reports, err := ProvisionSelectedPackBinaries(t.Context(), ws, plan.installOptions(), plan.SelectedPacks)
+				if err != nil || len(reports) != 1 || reports[0].Action != "skip-pack-binaries" || reports[0].BinaryPath != binary {
+					t.Fatalf("operator-managed plan did not skip without probing: %+v, %v", reports, err)
+				}
+				opts.planned = &BootstrapPlan{RuntimeDistribution: map[string]RuntimeDistribution{"backlogit": *custom}}
+				reports, err = ProvisionSelectedPackBinaries(t.Context(), ws, opts, plan.SelectedPacks)
+				if err != nil || len(reports) != 1 || reports[0].Action != "skip-pack-binaries" || reports[0].BinaryPath != binary {
+					t.Fatalf("direct provisioning did not honor the opt-out with incompatible acquisition metadata: %+v, %v", reports, err)
+				}
+			}
+		})
 	}
 }
 

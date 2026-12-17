@@ -176,6 +176,23 @@ func compiledBacklogitDistribution() *RuntimeDistribution {
 	}
 }
 
+func effectivePackDistribution(packID string, dist *RuntimeDistribution, skip bool) (*RuntimeDistribution, error) {
+	if packID != "backlogit" {
+		return dist, nil
+	}
+	certified := compiledBacklogitDistribution()
+	if skip {
+		// The opt-out still needs safe lookup, not the acquisition catalog.
+		return certified, nil
+	}
+	if dist == nil || dist.Repo != certified.Repo || dist.BinaryName != certified.BinaryName ||
+		dist.BaselineTag != certified.BaselineTag || dist.ArchiveFormat != certified.ArchiveFormat {
+		return nil, fmt.Errorf("Backlogit distribution must use %s@%s and the published %s binary", certified.Repo, certified.BaselineTag, certified.BinaryName)
+	}
+	// Compatible registry identities cannot replace the sealed platform/digest catalog.
+	return certified, nil
+}
+
 func packRegistryForExecution(opts InstallOptions, selectedPacks []string) ([]registryEntry, error) {
 	if opts.planned == nil {
 		return loadPackRegistry(opts.HomePath)
@@ -273,14 +290,9 @@ func ProvisionSelectedPackBinaries(ctx context.Context, workspace string, opts I
 		if !ok {
 			return nil, fmt.Errorf("selected capability pack %q is not in the runtime registry", selected)
 		}
-		dist := entry.RuntimeDistribution
-		if packID == "backlogit" {
-			certified := compiledBacklogitDistribution()
-			if dist == nil || dist.Repo != certified.Repo || dist.BinaryName != certified.BinaryName ||
-				dist.BaselineTag != certified.BaselineTag || dist.ArchiveFormat != certified.ArchiveFormat {
-				return nil, fmt.Errorf("Backlogit distribution must use %s@%s and the published %s binary", certified.Repo, certified.BaselineTag, certified.BinaryName)
-			}
-			dist = certified
+		dist, err := effectivePackDistribution(packID, entry.RuntimeDistribution, opts.SkipPackBinaries)
+		if err != nil {
+			return nil, err
 		}
 		if dist == nil {
 			reports = append(reports, ProvisionedBinaryReport{Pack: packID, Action: "no-runtime-distribution"})

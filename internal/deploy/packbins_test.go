@@ -23,6 +23,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/softwaresalt/GSD/internal/backlogexec"
 	"github.com/softwaresalt/GSD/internal/jsonschema"
 	"github.com/softwaresalt/GSD/internal/ops"
 	"github.com/softwaresalt/GSD/internal/version"
@@ -174,19 +175,71 @@ func TestProvisionSelectedPackBinariesBacklogitAdmission(t *testing.T) {
 	}
 }
 
+func deployTestBacklogitAsset(ctx context.Context, explicit string) ([]byte, error) {
+	explicit = strings.TrimSpace(explicit)
+	if explicit == "" {
+		return fakePlatformExecutableBytes(runtime.GOOS), nil
+	}
+	root, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		return nil, fmt.Errorf("GSD_TEST_BACKLOGIT checkout root: %w", err)
+	}
+	relative := explicit
+	if !filepath.IsAbs(explicit) {
+		if !filepath.IsLocal(explicit) {
+			return nil, fmt.Errorf("GSD_TEST_BACKLOGIT %q must be absolute or checkout-relative", explicit)
+		}
+	} else {
+		relative, err = filepath.Rel(root, explicit)
+		if err != nil || !filepath.IsLocal(relative) {
+			relative = ""
+		}
+	}
+	if relative != "" {
+		candidate, found, err := safePackCandidate(root, relative)
+		if err != nil {
+			return nil, fmt.Errorf("GSD_TEST_BACKLOGIT %q: %w", explicit, err)
+		}
+		if !found {
+			return nil, fmt.Errorf("GSD_TEST_BACKLOGIT %s: %w", filepath.Join(root, relative), os.ErrNotExist)
+		}
+		explicit = candidate
+	}
+	info, err := os.Lstat(explicit)
+	if err != nil {
+		return nil, fmt.Errorf("GSD_TEST_BACKLOGIT %s: %w", explicit, err)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("GSD_TEST_BACKLOGIT %s is not a regular file", explicit)
+	}
+	if err := ValidateExecutableHeader(explicit, runtime.GOOS); err != nil {
+		return nil, fmt.Errorf("GSD_TEST_BACKLOGIT %s: %w", explicit, err)
+	}
+	if backlogexec.CloseBaselineSupported() {
+		version, commit, err := probeInstalledBacklogit(ctx, filepath.Dir(explicit), explicit)
+		if err != nil {
+			return nil, fmt.Errorf("GSD_TEST_BACKLOGIT %s: %w", explicit, err)
+		}
+		if err := backlogexec.VerifyCloseBaseline(version, commit); err != nil {
+			return nil, fmt.Errorf("GSD_TEST_BACKLOGIT %s: %w", explicit, err)
+		}
+	}
+	raw, err := os.ReadFile(explicit)
+	if err != nil {
+		return nil, fmt.Errorf("GSD_TEST_BACKLOGIT %s: %w", explicit, err)
+	}
+	return raw, nil
+}
+
 func TestProvisionSelectedPackBinariesVerifiesDownloadAndScopesToken(t *testing.T) {
 	assetName := "backlogit-" + runtime.GOOS + "-" + runtime.GOARCH
 	assetFileName := assetName
 	if runtime.GOOS == "windows" {
 		assetFileName += ".exe"
 	}
-	assetRaw := fakePlatformExecutableBytes(runtime.GOOS)
-	if fixture := os.Getenv("GSD_TEST_BACKLOGIT"); fixture != "" && filepath.IsAbs(fixture) {
-		var err error
-		assetRaw, err = os.ReadFile(fixture)
-		if err != nil {
-			t.Fatal(err)
-		}
+	assetRaw, err := deployTestBacklogitAsset(t.Context(), os.Getenv("GSD_TEST_BACKLOGIT"))
+	if err != nil {
+		t.Fatal(err)
 	}
 	sum := sha256.Sum256(assetRaw)
 	digest := "sha256:" + fmt.Sprintf("%x", sum[:])
@@ -281,6 +334,38 @@ func main() {
 	}
 	if !redirected.Load() || sinkSawAuth.Load() {
 		t.Fatalf("redirect=%v sink saw Authorization=%v", redirected.Load(), sinkSawAuth.Load())
+	}
+}
+
+func TestDeployTestBacklogitAssetExplicitPaths(t *testing.T) {
+	root, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	relative := filepath.Join(".gsd", "runtime", "successor-a", "missing-deploy-fixture")
+	if _, err := deployTestBacklogitAsset(t.Context(), relative); err == nil || !strings.Contains(err.Error(), "GSD_TEST_BACKLOGIT") || !strings.Contains(err.Error(), filepath.Join(root, relative)) {
+		t.Fatalf("explicit relative fixture was not resolved from checkout root: %v", err)
+	}
+	for _, path := range []string{"go.mod", filepath.Join("..", "outside"), filepath.Join(t.TempDir(), "missing")} {
+		if _, err := deployTestBacklogitAsset(t.Context(), path); err == nil || !strings.Contains(err.Error(), "GSD_TEST_BACKLOGIT") {
+			t.Fatalf("invalid explicit fixture %q was silently replaced: %v", path, err)
+		}
+	}
+	invalid := filepath.Join(t.TempDir(), "invalid")
+	if err := os.WriteFile(invalid, []byte("not an executable"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := deployTestBacklogitAsset(t.Context(), invalid); err == nil || !strings.Contains(err.Error(), "GSD_TEST_BACKLOGIT") {
+		t.Fatalf("invalid executable fixture was silently replaced: %v", err)
+	}
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(invalid, link); err == nil {
+		if _, err := deployTestBacklogitAsset(t.Context(), link); err == nil || !strings.Contains(err.Error(), "GSD_TEST_BACKLOGIT") {
+			t.Fatalf("symlinked explicit fixture was not rejected: %v", err)
+		}
+	}
+	if got, err := deployTestBacklogitAsset(t.Context(), ""); err != nil || !bytes.Equal(got, fakePlatformExecutableBytes(runtime.GOOS)) {
+		t.Fatalf("absent fixture did not use the fake negative path: %v", err)
 	}
 }
 
@@ -437,6 +522,10 @@ func TestProvisionSelectedPackBinariesRefusesTrackedCandidate(t *testing.T) {
 			_, err := ProvisionSelectedPackBinaries(context.Background(), ws, InstallOptions{Offline: true}, []string{tc.pack})
 			if err == nil || !strings.Contains(err.Error(), "tracked-binary refused") {
 				t.Fatalf("tracked pack binary error=%v", err)
+			}
+			_, err = ProvisionSelectedPackBinaries(context.Background(), ws, InstallOptions{Offline: true, SkipPackBinaries: true}, []string{tc.pack})
+			if err == nil || !strings.Contains(err.Error(), "tracked-binary refused") {
+				t.Fatalf("skip ignored tracked pack binary: %v", err)
 			}
 		})
 	}

@@ -602,7 +602,11 @@ func BuildBootstrapPlan(ctx context.Context, inspection *WorkspaceInspection, op
 			return nil, ExitScaffold, fmt.Errorf("selected pack %q is absent from the frozen registry", pack)
 		}
 		if entry.RuntimeDistribution != nil {
-			runtimeDistributions[pack] = cloneRuntimeDistribution(*entry.RuntimeDistribution)
+			dist, err := effectivePackDistribution(pack, entry.RuntimeDistribution, opts.SkipPackBinaries)
+			if err != nil {
+				return nil, ExitBootstrap, err
+			}
+			runtimeDistributions[pack] = cloneRuntimeDistribution(*dist)
 		} else if pack != "testdrive" {
 			return nil, ExitBootstrap, fmt.Errorf("selected pack %q is missing runtime_distribution", pack)
 		}
