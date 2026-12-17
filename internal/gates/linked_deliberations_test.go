@@ -1,12 +1,15 @@
 package gates
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/softwaresalt/GSD/internal/ops"
 )
 
 func TestDiscoverLinkedDeliberationsSourceDeliberationID(t *testing.T) {
@@ -475,6 +478,87 @@ func TestFileOnlyDeliberationDispositionsIgnoreLeftoverBacklogit(t *testing.T) {
 	plan, err := ApplyLinkedDeliberationDispositions(f.ws, "090-S", "", false, "")
 	if err != nil || plan.AppliedCount != 1 {
 		t.Fatalf("configured file-only adapter was not used: %+v, %v", plan, err)
+	}
+}
+
+func TestBacklogitDeliberationPlanCommandsAndFailure(t *testing.T) {
+	tests := []struct {
+		name, action, location, current, target, observed string
+		failAt                                            int
+		want                                              [][]string
+	}{
+		{"queued legacy label", "transition_and_archive", "queue", "queued", "Harvested", "done", 0, [][]string{
+			{"move", "100-DL", "--status", "active"}, {"move", "100-DL", "--status", "done"}, {"archive", "100-DL"},
+		}},
+		{"terminal", "transition_and_archive", "queue", "accepted", "Harvested", "accepted", 0,
+			[][]string{{"archive", "100-DL"}}},
+		{"repair", "repair_archived_metadata", "archive", "archived", "rejected", "rejected", 0,
+			[][]string{{"reconcile", "100-DL", "--target-status", "rejected", "--actor", "ship", "--reason", "fixture reason"}}},
+		{"partial transition", "transition_and_archive", "queue", "queued", "done", "", 2,
+			[][]string{{"move", "100-DL", "--status", "active"}, {"move", "100-DL", "--status", "done"}}},
+		{"incorrect archive result", "transition_and_archive", "queue", "accepted", "accepted", "done", 0,
+			[][]string{{"archive", "100-DL"}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newDLFixture(t)
+			f.item(tt.location, "100-DL", "deliberation", tt.current, "", "")
+			entries := []DeliberationDispositionEntry{{
+				DeliberationID: "100-DL", Action: tt.action, Location: tt.location,
+				CurrentStatus: tt.current, TargetStatus: tt.target, Reason: "fixture reason",
+			}}
+			if tt.failAt != 0 {
+				entries = append(entries, DeliberationDispositionEntry{DeliberationID: "101-DL", Action: tt.action})
+			}
+			binary := filepath.Join(f.ws, ".bin", "backlogit")
+			calls := 0
+			result, err := ApplyBacklogitDeliberationPlan(t.Context(), f.ws, f.root, binary, DispositionPlanResult{Entries: entries},
+				func(_ context.Context, spec ops.ExecSpec) (ops.ExecResult, error) {
+					if calls >= len(tt.want) {
+						t.Fatalf("unexpected command: %v", spec.Argv)
+					}
+					want := append([]string{binary, "--cwd", f.ws, "--no-update-check"}, tt.want[calls]...)
+					if !reflect.DeepEqual(spec.Argv, want) || !reflect.DeepEqual(spec.Allowlist, []string{binary}) {
+						t.Fatalf("command = %v (allowlist %v), want %v", spec.Argv, spec.Allowlist, want)
+					}
+					calls++
+					if calls == tt.failAt {
+						return ops.ExecResult{ExitCode: 1, Stderr: []byte("transition refused")}, nil
+					}
+					if tt.failAt != 0 {
+						f.item("queue", "100-DL", "deliberation", "active", "", "")
+					} else if calls == len(tt.want) {
+						if tt.location == "queue" {
+							if err := os.Remove(filepath.Join(f.root, "queue", "100-DL.md")); err != nil {
+								t.Fatal(err)
+							}
+						}
+						f.item("archive", "100-DL", "deliberation", "archived", "archived_status: "+tt.observed+"\n", "")
+					}
+					return ops.ExecResult{}, nil
+				})
+			if calls != len(tt.want) {
+				t.Fatalf("ran %d commands, want %d", calls, len(tt.want))
+			}
+			got := result.Entries[0]
+			switch tt.name {
+			case "partial transition":
+				if err == nil || got.Action != DeliberationActionApplyFailed || got.CurrentStatus != "active" ||
+					got.Location != "queue" || !strings.Contains(got.Reason, "transition refused") ||
+					result.Entries[1].Action != DeliberationActionNotApplied || result.AppliedCount != 0 {
+					t.Fatalf("partial transition reported as %+v: %v", result, err)
+				}
+			case "incorrect archive result":
+				if err == nil || got.CurrentStatus != "archived" || got.ArchivedStatus == nil || *got.ArchivedStatus != "done" || result.AppliedCount != 0 {
+					t.Fatalf("unexpected archive status reported as %+v: %v", result, err)
+				}
+			default:
+				if err != nil || result.AppliedCount != 1 || got.CurrentStatus != "archived" ||
+					got.ArchivedStatus == nil || *got.ArchivedStatus != tt.observed {
+					t.Fatalf("apply result = %+v, err = %v", result, err)
+				}
+			}
+		})
 	}
 }
 

@@ -1553,6 +1553,17 @@ func ApplyBacklogitDeliberationPlan(ctx context.Context, workspace, root, binary
 	plan.DryRun = false
 	for i, entry := range plan.Entries {
 		fail := func(err error) (DispositionPlanResult, error) {
+			if deliberationIDRe.MatchString(entry.DeliberationID) {
+				location, file, fm := LocateItemFile(root, entry.DeliberationID)
+				entry.Location, entry.FilePath = location, file
+				entry.CurrentStatus, _ = fm["status"].(string)
+				entry.ArchivedStatus = nil
+				if status, ok := fm["archived_status"].(string); ok {
+					entry.ArchivedStatus = &status
+				}
+				err = fmt.Errorf("%w; Backlogit reports %s in %s with status %q; inspect the item before retrying",
+					err, entry.DeliberationID, location, entry.CurrentStatus)
+			}
 			entry.Action, entry.Outcome, entry.ReasonCode = DeliberationActionApplyFailed, LinkedOutcomeRetainedReadError, "apply_failed"
 			entry.Reason = err.Error()
 			plan.Entries[i] = entry
