@@ -95,7 +95,8 @@ func TestShipRealBacklogitLifecycle(t *testing.T) {
 	git("config", "user.email", "lifecycle@example.invalid")
 	git("config", "core.autocrlf", "false")
 	backlog("init")
-	write(".gitignore", ".bin/\n.gsd/runtime/\n.gsd/gates/\n.backlog/*.db*\n.backlog/.locks/\n.backlog/logs/\n.backlog/runtime/\n.backlog/hooks_queue.jsonl\n")
+	// On Linux, Backlogit init also installs an executable into its storage root.
+	write(".gitignore", ".bin/\n.gsd/runtime/\n.gsd/gates/\n/.backlog/backlogit\n.backlog/*.db*\n.backlog/.locks/\n.backlog/logs/\n.backlog/runtime/\n.backlog/hooks_queue.jsonl\n")
 	write(".gsd/config.yaml", "schema_version: '1.5.0'\nworkflow:\n  pr_mode: combined\n  enforce_session_per_shipment: true\nbacklog:\n  tool: backlogit\n  directory: .backlog\n")
 	write(".gsd/harness-manifest.yaml", "{}\n")
 	write("go.mod", "module example.invalid/lifecycle\n\ngo 1.24\n")
