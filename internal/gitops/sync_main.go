@@ -183,11 +183,23 @@ func collectDirtyCarryForwardPaths(workspace string) ([]string, map[string]FileD
 		exact[f] = true
 	}
 
+	counts := make(map[string]int, len(entries))
+	for _, e := range entries {
+		counts[e.Path]++
+	}
+	// Only NEW checkpoint amendment records are carried; existing ones are never stashed or restored.
+	newAmendments := make(map[string]bool)
+	for _, e := range entries {
+		if counts[e.Path] == 1 && gates.CheckpointAmendmentNewRecord(workspace, e) {
+			newAmendments[e.Path] = true
+		}
+	}
+
 	isCarryForward := func(rel string) bool {
 		if gates.IsIgnoredRuntimeStatePath(rel) {
 			return false
 		}
-		if gates.IsPartAFile(rel, backlogPrefix) || exact[rel] {
+		if newAmendments[rel] || gates.IsPartAFile(rel, backlogPrefix) || exact[rel] {
 			return true
 		}
 		for _, p := range prefixes {

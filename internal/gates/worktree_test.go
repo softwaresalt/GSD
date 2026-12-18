@@ -99,6 +99,33 @@ func TestWorktreeCleanlinessClean(t *testing.T) {
 	}
 }
 
+func TestWorktreeCleanlinessAmendmentStoreCarriesOnlyNewRecords(t *testing.T) {
+	const existing = ".gsd/checkpoints/amendments/.backlogit/old/a.json.amendment.json"
+	const added = ".gsd/checkpoints/amendments/.backlogit/old/b.json.amendment.json"
+	const retained = ".gsd/checkpoints/amendments/generations/.backlogit/old/a.json/0123.amendment.json"
+	dir := wtRepo(t)
+	cfWrite(t, dir, existing, "{\"v\":1}\n")
+	cfCommit(t, dir)
+
+	cfWrite(t, dir, added, "{\"v\":1}\n")
+	cfWrite(t, dir, retained, "{\"v\":1}\n")
+	c := wtCheck(dir)
+	if c.Token != TokenCarryForwardEligible || !reflect.DeepEqual(wtDetailStrings(t, c, "carry_forward_paths"), []string{added, retained}) {
+		t.Fatalf("new amendment records must be carried: %+v", c)
+	}
+
+	cfWrite(t, dir, existing, "{\"v\":2}\n")
+	c = wtCheck(dir)
+	if got := wtDetailStrings(t, c, "carry_forward_paths"); !reflect.DeepEqual(got, []string{added, retained}) {
+		t.Fatalf("a modified existing amendment record must not be carried: %v", got)
+	}
+	for _, path := range wtDetailStrings(t, c, "carry_forward_paths") {
+		if path == existing {
+			t.Fatalf("modified record %s was carried", existing)
+		}
+	}
+}
+
 func TestWorktreeCleanlinessBacklogDirtStillCarried(t *testing.T) {
 	dir := wtRepo(t)
 	cfWrite(t, dir, ".backlogit/queue/002-T.md", "new\n")

@@ -273,8 +273,11 @@ func collectScanArtifacts(workspace, root string) ([]scanArtifact, error) {
 		{filepath.Join(root, "archive", "checkpoints"), "archive/checkpoints", "archive/checkpoints/", scanArchive},
 		{filepath.Join(root, filepath.FromSlash(legacyAmendmentDir)), legacyAmendmentDir, legacyAmendmentDir + "/", scanAmendments},
 		{filepath.Join(root, "archive", "checkpoint-repairs"), "archive/checkpoint-repairs", "archive/checkpoint-repairs/", scanRepairs},
-		{filepath.Join(workspace, filepath.FromSlash(rootAmendmentDir(root))), rootAmendmentDir(root), rootAmendmentDir(root) + "/", scanAmendments},
+		// Retained history only grows and the current head only moves forward,
+		// so enumerating generations before the current store guarantees the
+		// head is at least as new as every retained generation read earlier.
 		{filepath.Join(workspace, filepath.FromSlash(generationDir)), generationDir, generationDir + "/", scanAmendmentGenerations},
+		{filepath.Join(workspace, filepath.FromSlash(rootAmendmentDir(root))), rootAmendmentDir(root), rootAmendmentDir(root) + "/", scanAmendments},
 	}
 	containedRoot, err := os.OpenRoot(root)
 	if err != nil {
@@ -872,11 +875,14 @@ func classifyAmendments(workspace string, artifacts []scanArtifact, targets map[
 		}
 		targetRel := strings.TrimPrefix(target, "archive/checkpoints/")
 		lookup := func(hash string) ([]byte, bool, error) {
-			artifact := generations[generationAmendmentPath(roots[target], targetRel, hash)]
-			if artifact == nil {
-				return nil, false, nil
+			path := generationAmendmentPath(roots[target], targetRel, hash)
+			if artifact := generations[path]; artifact != nil {
+				return artifact.data, true, nil
 			}
-			return artifact.data, true, nil
+			// Generations are enumerated before the current head, so a supersession
+			// published in between leaves its predecessors outside the snapshot. Retained
+			// generations are immutable and content-addressed, so a live read is exact.
+			return readOptionalAmendment(workspace, path)
 		}
 		_, err := verifyAmendmentChain(workspace, roots[target], target, entry.record, entry.artifact.data, legacyData, legacyExists, lookup, retainedFiles[target])
 		if err != nil || legacyExists && legacyEntry.index < 0 {

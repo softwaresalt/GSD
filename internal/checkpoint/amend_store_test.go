@@ -482,6 +482,65 @@ func TestAmendCRLFRecordSupersessionRetainsExactBytes(t *testing.T) {
 	}
 }
 
+func TestAmendFailedSupersessionLeavesNoRetainedGeneration(t *testing.T) {
+	ws := amendStoreFixture(t)
+	mustApply(t, ws, storeAmendRequest("one"))
+	_, predecessor := readStoreRecord(t, ws)
+	targetAbs := filepath.Join(ws, ".backlogit", filepath.FromSlash(storeTargetPath))
+
+	originalHook := testHookBeforeAmendPublication
+	t.Cleanup(func() { testHookBeforeAmendPublication = originalHook })
+	changed := false
+	testHookBeforeAmendPublication = func() {
+		if !changed {
+			changed = true
+			writeU8File(t, targetAbs, []byte("{\"schema_version\":1,\"status\":\"resolved\",\"resume_hint\":\"changed\"}\n"))
+		}
+	}
+	if result := Amend(t.Context(), ws, storeSupersede("two")); result.OK || !changed {
+		t.Fatalf("supersession succeeded after the guarded target changed: %+v", result)
+	}
+	if _, now := readStoreRecord(t, ws); string(now) != string(predecessor) {
+		t.Fatal("failed supersession changed the current amendment")
+	}
+	retained := 0
+	_ = filepath.WalkDir(filepath.Join(ws, ".gsd", "checkpoints", "amendments", "generations"), func(_ string, entry fs.DirEntry, walkErr error) error {
+		if walkErr == nil && !entry.IsDir() {
+			retained++
+		}
+		return nil
+	})
+	if retained != 0 {
+		t.Fatalf("a failed supersession left %d retained generation file(s) outside its transaction", retained)
+	}
+}
+
+func TestScanSnapshotToleratesSupersessionsBetweenStoreReads(t *testing.T) {
+	ws := amendStoreFixture(t)
+	mustApply(t, ws, storeAmendRequest("A"))
+	mustApply(t, ws, storeSupersede("B"))
+
+	originalHook := testHookBeforeScanStoreOpen
+	t.Cleanup(func() { testHookBeforeScanStoreOpen = originalHook })
+	opened, fired := 0, false
+	testHookBeforeScanStoreOpen = func(dir string) {
+		slash := filepath.ToSlash(dir)
+		if !strings.Contains(slash, ".gsd/checkpoints/amendments") {
+			return
+		}
+		opened++
+		if opened == 2 && !fired {
+			fired = true
+			mustApply(t, ws, storeSupersede("C"))
+			mustApply(t, ws, storeSupersede("D"))
+		}
+	}
+	rep, err := Scan(ws)
+	if err != nil || !fired || rep.ExitCode() != 0 {
+		t.Fatalf("supersessions between the current and generation store reads must not false-block: fired=%v %+v %v", fired, rep, err)
+	}
+}
+
 func TestAmendRejectsDisagreeingConfiguredRoots(t *testing.T) {
 	ws := t.TempDir()
 	writeU8File(t, filepath.Join(ws, ".backlog", filepath.FromSlash(storeTargetPath)), storeTargetBytes)

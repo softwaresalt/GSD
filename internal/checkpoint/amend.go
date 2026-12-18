@@ -320,41 +320,76 @@ func Amend(ctx context.Context, workspace string, req AmendRequest) ops.Operatio
 			guards = append(guards, amendmentRel)
 			absent[amendmentRel] = true
 		}
+		// A supersession publishes the retained predecessor and the new current
+		// record in one batch, so both are written under the same locks and a
+		// failed publication rolls both back.
+		supersede := current && !initialNoop
+		retainedRel := ""
+		if supersede {
+			retainedRel = generationAmendmentPath(root, targetRel, sha256Hex(existing))
+			if err := inspectOutputPath(workspace, retainedRel, true); err != nil {
+				return refuse(CodePathRejected, "retained amendment output rejected: %v", err)
+			}
+		}
 		noop := false
-		casResult, err := ops.CASWriteWithBackoff(ctx, workspace, casTarget, ops.CASBackoffConfig{
+		casConfig := ops.CASBackoffConfig{
 			MaxReadBytes:          scanLimits.MaxBytes,
 			BeforeCheck2:          testHookBeforeAmendPublication,
 			AdditionalGuards:      guards,
 			ReadOnlyGuards:        true,
 			AdditionalGuardSHA256: hashes,
 			AdditionalGuardAbsent: absent,
-		}, func(pre ops.FilePreState) ([]byte, error) {
-			if legacyNoop {
-				noop = true
-				return nil, ops.ErrCASNoop
-			}
-			if pre.Exists != current || (pre.Exists && sha256Hex(pre.RawBytes) != sha256Hex(existing)) {
-				return nil, errAmendmentPredecessorChanged
-			}
-			decisionBytes, decisionExists := pre.RawBytes, pre.Exists
-			if !pre.Exists && legacyExists {
-				decisionBytes, decisionExists = legacy, true
-			}
-			encoded, isNoop, _, err := evaluate(decisionBytes, decisionExists, pre.Exists)
-			if err != nil {
-				return nil, err
-			}
-			noop = isNoop
-			if isNoop {
-				return nil, ops.ErrCASNoop
-			}
-			if pre.Exists {
-				if err := retainAmendment(ctx, workspace, root, targetRel, pre.RawBytes); err != nil {
+		}
+		var casResult ops.CASWriteResult
+		if supersede {
+			var encoded []byte
+			err = ops.CASBatchWriteWithBackoff(ctx, workspace, []string{amendmentRel, retainedRel}, casConfig, func(pre map[string]ops.FilePreState) (map[string][]byte, error) {
+				currentState, retainedState := pre[amendmentRel], pre[retainedRel]
+				if !currentState.Exists || sha256Hex(currentState.RawBytes) != sha256Hex(existing) ||
+					(retainedState.Exists && !bytes.Equal(retainedState.RawBytes, existing)) {
+					return nil, errAmendmentPredecessorChanged
+				}
+				next, isNoop, _, err := evaluate(currentState.RawBytes, true, true)
+				if err != nil {
 					return nil, err
 				}
+				if isNoop {
+					return nil, errAmendmentPredecessorChanged
+				}
+				encoded = next
+				return map[string][]byte{amendmentRel: next, retainedRel: existing}, nil
+			})
+			if err == nil {
+				written, exists, readErr := readOptionalAmendment(workspace, amendmentRel)
+				if readErr != nil || !exists || !bytes.Equal(written, encoded) {
+					return refuse(string(TokenAmendmentIntegrityFailed), "amendment post-write verification failed")
+				}
+				casResult = ops.CASWriteResult{SHA256Hex: sha256Hex(written), RawBytes: written}
 			}
-			return encoded, nil
-		})
+		} else {
+			casResult, err = ops.CASWriteWithBackoff(ctx, workspace, casTarget, casConfig, func(pre ops.FilePreState) ([]byte, error) {
+				if legacyNoop {
+					noop = true
+					return nil, ops.ErrCASNoop
+				}
+				if pre.Exists != current || (pre.Exists && sha256Hex(pre.RawBytes) != sha256Hex(existing)) {
+					return nil, errAmendmentPredecessorChanged
+				}
+				decisionBytes, decisionExists := pre.RawBytes, pre.Exists
+				if !pre.Exists && legacyExists {
+					decisionBytes, decisionExists = legacy, true
+				}
+				encoded, isNoop, _, err := evaluate(decisionBytes, decisionExists, pre.Exists)
+				if err != nil {
+					return nil, err
+				}
+				noop = isNoop
+				if isNoop {
+					return nil, ops.ErrCASNoop
+				}
+				return encoded, nil
+			})
+		}
 		if errors.Is(err, errAmendmentPredecessorChanged) {
 			continue
 		}

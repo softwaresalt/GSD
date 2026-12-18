@@ -1,7 +1,6 @@
 package checkpoint
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -193,33 +192,6 @@ func verifyAmendmentChain(workspace, root, target string, current AmendmentRecor
 		return nil, errors.New("current amendment does not reach the existing historical amendment")
 	}
 	return guards, requireAmendmentHead(visited, retained)
-}
-
-func retainAmendment(ctx context.Context, workspace, root, targetRel string, data []byte) error {
-	rel := generationAmendmentPath(root, targetRel, sha256Hex(data))
-	if err := inspectOutputPath(workspace, rel, true); err != nil {
-		return err
-	}
-	_, err := ops.CASWriteWithBackoff(ctx, workspace, rel, ops.CASBackoffConfig{MaxReadBytes: scanLimits.MaxBytes}, func(pre ops.FilePreState) ([]byte, error) {
-		if pre.Exists {
-			if sha256Hex(pre.RawBytes) != sha256Hex(data) {
-				return nil, errors.New("immutable retained amendment conflicts with existing bytes")
-			}
-			return nil, ops.ErrCASNoop
-		}
-		return data, nil
-	})
-	if err != nil {
-		return err
-	}
-	retained, exists, err := readOptionalAmendment(workspace, rel)
-	if err != nil {
-		return fmt.Errorf("verify retained amendment: %w", err)
-	}
-	if !exists || sha256Hex(retained) != sha256Hex(data) {
-		return errors.New("retained amendment bytes do not match the expected digest")
-	}
-	return nil
 }
 
 // retainedAmendmentFiles returns every retained generation file for a target.

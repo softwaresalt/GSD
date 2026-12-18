@@ -72,8 +72,8 @@ func assertBuiltinsOnly(t *testing.T, cfg CarryForwardConfig) {
 	if !reflect.DeepEqual(cfg.Files, []string{CarryForwardConfigPath, ".gitignore", ".gsd/config.yaml"}) {
 		t.Errorf("files = %v, want built-in self path plus Part A files", cfg.Files)
 	}
-	if !reflect.DeepEqual(cfg.Directories, []string{".backlogit/", ".gsd/checkpoints/amendments/"}) {
-		t.Errorf("directories = %v, want backlog prefix and the amendment store", cfg.Directories)
+	if !reflect.DeepEqual(cfg.Directories, []string{".backlogit/"}) {
+		t.Errorf("directories = %v, want backlog prefix only", cfg.Directories)
 	}
 }
 
@@ -86,7 +86,7 @@ func TestLoadCarryForwardConfigValid(t *testing.T) {
 	if want := []string{CarryForwardConfigPath, ".gitignore", ".gsd/config.yaml"}; !reflect.DeepEqual(cfg.Files, want) {
 		t.Errorf("files = %v, want %v", cfg.Files, want)
 	}
-	if want := []string{".backlogit/", ".gsd/checkpoints/amendments/", ".gsd/notes/"}; !reflect.DeepEqual(cfg.Directories, want) {
+	if want := []string{".backlogit/", ".gsd/notes/"}; !reflect.DeepEqual(cfg.Directories, want) {
 		t.Errorf("directories = %v, want %v", cfg.Directories, want)
 	}
 }
