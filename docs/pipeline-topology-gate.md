@@ -172,7 +172,7 @@ structural test asserts there is no second derivation path.
 
 | Rung | `resolution_source` | Input | Selected branch |
 |---|---|---|---|
-| 1 | `explicit_contract` | `custom_fields.implementation_branch` on the shipment record, or the GSD-owned binding record `.gsd/gates/shipment-branch/<id>.json` written by `gsd shipment bind-branch` | the value, verbatim, after validation |
+| 1 | `explicit_contract` | `custom_fields.implementation_branch` on the shipment record, or the GSD-owned binding record `.gsd/gates/shipment-branch/<id>.branch` written by `gsd shipment bind-branch` | the value, verbatim, after validation |
 | 2 | `title_alias` | the shipment title (then its id) when rung 1 is absent | first of `feat/<slug>`, `chore/<slug>` (slug of the title, at most 48 characters), then the id-based aliases |
 
 There is **no third rung**. The `resolution_source` enum is frozen at exactly the
@@ -189,15 +189,18 @@ validation, an empty string, or a non-string value) blocks with
 Absence of the field falls through to rung 2 normally; a shipment without the
 field behaves exactly as before (the no-field compatibility invariant).
 
-**GSD-owned binding.** When the Backlogit CLI cannot set the field,
-`gsd shipment bind-branch --shipment <id> --branch <name>` records the branch in
-an ignored GSD state file that is never part of the backlog. It is validated
-like the field (a semantic branch name with no backlog identifiers), is
-idempotent for the same branch, and is never rebound to a different one. A
-binding that differs from a present field blocks with
-`BRANCH_BINDING_CONFLICT`; an unparseable, oversized, linked, wrong-version, or
-wrong-shipment record blocks as malformed. A binding never makes a missing
-shipment resolvable.
+**GSD-owned binding (interim).** When the Backlogit CLI cannot set the field,
+`gsd shipment bind-branch --shipment <id> --branch <name>` writes the branch name
+as one line of plain text to an ignored GSD state file that is never part of the
+backlog; deleting the file unbinds. One validator governs both binding and reading:
+a semantic branch name with no backlog identifiers, valid UTF-8, within the length
+and `.lock` filename limits, not a Windows device name, not the workspace default
+branch, and (when git is present) not colliding with an existing ref. Binding is
+idempotent for the same branch and refuses a different one. A binding that differs
+from a present field blocks with `BRANCH_BINDING_CONFLICT`; an empty, multi-line,
+linked, or invalid record blocks as malformed. A binding never makes a missing
+shipment resolvable. This is interim: it is removed once Backlogit can set
+`custom_fields.implementation_branch` on shipment creation.
 
 **Ownership.** `pre_claim` never enforces ownership (the branch is created
 after it). In the other phases the current branch must be in

@@ -34,7 +34,7 @@ func TestShipmentBindBranchMakesTheBindingTheExplicitContract(t *testing.T) {
 	ws := bindFixture(t, "feat/nine-bound")
 	payload, rc, stderr := runBindBranch(t, "--workspace", ws, "--shipment", "9-S", "--branch", "feat/nine-bound")
 	if rc != 0 || payload["status"] != "pass" || payload["outcome"] != "created" || payload["branch"] != "feat/nine-bound" ||
-		payload["record"] != ".gsd/gates/shipment-branch/9-S.json" {
+		payload["record"] != ".gsd/gates/shipment-branch/9-S.branch" {
 		t.Fatalf("bind: rc=%d payload=%v stderr=%s", rc, payload, stderr)
 	}
 	for _, phase := range []string{"post_claim", "lifecycle"} {

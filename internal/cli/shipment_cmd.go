@@ -21,7 +21,7 @@ Subcommands:
                  docs/closure/evidence/{S}-{F}-close-evidence.json.
   close-bundle   Select and run an approval-gated SAFE_CLOSE or CASCADE bundle.
   bind-branch    Record a shipment's implementation branch in GSD-owned state
-                 (.gsd/gates/shipment-branch/{S}.json) when Backlogit cannot set
+                 (.gsd/gates/shipment-branch/{S}.branch) when Backlogit cannot set
                  custom_fields.implementation_branch. Requires --shipment and --branch.
 `
 

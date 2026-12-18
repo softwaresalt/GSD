@@ -378,7 +378,7 @@ P-005 violation in the session output and record it via P-005 telemetry.
 **Stage MAY** (within its legitimate scope):
 - Create, update, or archive backlog items, stash entries, shipment manifests, deliberation artifacts, and planning artifacts
 - Commit backlog and planning artifacts (on the default branch or a dedicated chore/admin branch)
-- Bind a shipment's implementation branch with `gsd shipment bind-branch` (writes only the git-ignored GSD-owned `.gsd/gates/shipment-branch/<shipment_id>.json` record; never edits Backlogit-managed files and never rebinds to a different branch)
+- Bind a shipment's implementation branch with `gsd shipment bind-branch` (writes only the git-ignored GSD-owned `.gsd/gates/shipment-branch/<shipment_id>.branch` record; never edits Backlogit-managed files and never rebinds to a different branch)
 - Read source code files to understand context for planning
 - Invoke deliberation, spike, impl-plan, plan-harden, plan-review, harvest, and compound skills
 

@@ -471,7 +471,7 @@ func defaultRuntimeIgnoreProbePaths() []string {
 		".gsd/" + bundle.RuntimeManifestFilename,
 		".env", ".env.local",
 		".gsd/backups/probe", ".gsd/runtime/probe", ".gsd/runtime-manifest.json",
-		".gsd/gates/shipment-branch/probe.json",
+		".gsd/gates/shipment-branch/probe.branch",
 	}
 }
 
@@ -518,7 +518,7 @@ func planRuntimeIgnoreProbePaths(wsAbs string, plan *BootstrapPlan) []string {
 		case action.Name == "scaffold-runtime-surfaces":
 			add(".env", ".env.local")
 		case action.Name == "scaffold-config":
-			add(".gsd/backups/probe", ".gsd/gates/shipment-branch/probe.json")
+			add(".gsd/backups/probe", ".gsd/gates/shipment-branch/probe.branch")
 		}
 		if plan.Force && (action.Name == "scaffold-runtime-surfaces" ||
 			strings.HasPrefix(action.Name, "register:")) {

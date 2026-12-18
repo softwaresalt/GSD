@@ -1089,7 +1089,7 @@ func TestEnsureWorkspaceRuntimeIgnoreRulesIgnoreShipmentBranchBindings(t *testin
 	if _, err := EnsureWorkspaceRuntimeIgnoreRules(ws, ""); err != nil {
 		t.Fatalf("ensure ignore rules: %v", err)
 	}
-	check := exec.Command("git", "check-ignore", "-q", "--", ".gsd/gates/shipment-branch/9-S.json")
+	check := exec.Command("git", "check-ignore", "-q", "--", ".gsd/gates/shipment-branch/9-S.branch")
 	check.Dir = ws
 	if err := check.Run(); err != nil {
 		t.Fatalf("the installed rules must ignore the GSD-owned shipment branch binding: %v", err)
