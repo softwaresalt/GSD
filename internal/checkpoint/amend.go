@@ -181,7 +181,11 @@ func Amend(ctx context.Context, workspace string, req AmendRequest) ops.Operatio
 				return nil, false, nil, fmt.Errorf("existing amendment is invalid: %w", err)
 			}
 			if current {
-				chain, err = verifyAmendmentChain(workspace, root, req.TargetPath, existingRecord, existing, legacy, legacyExists, amendmentGenerationLookup(workspace, root, targetRel))
+				retained, err := retainedAmendmentFiles(workspace, root, targetRel)
+				if err != nil {
+					return nil, false, nil, fmt.Errorf("retained amendment history could not be inspected: %w", err)
+				}
+				chain, err = verifyAmendmentChain(workspace, root, req.TargetPath, existingRecord, existing, legacy, legacyExists, amendmentGenerationLookup(workspace, root, targetRel), retained)
 				if err != nil {
 					return nil, false, nil, err
 				}
@@ -381,12 +385,12 @@ func Amend(ctx context.Context, workspace string, req AmendRequest) ops.Operatio
 }
 
 func refuseOrphanedHistory(workspace, root, targetRel string) error {
-	retained, err := retainedAmendmentFile(workspace, root, targetRel)
+	retained, err := retainedAmendmentFiles(workspace, root, targetRel)
 	if err != nil {
 		return fmt.Errorf("retained amendment history could not be inspected: %w", err)
 	}
-	if retained != "" {
-		return fmt.Errorf("retained amendment history %s has no current record", retained)
+	if len(retained) > 0 {
+		return fmt.Errorf("retained amendment history %s has no current record", retained[0])
 	}
 	return nil
 }

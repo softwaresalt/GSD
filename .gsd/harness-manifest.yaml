@@ -110,7 +110,7 @@ artifacts:
     mode: custom # Operator carry-forward configuration, even when it matches the default.
     primitive: 8
     template: "foundation/carry-forward.yaml.tmpl"
-    checksum: "1221774ce63b45d99f47b74cf73586894147c11c5002b2243966b90243965bab"
+    checksum: "ea6403cd4bd855d48856d1371662e8286a0d07e598ead56cb0b9f3bad1ffc848"
     note: "Operator-owned P-011 carry-forward configuration. render-self records its LF-normalized checksum without changing the configured entries."
   - path: ".gsd/backlog-registry.yaml"
     mode: custom # The dogfood registry selects the local CLI and guarded checkpoint adapter.

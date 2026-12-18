@@ -356,6 +356,10 @@ func atomicWriteManagedTextChecked(dstPath, relPath string, data []byte, perm fs
 }
 
 func NormalizeManagedTextBytes(relPath string, data []byte) []byte {
+	// Amendment records are content-addressed, so their bytes are never rewritten.
+	if strings.Contains("/"+strings.TrimPrefix(strings.ToLower(filepath.ToSlash(relPath)), "./"), "/.gsd/checkpoints/amendments/") {
+		return data
+	}
 	ext := strings.ToLower(filepath.Ext(relPath))
 	switch ext {
 	case ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".pdf", ".zip", ".gz", ".exe", ".dll", ".so", ".a", ".o", ".wasm", ".woff", ".woff2", ".ttf", ".bin", ".dat", ".db", ".sqlite", ".sqlite3", ".patch":

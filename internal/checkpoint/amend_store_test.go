@@ -269,6 +269,11 @@ func TestAmendMultiGenerationRetainsImmutablePredecessorsAndFailsClosed(t *testi
 
 	previewNext := storeSupersede("four")
 	previewNext.Apply, previewNext.Preview, previewNext.Supersede = false, true, false
+	matching := storeSupersede("three")
+	matching.Apply, matching.Preview, matching.Supersede = false, true, false
+	if result := Amend(t.Context(), ws, matching); !result.OK || result.Data["noop"] != true {
+		t.Fatalf("preview of the matching current generation on an intact chain must be an OK no-op: %+v", result)
+	}
 	assertBroken := func(label string) {
 		t.Helper()
 		rep, err := Scan(ws)
@@ -280,6 +285,9 @@ func TestAmendMultiGenerationRetainsImmutablePredecessorsAndFailsClosed(t *testi
 		}
 		if result := Amend(t.Context(), ws, previewNext); result.OK {
 			t.Fatalf("%s: preview accepted a broken predecessor chain", label)
+		}
+		if result := Amend(t.Context(), ws, matching); result.OK {
+			t.Fatalf("%s: preview of the current generation accepted a broken predecessor chain", label)
 		}
 	}
 
@@ -399,6 +407,78 @@ func TestAmendChainAnchoredOnHistoricalAcrossGenerationsFailsClosed(t *testing.T
 	writeU8File(t, retained, gen1)
 	if rep, err := Scan(ws); err != nil || rep.ExitCode() != 0 {
 		t.Fatalf("restored chain must scan clean: %+v %v", rep, err)
+	}
+}
+
+func TestAmendCurrentMustBeTheHeadOfRetainedHistory(t *testing.T) {
+	ws := amendStoreFixture(t)
+	mustApply(t, ws, storeAmendRequest("A"))
+	_, genA := readStoreRecord(t, ws)
+	mustApply(t, ws, storeSupersede("B"))
+	_, genB := readStoreRecord(t, ws)
+	mustApply(t, ws, storeSupersede("C"))
+	_, genC := readStoreRecord(t, ws)
+
+	// An interrupted publication may leave a retained copy of the current bytes.
+	interrupted := filepath.Join(filepath.Dir(findStoredByHash(t, ws, sha256Hex(genA))), sha256Hex(genC)+".amendment.json")
+	writeU8File(t, interrupted, genC)
+	if rep, err := Scan(ws); err != nil || rep.ExitCode() != 0 {
+		t.Fatalf("a retained copy of the current record must stay tolerated: %+v %v", rep, err)
+	}
+	if err := os.Remove(interrupted); err != nil {
+		t.Fatal(err)
+	}
+
+	currentAbs := filepath.Join(ws, filepath.FromSlash(storeAmendmentRel))
+	writeU8File(t, currentAbs, genA)
+	rep, err := Scan(ws)
+	if err == nil && (rep.ExitCode() == 0 || (len(rep.Records) == 1 && rep.Records[0].CompatibilityState == CompatArchivedAmended)) {
+		t.Fatalf("a current record rolled back behind retained history was accepted: %+v", rep)
+	}
+	if result := Amend(t.Context(), ws, storeSupersede("fork")); result.OK {
+		t.Fatal("supersede forked history from a rolled-back current record")
+	}
+	writeU8File(t, currentAbs, genB)
+	// Retained generation C (the newer head) sits ahead of the rolled-back current B.
+	writeU8File(t, interrupted, genC)
+	if rep, err := Scan(ws); err == nil && rep.ExitCode() == 0 {
+		t.Fatalf("a current record behind retained generation C was accepted: %+v", rep)
+	}
+}
+
+func TestScanCorruptRetainedHistoryStillWithholdsHistoricalProjection(t *testing.T) {
+	ws := amendStoreFixture(t)
+	seedLegacyAmendment(t, ws, "historical", "")
+	mustApply(t, ws, storeSupersede("one"))
+	_, genOne := readStoreRecord(t, ws)
+	mustApply(t, ws, storeSupersede("two"))
+	if err := os.Remove(filepath.Join(ws, filepath.FromSlash(storeAmendmentRel))); err != nil {
+		t.Fatal(err)
+	}
+	writeU8File(t, findStoredByHash(t, ws, sha256Hex(genOne)), []byte("{corrupt"))
+	rep, err := Scan(ws)
+	if err == nil && (rep.ExitCode() == 0 || (len(rep.Records) == 1 && (rep.Records[0].CompatibilityState == CompatArchivedAmended || rep.Records[0].AmendmentPath != ""))) {
+		t.Fatalf("corrupt retained history re-enabled the historical projection: %+v", rep)
+	}
+}
+
+func TestAmendCRLFRecordSupersessionRetainsExactBytes(t *testing.T) {
+	ws := amendStoreFixture(t)
+	mustApply(t, ws, storeAmendRequest("lf"))
+	record, lf := readStoreRecord(t, ws)
+	crlf := []byte(strings.ReplaceAll(string(lf), "\n", "\r\n"))
+	if _, err := decodeAndValidateAmendment(ws, storeTargetPath, crlf); err != nil {
+		t.Skipf("a CRLF amendment is not a valid record, so it cannot be superseded: %v", err)
+	}
+	_ = record
+	writeU8File(t, filepath.Join(ws, filepath.FromSlash(storeAmendmentRel)), crlf)
+	mustApply(t, ws, storeSupersede("next"))
+	retained := findStoredByHash(t, ws, sha256Hex(crlf))
+	if retained == "" {
+		t.Fatal("the CRLF predecessor was not retained under its original digest")
+	}
+	if rep, err := Scan(ws); err != nil || rep.ExitCode() != 0 {
+		t.Fatalf("CRLF predecessor chain must scan clean: %+v %v", rep, err)
 	}
 }
 

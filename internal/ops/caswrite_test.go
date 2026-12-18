@@ -610,6 +610,22 @@ func TestCASRejectsSymlinkTargetsAndEscapingParents(t *testing.T) {
 	}
 }
 
+func TestCASWriteAmendmentStoreIsByteExact(t *testing.T) {
+	root, rel := t.TempDir(), ".gsd/checkpoints/amendments/.backlogit/x.amendment.json"
+	if err := os.MkdirAll(filepath.Dir(filepath.Join(root, filepath.FromSlash(rel))), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	want := []byte("\xef\xbb\xbf{\r\n\"a\": 1\r\n}\r\n")
+	if _, err := CASWriteWithBackoff(context.Background(), root, rel, CASBackoffConfig{}, func(FilePreState) ([]byte, error) {
+		return want, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := readCASFixture(t, root, filepath.FromSlash(rel)); !bytes.Equal(got, want) {
+		t.Fatalf("amendment store bytes were rewritten: %q, want %q", got, want)
+	}
+}
+
 func TestCASRedMarkersAreDistinct(t *testing.T) {
 	names := []string{
 		"TestCASWriteWithBackoff_UncontendedSuccess",

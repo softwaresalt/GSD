@@ -720,7 +720,7 @@ func classifyAmendments(workspace string, artifacts []scanArtifact, targets map[
 	current := map[string]amendmentEntry{}
 	legacy := map[string]amendmentEntry{}
 	generations := map[string]*scanArtifact{}
-	retainedFiles := map[string]string{}
+	retainedFiles := map[string][]string{}
 	currentPresent := map[string]bool{}
 	roots := map[string]string{}
 	for index := range artifacts {
@@ -729,9 +729,7 @@ func classifyAmendments(workspace string, artifacts []scanArtifact, targets map[
 			result := AmendmentResult{File: artifact.id, SchemaID: SchemaCheckpointAmendmentV1}
 			target, hash, err := generationTargetFromPath(artifact.id)
 			if err == nil {
-				if _, seen := retainedFiles[target]; !seen {
-					retainedFiles[target] = artifact.id
-				}
+				retainedFiles[target] = append(retainedFiles[target], artifact.id)
 				_, err = decodeAndValidateAmendment(workspace, target, artifact.data)
 			}
 			if artifact.forced != nil || err != nil || artifact.recordType != RecordTypeAmendment || artifact.hash != hash {
@@ -834,10 +832,11 @@ func classifyAmendments(workspace string, artifacts []scanArtifact, targets map[
 	// An invalid current file or retained history without a current record
 	// withholds every historical projection for that target.
 	orphaned := map[string]bool{}
-	for target, file := range retainedFiles {
-		if currentPresent[target] || generations[file] == nil {
+	for target, files := range retainedFiles {
+		if currentPresent[target] {
 			continue
 		}
+		file := files[0]
 		orphaned[target] = true
 		if targetRecord := targets[target]; targetRecord != nil {
 			targetRecord.integrity = true
@@ -879,7 +878,7 @@ func classifyAmendments(workspace string, artifacts []scanArtifact, targets map[
 			}
 			return artifact.data, true, nil
 		}
-		_, err := verifyAmendmentChain(workspace, roots[target], target, entry.record, entry.artifact.data, legacyData, legacyExists, lookup)
+		_, err := verifyAmendmentChain(workspace, roots[target], target, entry.record, entry.artifact.data, legacyData, legacyExists, lookup, retainedFiles[target])
 		if err != nil || legacyExists && legacyEntry.index < 0 {
 			if targetRecord := targets[target]; targetRecord != nil {
 				targetRecord.integrity = true

@@ -120,9 +120,23 @@ func amendmentGenerationLookup(workspace, root, targetRel string) amendmentLooku
 	}
 }
 
+// requireAmendmentHead rejects retained generations that are neither part of
+// the verified chain nor a copy of the current record, so a rolled-back or
+// forked current record cannot be mistaken for the head of the history.
+func requireAmendmentHead(visited map[string]bool, retained []string) error {
+	for _, file := range retained {
+		digest := strings.TrimSuffix(path.Base(file), ".amendment.json")
+		if !visited[digest] {
+			return fmt.Errorf("retained amendment %s is not part of the current amendment history", path.Base(file))
+		}
+	}
+	return nil
+}
+
 // verifyAmendmentChain walks from current, treating a reached legacy record as
 // the boundary of verifiable history. It returns the retained paths it read.
-func verifyAmendmentChain(workspace, root, target string, current AmendmentRecord, currentBytes, legacy []byte, legacyExists bool, lookup amendmentLookup) ([]string, error) {
+// retained lists every retained generation file for the target.
+func verifyAmendmentChain(workspace, root, target string, current AmendmentRecord, currentBytes, legacy []byte, legacyExists bool, lookup amendmentLookup, retained []string) ([]string, error) {
 	targetRel, _, err := canonicalAmendmentTarget(target)
 	if err != nil {
 		return nil, err
@@ -170,7 +184,7 @@ func verifyAmendmentChain(workspace, root, target string, current AmendmentRecor
 			return nil, fmt.Errorf("amendment predecessor %s is bound to a different target identity", hash)
 		}
 		if reachedLegacy {
-			return guards, nil
+			return guards, requireAmendmentHead(visited, retained)
 		}
 		guards = append(guards, generationAmendmentPath(root, targetRel, hash))
 		hash = predecessor.SupersedesAmendmentSHA256
@@ -178,7 +192,7 @@ func verifyAmendmentChain(workspace, root, target string, current AmendmentRecor
 	if legacyExists {
 		return nil, errors.New("current amendment does not reach the existing historical amendment")
 	}
-	return guards, nil
+	return guards, requireAmendmentHead(visited, retained)
 }
 
 func retainAmendment(ctx context.Context, workspace, root, targetRel string, data []byte) error {
@@ -208,31 +222,31 @@ func retainAmendment(ctx context.Context, workspace, root, targetRel string, dat
 	return nil
 }
 
-// retainedAmendmentFile returns the first retained generation file for a
-// target, or "" when none exists.
-func retainedAmendmentFile(workspace, root, targetRel string) (string, error) {
+// retainedAmendmentFiles returns every retained generation file for a target.
+func retainedAmendmentFiles(workspace, root, targetRel string) ([]string, error) {
 	dir := path.Join(amendmentDir, "generations", filepath.Base(root), targetRel)
 	workspaceRoot, err := os.OpenRoot(workspace)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	defer func() { _ = workspaceRoot.Close() }()
 	handle, err := workspaceRoot.Open(filepath.FromSlash(dir))
 	if errors.Is(err, fs.ErrNotExist) {
-		return "", nil
+		return nil, nil
 	}
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	defer func() { _ = handle.Close() }()
 	entries, err := handle.ReadDir(-1)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
+	var files []string
 	for _, entry := range entries {
 		if !entry.IsDir() && strings.HasSuffix(entry.Name(), ".amendment.json") {
-			return path.Join(dir, entry.Name()), nil
+			files = append(files, path.Join(dir, entry.Name()))
 		}
 	}
-	return "", nil
+	return files, nil
 }
