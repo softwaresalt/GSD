@@ -224,11 +224,7 @@ func EvaluatePRModeStagingAdmission(workspace, shipmentID, phase, prModeOverride
 			selectedBranch = r.SelectedBranch
 		} else {
 			check.Status = "blocked"
-			if strings.Contains(rErr.Error(), TokenBranchContainsBacklogID) {
-				check.Token = TokenBranchContainsBacklogID
-			} else {
-				check.Token = TokenImplementationBranchMalformed
-			}
+			check.Token = BranchResolutionToken(rErr)
 			check.Message = rErr.Error()
 			return check
 		}
