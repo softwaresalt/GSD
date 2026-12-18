@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"unicode/utf8"
 
@@ -30,8 +29,9 @@ const (
 	maxBindingComponentBytes = 255 - len(".lock")
 )
 
-// windowsDeviceName matches components Windows treats as devices, with or without an extension.
-var windowsDeviceName = regexp.MustCompile(`(?i)^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$`)
+// windowsInvalidFilenameChars are rejected because git stores a branch as a file path; ':' and
+// device names are covered by ops.RejectUnsafePathNames.
+const windowsInvalidFilenameChars = `<>"|?*`
 
 // ErrBranchBindingConflict marks a binding that disagrees with the shipment's existing branch contract.
 var ErrBranchBindingConflict = errors.New(TokenBranchBindingConflict)
@@ -100,9 +100,12 @@ func validateBindingBranch(workspace, branch string) error {
 		if len(component) > maxBindingComponentBytes {
 			return fmt.Errorf("%s: a branch component exceeds %d bytes", TokenImplementationBranchMalformed, maxBindingComponentBytes)
 		}
-		if windowsDeviceName.MatchString(component) {
-			return fmt.Errorf("%s: %q is a Windows device name", TokenImplementationBranchMalformed, component)
-		}
+	}
+	if err := ops.RejectUnsafePathNames(branch); err != nil {
+		return fmt.Errorf("%s: %w", TokenImplementationBranchMalformed, err)
+	}
+	if strings.ContainsAny(branch, windowsInvalidFilenameChars) {
+		return fmt.Errorf("%s: the branch name contains a character Windows filenames forbid", TokenImplementationBranchMalformed)
 	}
 	if isDefaultBranchName(workspace, branch) {
 		return fmt.Errorf("%s: %q is the workspace default branch and cannot be an implementation branch", TokenImplementationBranchMalformed, branch)
@@ -217,8 +220,10 @@ func requireBindingIgnored(workspace, path string) error {
 	return fmt.Errorf("%s: git could not verify that the binding path is ignored: %v: %s", TokenBindingNotIgnored, err, truncate(stderr.String(), 512))
 }
 
-// requireNoRefCollision refuses a branch whose name cannot coexist with an existing local or
-// remote-tracking ref: git cannot hold both "feat/a" and "feat/a/b".
+// requireNoRefCollision refuses a branch whose name cannot coexist with an existing local branch:
+// git cannot hold both "feat/a" and "feat/a/b", and case-insensitive filesystems treat
+// "feat/Payments" and "feat/payments" as the same path, so the comparison is case-folded.
+// Remote-tracking refs are a separate namespace and are not considered.
 func requireNoRefCollision(workspace, branch string) error {
 	inRepo, err := insideGitCandidate(workspace)
 	if err != nil {
@@ -228,23 +233,21 @@ func requireNoRefCollision(workspace, branch string) error {
 		return nil
 	}
 	var stdout, stderr bytes.Buffer
-	cmd := exec.Command("git", "for-each-ref", "--format=%(refname)", "refs/heads", "refs/remotes")
+	cmd := exec.Command("git", "for-each-ref", "--format=%(refname:short)", "refs/heads")
 	cmd.Dir = workspace
 	cmd.Env = SanitizedGitEnv()
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("BINDING_REF_CHECK_FAILED: git could not list refs: %v: %s", err, truncate(stderr.String(), 512))
 	}
-	for _, ref := range strings.Fields(stdout.String()) {
-		name := strings.TrimPrefix(ref, "refs/heads/")
-		if rest, ok := strings.CutPrefix(ref, "refs/remotes/"); ok {
-			_, name, _ = strings.Cut(rest, "/")
-		}
-		if name == "" || name == "HEAD" || name == branch {
+	want := strings.ToLower(branch)
+	for _, name := range strings.Fields(stdout.String()) {
+		have := strings.ToLower(name)
+		if name == branch {
 			continue
 		}
-		if strings.HasPrefix(name, branch+"/") || strings.HasPrefix(branch, name+"/") {
-			return fmt.Errorf("%s: %q cannot coexist with the existing ref %q", TokenBranchRefCollision, branch, name)
+		if have == want || strings.HasPrefix(have, want+"/") || strings.HasPrefix(want, have+"/") {
+			return fmt.Errorf("%s: %q cannot coexist with the existing branch %q", TokenBranchRefCollision, branch, name)
 		}
 	}
 	return nil

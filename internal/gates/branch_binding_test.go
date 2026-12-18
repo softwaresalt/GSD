@@ -105,6 +105,11 @@ func TestBindShipmentBranchRejectsUnusableInputsWithoutWriting(t *testing.T) {
 		{"name-too-long", "33-S", strings.TrimSuffix(strings.Repeat("feat/"+strings.Repeat("a", 45)+"/", 30), "/"), TokenImplementationBranchMalformed},
 		{"windows-device-name", "33-S", "feat/NUL", TokenImplementationBranchMalformed},
 		{"windows-device-with-extension", "33-S", "feat/com1.txt", TokenImplementationBranchMalformed},
+		{"windows-invalid-pipe", "33-S", "feat/a|b", TokenImplementationBranchMalformed},
+		{"windows-invalid-angle", "33-S", "feat/a<b", TokenImplementationBranchMalformed},
+		{"windows-invalid-quote", "33-S", `feat/a"b`, TokenImplementationBranchMalformed},
+		{"windows-invalid-colon", "33-S", "feat/a:b", TokenImplementationBranchMalformed},
+		{"windows-superscript-device", "33-S", "feat/COM\u00b9", TokenImplementationBranchMalformed},
 	}
 	for _, c := range cases {
 		if _, err := BindShipmentBranch(ws, c.id, c.branch); err == nil || !strings.Contains(err.Error(), c.token) {
@@ -228,6 +233,20 @@ func TestBindShipmentBranchChecksGitIgnoreAndRefCollisions(t *testing.T) {
 	}
 	if !bindingDirMissing(ws, "46-S") {
 		t.Error("a refused collision must not create the binding directory")
+	}
+	// A different casing collides on case-insensitive filesystems, so it is refused everywhere.
+	hermeticGit(t, ws, "branch", "feat/Casing/fix")
+	if _, err := BindShipmentBranch(ws, "46-S", "feat/casing"); err == nil || !strings.Contains(err.Error(), TokenBranchRefCollision) {
+		t.Errorf("a case-variant prefix must be refused with %s: %v", TokenBranchRefCollision, err)
+	}
+	// Remote-tracking refs live in another namespace and must not block a valid local branch.
+	hermeticGit(t, ws, "update-ref", "refs/remotes/upstream/feat/remote-only/fix", "HEAD")
+	if _, err := BindShipmentBranch(ws, "46-S", "feat/remote-only"); err != nil {
+		t.Errorf("a remote-tracking ref must not block a local branch: %v", err)
+	}
+	hermeticGit(t, ws, "update-ref", "-d", "refs/remotes/upstream/feat/remote-only/fix")
+	if err := os.Remove(ShipmentBranchBindingPath(ws, "46-S")); err != nil {
+		t.Fatal(err)
 	}
 	if outcome, err := BindShipmentBranch(ws, "46-S", "feat/payments/fix"); err != nil || outcome != BindCreated {
 		t.Errorf("binding an existing branch name is valid: outcome=%q err=%v", outcome, err)
