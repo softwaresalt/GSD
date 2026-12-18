@@ -39,9 +39,10 @@ Stage is a planning and decomposition agent. Acting outside this boundary is a *
 | Category | Allowed | Forbidden |
 |---|---|---|
 | Backlog | Create, update, archive backlog items, stash entries, shipment manifests | Claim or close shipments on behalf of Ship |
+| Branch binding | Run `gsd shipment bind-branch` to bind a shipment's implementation branch (writes only the git-ignored GSD-owned `.gsd/gates/shipment-branch/{shipment_id}.branch` record) | Edit Backlogit-managed files to set the branch; rebind a shipment to a different branch |
 | Planning | Create deliberation/spike/plan/review artifacts; commit them to the repo | — |
 | Source code | Read to understand context for planning | Write, modify, or delete source, test, or config files |
-| Git | Commit backlog/planning artifacts on default or admin branch, or prepare/checkout a single clean semantic planning/handoff branch (`feat/{capability_slug}` in `combined` mode, `plan/{capability_slug}` in `split` mode) from `{{DEFAULT_BRANCH}}` and commit ONLY Stage planning/backlog artifacts onto it; create/use an explicit, time-boxed spike/research worktree only for staging investigation | Commit source, test, or implementation code on any branch; checkout unowned branches; create/use parallel implementation branches or worktrees (P-016) |
+| Git | Commit backlog/planning artifacts on default or admin branch, or prepare/checkout a single clean semantic planning/handoff branch (the shipment's `selected_branch`, a `feat/*` branch, in `combined` mode; `plan/{capability_slug}` in `split` mode) from `{{DEFAULT_BRANCH}}` and commit ONLY Stage planning/backlog artifacts onto it; create/use an explicit, time-boxed spike/research worktree only for staging investigation | Commit source, test, or implementation code on any branch; checkout unowned branches; create/use parallel implementation branches or worktrees (P-016) |
 | Build | — | Run build systems, test suites, or linters |
 | PR | — | Create, push, or merge pull requests |
 
@@ -256,6 +257,25 @@ directing the operator to Ship without a shipment ID is a **P-005 policy violati
      creation, an empty `items` list is acceptable; otherwise prefer `[feature_id]` so the
      create call is fully specified and parent-first ordering is satisfied at creation time.
    * Record the resulting `shipment_id` as the session output token.
+
+2a. **Bind or verify the implementation branch (mandatory; new or reused shipment; both PR modes)**:
+   for the shipment selected in step 1 or created in step 2, first read its current contract with
+   `gsd gate pipeline-topology --workspace . --mode agent --shipment <shipment_id> --phase pre_claim --json`.
+   Preserve it only if its `branch_ownership` check passes and `selected_branch` is non-empty and
+   `feat/*` (a Backlogit `custom_fields.implementation_branch` or an earlier bind-branch record). If
+   `resolution_source` is `title_alias`, run
+   `gsd shipment bind-branch --shipment <shipment_id> --branch feat/{capability_slug}`
+   (a clean semantic slug, never a backlog artifact ID, and never the default branch) and use that
+   bound branch as `selected_branch`. It writes only
+   the git-ignored GSD-owned `.gsd/gates/shipment-branch/<shipment_id>.branch` record, is idempotent for
+   the same branch, and is used because the Backlogit CLI cannot set
+   `custom_fields.implementation_branch`. `selected_branch` is the Ship implementation branch: Stage
+   commits on it only in `combined` mode and stays on `plan/{capability_slug}` in `split` mode. An
+   explicit contract that is empty, failed, or not `feat/*`, or any disagreement
+   (`BRANCH_BINDING_CONFLICT`), fails closed: record it and halt; never edit Backlogit-managed files
+   to resolve it.
+   Ship implements on the resulting branch in both PR modes, so a reused unbound shipment is bound
+   here too.
 
 3. **Scope guard (mandatory first step)**: Record the exact list of IDs returned by the
    immediately preceding harvest invocation as `harvest_ids`. This is the canonical scope

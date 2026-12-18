@@ -23,6 +23,7 @@ const (
 	TokenImplementationBranchMalformed = "IMPLEMENTATION_BRANCH_MALFORMED"
 	TokenBranchContainsBacklogID       = "BRANCH_CONTAINS_BACKLOG_ID"
 	TokenBranchMismatch                = "BRANCH_MISMATCH"
+	TokenBranchBindingConflict         = "BRANCH_BINDING_CONFLICT"
 	TokenShipmentRecordUnreadable      = "SHIPMENT_RECORD_UNREADABLE"
 )
 
@@ -131,6 +132,10 @@ type ShipmentBranchState struct {
 	ImplementationBranch *string
 	// RawImplementationSet is true when the field is present with a non-string value.
 	RawImplementationSet bool
+	// BoundBranch is the branch recorded in the GSD-owned binding record, nil when none exists.
+	BoundBranch *string
+	// BindingErr is set when a GSD binding record exists but cannot be trusted.
+	BindingErr error
 }
 
 // BranchResolution is the single resolver's result.
@@ -170,17 +175,31 @@ func titleAliasBranches(s ShipmentBranchState) []string {
 }
 
 // ResolveExpectedBranches is the single resolver. The precedence ladder has
-// exactly two rungs: explicit_contract (custom_fields.implementation_branch),
-// then title_alias. A present-but-malformed explicit value fails closed with
+// exactly two rungs: explicit_contract (custom_fields.implementation_branch or
+// the GSD-owned binding record for the shipment), then title_alias. A
+// present-but-malformed explicit value fails closed with
 // IMPLEMENTATION_BRANCH_MALFORMED (or BRANCH_CONTAINS_BACKLOG_ID when it embeds
-// a backlogit artifact identifier) and never falls back to the title alias.
+// a backlogit artifact identifier) and never falls back to the title alias. A
+// binding that differs from the field fails closed with BRANCH_BINDING_CONFLICT.
 func ResolveExpectedBranches(s ShipmentBranchState) (BranchResolution, error) {
 	if s.RawImplementationSet {
 		return BranchResolution{ResolutionSource: ResolutionExplicitContract},
 			fmt.Errorf("%s: implementation_branch is present but not a string", TokenImplementationBranchMalformed)
 	}
-	if s.ImplementationBranch != nil {
-		v := *s.ImplementationBranch
+	if s.BindingErr != nil {
+		return BranchResolution{ResolutionSource: ResolutionExplicitContract},
+			fmt.Errorf("%s: GSD branch binding record is invalid: %w", TokenImplementationBranchMalformed, s.BindingErr)
+	}
+	explicit := s.ImplementationBranch
+	if s.BoundBranch != nil {
+		if explicit != nil && *explicit != *s.BoundBranch {
+			return BranchResolution{ResolutionSource: ResolutionExplicitContract},
+				fmt.Errorf("%w: GSD branch binding %q conflicts with implementation_branch %q", ErrBranchBindingConflict, *s.BoundBranch, *explicit)
+		}
+		explicit = s.BoundBranch
+	}
+	if explicit != nil {
+		v := *explicit
 		if err := ValidateBranchShortName(v); err != nil {
 			return BranchResolution{ResolutionSource: ResolutionExplicitContract},
 				fmt.Errorf("%s: %w", TokenImplementationBranchMalformed, err)
@@ -308,6 +327,7 @@ func LoadShipmentBranchState(workspace, shipmentID string) (ShipmentBranchState,
 				}
 			}
 		}
+		st.BoundBranch, st.BindingErr = loadShipmentBranchBinding(workspace, shipmentID)
 		return st, true, nil
 	}
 	return ShipmentBranchState{}, false, nil
@@ -406,10 +426,7 @@ func EvaluateBranchTopology(workspace, shipmentID, phase, currentBranch string) 
 	r, err := ResolveExpectedBranches(state)
 	res.ResolutionSource = r.ResolutionSource
 	if err != nil {
-		if strings.Contains(err.Error(), TokenBranchContainsBacklogID) {
-			return block(TokenBranchContainsBacklogID, err.Error())
-		}
-		return block(TokenImplementationBranchMalformed, err.Error())
+		return block(BranchResolutionToken(err), err.Error())
 	}
 	res.SelectedBranch = r.SelectedBranch
 	if r.ExpectedBranches != nil {

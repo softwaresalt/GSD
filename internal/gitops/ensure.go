@@ -62,7 +62,7 @@ func EnsureBranch(ctx context.Context, workspace, shipmentID string) ops.Operati
 	}
 	resolved, err := gates.ResolveExpectedBranches(state)
 	if err != nil {
-		return refuse(gates.TokenImplementationBranchMalformed, "the shipment's branch contract is malformed")
+		return refuse(gates.BranchResolutionToken(err), "the shipment's branch contract is malformed or conflicting")
 	}
 	name := resolved.SelectedBranch
 	if name == "" || gates.ValidateBranchShortName(name) != nil || gates.IsOptionLike(name) {

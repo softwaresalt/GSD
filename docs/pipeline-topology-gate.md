@@ -5,6 +5,8 @@ doc_type: reference
 source: docs/pipeline-topology-gate.md
 ---
 
+# Pipeline-Topology Gate Reference
+
 > **Navigation**: [README](../README.md) · [Validation Gates Reference](gates-reference.md) · [DAG Readiness Gate Reference](dag-readiness-gate.md) · [Copilot-Review Merge Gate Reference](copilot-review-gate.md) · [Primitives](primitives.md) · [Tuning Guide](tuning-guide.md)
 
 ## Overview
@@ -170,7 +172,7 @@ structural test asserts there is no second derivation path.
 
 | Rung | `resolution_source` | Input | Selected branch |
 |---|---|---|---|
-| 1 | `explicit_contract` | `custom_fields.implementation_branch` on the shipment record | the value, verbatim, after validation |
+| 1 | `explicit_contract` | `custom_fields.implementation_branch` on the shipment record, or the GSD-owned binding record `.gsd/gates/shipment-branch/<id>.branch` written by `gsd shipment bind-branch` | the value, verbatim, after validation |
 | 2 | `title_alias` | the shipment title (then its id) when rung 1 is absent | first of `feat/<slug>`, `chore/<slug>` (slug of the title, at most 48 characters), then the id-based aliases |
 
 There is **no third rung**. The `resolution_source` enum is frozen at exactly the
@@ -186,6 +188,21 @@ validation, an empty string, or a non-string value) blocks with
 `IMPLEMENTATION_BRANCH_MALFORMED` and **never** falls back to `title_alias`.
 Absence of the field falls through to rung 2 normally; a shipment without the
 field behaves exactly as before (the no-field compatibility invariant).
+
+**GSD-owned binding (interim).** When the Backlogit CLI cannot set the field,
+`gsd shipment bind-branch --shipment <id> --branch <name>` writes the branch name
+as one line of plain text to an ignored GSD state file that is never part of the
+backlog; deleting the file unbinds. One validator governs both binding and reading:
+exactly `<prefix>/<slug>` (one slash, so by the repository's branch-naming convention it
+cannot collide with another branch as a ref prefix; non-conforming existing branches
+such as `feat/a/b` are not checked for), a semantic name with no backlog identifiers, valid UTF-8, within
+the length and `.lock` filename limits, free of Windows-invalid characters and device
+names, and not the workspace default branch. Binding is
+idempotent for the same branch and refuses a different one. A binding that differs
+from a present field blocks with `BRANCH_BINDING_CONFLICT`; an empty, multi-line,
+linked, or invalid record blocks as malformed. A binding never makes a missing
+shipment resolvable. This is interim: it is removed once Backlogit can set
+`custom_fields.implementation_branch` on shipment creation.
 
 **Ownership.** `pre_claim` never enforces ownership (the branch is created
 after it). In the other phases the current branch must be in
@@ -213,7 +230,7 @@ when the record cannot be written the block stands.
 | `resolution_source` | `explicit_contract` \| `title_alias` | The authority that produced the expectation. Emitted on pass **and** block, every phase. |
 | `selected_branch` | string | The single branch Ship compares against and creates. Empty only when resolution failed. |
 | `expected_branches` | ordered string list | The ordered expectation list; never `null`. |
-| `token` | string | Present on a block: `IMPLEMENTATION_BRANCH_MALFORMED`, `BRANCH_MISMATCH`, `BRANCH_UNKNOWN`, `SHIPMENT_NOT_FOUND` or `SHIPMENT_RECORD_UNREADABLE`. |
+| `token` | string | Present on a block: `IMPLEMENTATION_BRANCH_MALFORMED`, `BRANCH_BINDING_CONFLICT`, `BRANCH_MISMATCH`, `BRANCH_UNKNOWN`, `SHIPMENT_NOT_FOUND` or `SHIPMENT_RECORD_UNREADABLE`. |
 
 ### Validation rules V1–V12 and the option-like invariant
 

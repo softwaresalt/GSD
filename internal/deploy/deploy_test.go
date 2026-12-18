@@ -452,7 +452,7 @@ func TestRunInstallWorkspaceLocalRuntimeAndGitignore(t *testing.T) {
 		t.Fatalf("expected .gitignore written: %v", err)
 	}
 	giText := string(giRaw)
-	for _, rule := range []string{"# gsd-runtime-ignore", ".bin/", "/.env", "/.env.*", "!/.env.example", ".gsd/backups/"} {
+	for _, rule := range []string{"# gsd-runtime-ignore", ".bin/", "/.env", "/.env.*", "!/.env.example", ".gsd/backups/", ".gsd/gates/"} {
 		if !strings.Contains(giText, rule) {
 			t.Fatalf(".gitignore missing %q:\n%s", rule, giText)
 		}
@@ -1078,6 +1078,21 @@ func TestEnsureWorkspaceRuntimeIgnoreRulesRefusesToOverrideOperatorNegation(t *t
 	}
 	if got := mustReadFile(t, filepath.Join(ws, ".gitignore")); got != original {
 		t.Fatalf("operator negation file changed despite refusal:\ngot:\n%s\nwant:\n%s", got, original)
+	}
+}
+
+func TestEnsureWorkspaceRuntimeIgnoreRulesIgnoreShipmentBranchBindings(t *testing.T) {
+	ws := t.TempDir()
+	if out, err := exec.Command("git", "init", ws).CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v\n%s", err, out)
+	}
+	if _, err := EnsureWorkspaceRuntimeIgnoreRules(ws, ""); err != nil {
+		t.Fatalf("ensure ignore rules: %v", err)
+	}
+	check := exec.Command("git", "check-ignore", "-q", "--", ".gsd/gates/shipment-branch/9-S.branch")
+	check.Dir = ws
+	if err := check.Run(); err != nil {
+		t.Fatalf("the installed rules must ignore the GSD-owned shipment branch binding: %v", err)
 	}
 }
 
