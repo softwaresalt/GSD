@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/softwaresalt/GSD/internal/bundle"
+	"github.com/softwaresalt/GSD/internal/deploy"
 	"github.com/softwaresalt/GSD/internal/detectors/art"
 	"github.com/softwaresalt/GSD/internal/gates"
 	"github.com/softwaresalt/GSD/internal/modelrouting"
@@ -398,6 +399,18 @@ func TestInstallCLIWorkspaceFlagsAndStructuredErrors(t *testing.T) {
 			args: []string{"install", "--workspace", t.TempDir(), "--preset", "starter", "--home", home,
 				"--offline", "--skip-pack-binaries", "--release-url", "http://127.0.0.1:9", "--dry-run", "--json"},
 			code: 0,
+		},
+		{
+			name: "explicit Backlogit release approval parses",
+			args: []string{"install", "--workspace", t.TempDir(), "--home", home, "--packs", "backlogit",
+				"--backlogit-release-tag", "v1.14.0", "--backlogit-sha256", strings.Repeat("a", 64), "--dry-run", "--json"},
+			code: 0,
+		},
+		{
+			name: "Backlogit tag without trusted digest is rejected",
+			args: []string{"install", "--workspace", t.TempDir(), "--home", home, "--packs", "backlogit",
+				"--backlogit-release-tag", "v1.14.0", "--dry-run", "--json"},
+			code: deploy.ExitPreflight,
 		},
 		{
 			name: "interactive json rejected structurally",

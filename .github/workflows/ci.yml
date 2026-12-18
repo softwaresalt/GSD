@@ -120,16 +120,22 @@ jobs:
           done
           go test -v -count=1 ./internal/harnessread ./internal/harnesssurfaces
           echo "IM-01 evidence: Linux-native containment modules passed with zero skips"
-      - name: Install backlogit (pinned v1.13.0, checksum-verified)
+      - name: Install checksum-verified published Backlogit fixtures
         run: |
           set -euo pipefail
-          curl -fsSL -o backlogit-linux-amd64 https://github.com/softwaresalt/backlogit/releases/download/v1.13.0/backlogit-linux-amd64
-          echo "b79c9e5fa7eaf0ab1d74b4bef1fc902c21cbf4333cf45d0e043151388dc2f6c9  backlogit-linux-amd64" | sha256sum -c -
-          chmod +x backlogit-linux-amd64
-          mkdir -p "$RUNNER_TEMP/bin"
-          mv backlogit-linux-amd64 "$RUNNER_TEMP/bin/backlogit"
-          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+          mkdir -p .gsd/runtime/tmp/published-backlogit
+          cd .gsd/runtime/tmp/published-backlogit
+          curl -fsSL -o backlogit https://github.com/softwaresalt/backlogit/releases/download/v1.13.0/backlogit-linux-amd64
+          curl -fsSL -o backlogit-legacy https://github.com/softwaresalt/backlogit/releases/download/v1.12.0/backlogit-linux-amd64
+          echo "b79c9e5fa7eaf0ab1d74b4bef1fc902c21cbf4333cf45d0e043151388dc2f6c9  backlogit" | sha256sum -c -
+          echo "5f44dcd6dd130e70c4ea8f617848ec5e67e7d27e337e8d29e19bf8c49da6188f  backlogit-legacy" | sha256sum -c -
+          chmod +x backlogit
+          echo "$PWD" >> "$GITHUB_PATH"
       - name: Run Go vet and test suite
+        env:
+          GSD_TEST_BACKLOGIT: .gsd/runtime/tmp/published-backlogit/backlogit
+          GSD_TEST_BACKLOGIT_LEGACY: .gsd/runtime/tmp/published-backlogit/backlogit-legacy
+          GSD_REQUIRE_PUBLISHED_BACKLOGIT: 'true'
         run: |
           go vet ./...
           go test -v -count=1 ./...

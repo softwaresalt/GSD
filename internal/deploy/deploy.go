@@ -839,24 +839,26 @@ func stageRuntimeExecutable(executable, stagedExe string) (string, error) {
 
 // InstallOptions configures `gsd install` / `gsd deploy`.
 type InstallOptions struct {
-	Workspace          string
-	Preset             string
-	Packs              string
-	Register           string
-	HomePath           string
-	Bootstrap          bool
-	Interactive        bool
-	DryRun             bool
-	Force              bool
-	Offline            bool
-	SkipPackBinaries   bool
-	ReleaseURL         string
-	PackReleaseBaseURL string
-	PackAuthToken      string
-	EmitJSON           bool
-	RegisterFn         func(registerTarget, homePath string, stdout, stderr io.Writer) int
-	Stdin              io.Reader
-	planned            *BootstrapPlan
+	Workspace           string
+	Preset              string
+	Packs               string
+	Register            string
+	HomePath            string
+	Bootstrap           bool
+	Interactive         bool
+	DryRun              bool
+	Force               bool
+	Offline             bool
+	SkipPackBinaries    bool
+	ReleaseURL          string
+	PackReleaseBaseURL  string
+	PackAuthToken       string
+	BacklogitReleaseTag string
+	BacklogitSHA256     string
+	EmitJSON            bool
+	RegisterFn          func(registerTarget, homePath string, stdout, stderr io.Writer) int
+	Stdin               io.Reader
+	planned             *BootstrapPlan
 }
 
 func renderInstallConfig(existing []byte, preset string, selectedPacks []string) ([]byte, error) {
@@ -1397,6 +1399,9 @@ func detectPackMode(workspace, packName string, execute bool) PackDetection {
 	if packName == "engram" {
 		registryName = "agent-engram"
 	}
+	if registryName == "backlogit" {
+		execute = false // Backlogit runs only after provisioning authenticates its bytes.
+	}
 	if entries, err := loadPackRegistry(""); err == nil {
 		for _, entry := range entries {
 			if entry.ID != registryName || entry.RuntimeDistribution == nil {
@@ -1736,6 +1741,8 @@ func runInstallExecution(ctx context.Context, opts InstallOptions, stdout, stder
 			logf("  [OK]   %s MCP prereq present (version: %s)\n", detection.Pack, detection.Version)
 		case "undetectable":
 			warnf("%s present but version undetectable (optional pack MCP prereq)", detection.Pack)
+		case "skipped":
+			logf("  [..]   %s left unmanaged (--skip-pack-binaries)\n", detection.Pack)
 		default:
 			logf("  [..]   %s not found (optional pack MCP prereq)\n", detection.Pack)
 		}
@@ -2110,7 +2117,8 @@ func runInstallExecution(ctx context.Context, opts InstallOptions, stdout, stder
 			logf("  [..]   [dry-run] would run: gsd verify-workspace --workspace %s\n", wsAbs)
 			return nil
 		}
-		rep, err := verifyworkspace.VerifyWorkspaceMap(wsAbs, resolvedHome, "")
+		backlogitProvisioned := !opts.SkipPackBinaries && slices.Contains(selectedPacks, "backlogit")
+		rep, err := verifyworkspace.VerifyWorkspaceMapAfterInstall(actionCtx, wsAbs, resolvedHome, backlogitProvisioned)
 		if err != nil {
 			return err
 		}

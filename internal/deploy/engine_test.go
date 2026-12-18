@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -244,7 +245,7 @@ func TestInspectAndDryRunDoNotExecutePackBinaries(t *testing.T) {
 
 	opts := InstallOptions{
 		Workspace: ws, Preset: "starter", Register: "none", HomePath: version.Home(),
-		DryRun: true, SkipPackBinaries: true,
+		DryRun: true, Interactive: true, SkipPackBinaries: true,
 	}
 	inspection, code, err := InspectWorkspace(context.Background(), opts)
 	if err != nil || code != ExitOK {
@@ -256,6 +257,9 @@ func TestInspectAndDryRunDoNotExecutePackBinaries(t *testing.T) {
 	plan, code, err := BuildBootstrapPlan(context.Background(), inspection, opts, NonInteractiveChecklistPrompter{})
 	if err != nil || code != ExitOK {
 		t.Fatalf("build code=%d err=%v", code, err)
+	}
+	if !slices.Contains(plan.SelectedPacks, "backlogit") {
+		t.Fatal("skipping binary provisioning deselected an installed Backlogit pack")
 	}
 	plan.stdout, plan.stderr = io.Discard, io.Discard
 	if _, _, err := ExecuteBootstrapPlan(context.Background(), plan, nil); err != nil {
@@ -272,28 +276,77 @@ func TestInspectAndDryRunDoNotExecutePackBinaries(t *testing.T) {
 	}
 }
 
+func TestInstallBacklogitOptOutDoesNotProbeDuringVerification(t *testing.T) {
+	ws := t.TempDir()
+	cmd := exec.CommandContext(t.Context(), "git", "init", "-q", ws)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v: %s", err, out)
+	}
+	gsdDir := filepath.Join(ws, ".gsd")
+	if err := os.Mkdir(gsdDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	manifest := `schema_version: "1.3.0"
+installed_at: "2026-12-18T00:00:00Z"
+gsd_version: "1.6.0"
+primitives_installed: []
+artifacts: []
+profile_hash: "` + strings.Repeat("a", 64) + "\"\n"
+	for name, content := range map[string]string{
+		"harness-manifest.yaml": manifest,
+		"backlog-registry.yaml": "tool_name: backlogit\n",
+	} {
+		if err := os.WriteFile(filepath.Join(gsdDir, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const markerEnv = "GSD_ENGINE_PROBE_HELPER"
+	marker := filepath.Join(ws, "probe-ran")
+	t.Setenv(markerEnv, marker)
+	t.Setenv("GSD_BACKLOGIT_BIN", "")
+	binDir := filepath.Join(ws, ".bin")
+	if err := os.Mkdir(binDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	probe := compilePackMarkerBinary(t, `{"version":"1.14.0"}`, markerEnv)
+	if err := copyFile(probe, filepath.Join(binDir, platformPackExecutableName("backlogit")), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, zipPath, _, _, _, _, _ := buildPrebuiltReleaseFixture(t, bundle.NormalizeSemver(version.Version))
+	rep, code := RunInstall(InstallOptions{
+		Workspace: ws, Preset: "starter", Register: "none", HomePath: zipPath,
+		Packs: "backlogit", Offline: true, SkipPackBinaries: true,
+	}, io.Discard, io.Discard)
+	if _, err := os.Lstat(marker); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("opted-out Backlogit ran during install verification: %v", err)
+	}
+	if code != ExitOK {
+		t.Fatalf("install code=%d report=%+v", code, rep)
+	}
+}
+
 func TestBootstrapPlanExecutionUsesFrozenRuntimeDistribution(t *testing.T) {
 	ws := t.TempDir()
 	custom := RuntimeDistribution{
-		Repo:                "example.invalid/backlogit",
-		BinaryName:          "backlogit",
+		Repo:                "example.invalid/kbdb",
+		BinaryName:          "kbdb",
 		MinSupportedVersion: "9.9.9",
 		BaselineTag:         "v9.9.9",
 		ArchiveFormat:       "raw",
 		AssetPatterns: map[string][]string{
-			runtime.GOOS + "/" + runtime.GOARCH: {"backlogit-" + runtime.GOOS + "-" + runtime.GOARCH},
+			runtime.GOOS + "/" + runtime.GOARCH: {"kbdb-" + runtime.GOOS + "-" + runtime.GOARCH},
 		},
-		BaselineSHA256: map[string]string{"backlogit": strings.Repeat("a", 64)},
+		BaselineSHA256: map[string]string{"kbdb": strings.Repeat("a", 64)},
 	}
 	inspection := &WorkspaceInspection{
 		SchemaVersion: "1.0.0",
 		Workspace:     ws,
 		PackRegistry: []registryEntry{{
-			ID: "backlogit", DefaultInPreset: []string{"full"}, RuntimeDistribution: &custom,
+			ID: "kbdb", DefaultInPreset: []string{"full"}, RuntimeDistribution: &custom,
 		}},
 	}
 	opts := InstallOptions{
-		Workspace: ws, Preset: "full", Register: "none", Packs: "backlogit", Offline: true,
+		Workspace: ws, Preset: "full", Register: "none", Packs: "kbdb", Offline: true,
 	}
 	plan, code, err := BuildBootstrapPlan(context.Background(), inspection, opts, NonInteractiveChecklistPrompter{})
 	if err != nil || code != ExitOK {
@@ -302,6 +355,46 @@ func TestBootstrapPlanExecutionUsesFrozenRuntimeDistribution(t *testing.T) {
 	_, err = ProvisionSelectedPackBinaries(context.Background(), ws, plan.installOptions(), plan.SelectedPacks)
 	if err == nil || !strings.Contains(err.Error(), "minimum 9.9.9") {
 		t.Fatalf("execution did not use frozen distribution: %v", err)
+	}
+}
+
+func TestBootstrapPlanBindsBacklogitApprovalAndUsesCompiledCatalog(t *testing.T) {
+	ws := t.TempDir()
+	custom := compiledBacklogitDistribution()
+	custom.Repo = "example.invalid/backlogit"
+	custom.BaselineTag = "v9.9.9"
+	custom.MinSupportedVersion = "9.9.9"
+	for asset := range custom.BaselineSHA256 {
+		custom.BaselineSHA256[asset] = strings.Repeat("b", 64)
+	}
+	inspection := &WorkspaceInspection{
+		Workspace:    ws,
+		PackRegistry: []registryEntry{{ID: "backlogit", RuntimeDistribution: custom}},
+	}
+	opts := InstallOptions{
+		Workspace: ws, Preset: "full", Register: "none", Packs: "backlogit",
+		BacklogitReleaseTag: "v1.14.0", BacklogitSHA256: strings.Repeat("a", 64),
+	}
+	plan, code, err := BuildBootstrapPlan(context.Background(), inspection, opts, nil)
+	if err != nil || code != ExitOK {
+		t.Fatalf("build code=%d err=%v", code, err)
+	}
+	if got := plan.installOptions(); got.BacklogitReleaseTag != opts.BacklogitReleaseTag || got.BacklogitSHA256 != opts.BacklogitSHA256 {
+		t.Fatal("execution lost explicit approval")
+	}
+	if !reflect.DeepEqual(plan.RuntimeDistribution["backlogit"], *compiledBacklogitDistribution()) {
+		t.Fatal("plan used mutable registry data instead of the compiled Backlogit catalog")
+	}
+	for _, field := range []string{"tag", "digest"} {
+		mutated := *plan
+		if field == "tag" {
+			mutated.BacklogitReleaseTag = "v1.15.0"
+		} else {
+			mutated.BacklogitSHA256 = strings.Repeat("b", 64)
+		}
+		if _, _, err := ExecuteBootstrapPlan(context.Background(), &mutated, nil); err == nil || !strings.Contains(err.Error(), "changed after sealing") {
+			t.Errorf("execution accepted a mutated approval %s: %v", field, err)
+		}
 	}
 }
 

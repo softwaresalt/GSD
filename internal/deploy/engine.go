@@ -85,6 +85,8 @@ type BootstrapPlan struct {
 	ReleaseURL          string                                         `json:"release_url,omitempty"`
 	PackReleaseBaseURL  string                                         `json:"pack_release_base_url,omitempty"`
 	PackAuthToken       string                                         `json:"-"`
+	BacklogitReleaseTag string                                         `json:"backlogit_release_tag,omitempty"`
+	BacklogitSHA256     string                                         `json:"backlogit_sha256,omitempty"`
 	RegisterRunner      func(string, string, io.Writer, io.Writer) int `json:"-"`
 	stdout              io.Writer
 	stderr              io.Writer
@@ -243,18 +245,20 @@ func (p *BootstrapPlan) installOptions() InstallOptions {
 		Packs:     p.PackRequest,
 		// Keep the frozen selected set authoritative; PackRequest only preserves
 		// operator-facing compatibility aliases for warning emission.
-		Register:           p.Register,
-		HomePath:           p.GSDHome,
-		DryRun:             p.DryRun,
-		Force:              p.Force,
-		Offline:            p.Offline,
-		SkipPackBinaries:   p.SkipPackBinaries,
-		EmitJSON:           p.EmitJSON,
-		ReleaseURL:         p.ReleaseURL,
-		PackReleaseBaseURL: p.PackReleaseBaseURL,
-		PackAuthToken:      p.PackAuthToken,
-		RegisterFn:         p.RegisterRunner,
-		planned:            p,
+		Register:            p.Register,
+		HomePath:            p.GSDHome,
+		DryRun:              p.DryRun,
+		Force:               p.Force,
+		Offline:             p.Offline,
+		SkipPackBinaries:    p.SkipPackBinaries,
+		EmitJSON:            p.EmitJSON,
+		ReleaseURL:          p.ReleaseURL,
+		PackReleaseBaseURL:  p.PackReleaseBaseURL,
+		PackAuthToken:       p.PackAuthToken,
+		BacklogitReleaseTag: p.BacklogitReleaseTag,
+		BacklogitSHA256:     p.BacklogitSHA256,
+		RegisterFn:          p.RegisterRunner,
+		planned:             p,
 	}
 }
 
@@ -400,6 +404,8 @@ func sealBootstrapPlan(plan *BootstrapPlan) error {
 		EmitJSON            bool
 		ReleaseURL          string
 		PackReleaseBaseURL  string
+		BacklogitReleaseTag string
+		BacklogitSHA256     string
 		SecretDigest        string
 	}{
 		SchemaVersion:       plan.SchemaVersion,
@@ -423,6 +429,8 @@ func sealBootstrapPlan(plan *BootstrapPlan) error {
 		EmitJSON:            plan.EmitJSON,
 		ReleaseURL:          plan.ReleaseURL,
 		PackReleaseBaseURL:  plan.PackReleaseBaseURL,
+		BacklogitReleaseTag: plan.BacklogitReleaseTag,
+		BacklogitSHA256:     plan.BacklogitSHA256,
 	}
 	secretSum := sha256.Sum256([]byte(plan.PackAuthToken))
 	payload.SecretDigest = hex.EncodeToString(secretSum[:])
@@ -595,16 +603,28 @@ func BuildBootstrapPlan(ctx context.Context, inspection *WorkspaceInspection, op
 			selected[i] = "kbdb"
 		}
 	}
+	approval, err := resolveBacklogitApproval(opts, selected)
+	if err != nil {
+		return nil, ExitPreflight, err
+	}
 	runtimeDistributions := make(map[string]RuntimeDistribution)
 	for _, pack := range selected {
 		entry, ok := byID[pack]
 		if !ok {
 			return nil, ExitScaffold, fmt.Errorf("selected pack %q is absent from the frozen registry", pack)
 		}
-		if entry.RuntimeDistribution != nil {
+		switch {
+		case entry.RuntimeDistribution == nil:
+			if pack != "testdrive" {
+				return nil, ExitBootstrap, fmt.Errorf("selected pack %q is missing runtime_distribution", pack)
+			}
+		case pack == "backlogit":
+			runtimeDistributions[pack] = *compiledBacklogitDistribution()
+		default:
+			if err := validatePackDestination(pack, entry.RuntimeDistribution); err != nil {
+				return nil, ExitBootstrap, err
+			}
 			runtimeDistributions[pack] = cloneRuntimeDistribution(*entry.RuntimeDistribution)
-		} else if pack != "testdrive" {
-			return nil, ExitBootstrap, fmt.Errorf("selected pack %q is missing runtime_distribution", pack)
 		}
 	}
 	actions := []PlannedBootstrapAction{{Name: "write-runtime-ignore", Description: "Write workspace runtime ignore rules before activation"}}
@@ -661,6 +681,8 @@ func BuildBootstrapPlan(ctx context.Context, inspection *WorkspaceInspection, op
 		ReleaseURL:          opts.ReleaseURL,
 		PackReleaseBaseURL:  opts.PackReleaseBaseURL,
 		PackAuthToken:       opts.PackAuthToken,
+		BacklogitReleaseTag: approval.Tag,
+		BacklogitSHA256:     approval.SHA256,
 		RegisterRunner:      opts.RegisterFn,
 	}
 	if err := sealBootstrapPlan(plan); err != nil {
@@ -709,6 +731,16 @@ func validateBootstrapPlanActions(plan *BootstrapPlan) error {
 	planPackRank := make(map[string]int, len(plan.SelectedPacks))
 	for i, pack := range plan.SelectedPacks {
 		planPackRank[pack] = i
+		if dist, ok := plan.RuntimeDistribution[pack]; ok {
+			if err := validatePackDestination(pack, &dist); err != nil {
+				return err
+			}
+			if pack == "backlogit" {
+				if err := validateBacklogitDistribution(dist); err != nil {
+					return err
+				}
+			}
+		}
 	}
 	for _, action := range plan.Actions {
 		if strings.TrimSpace(action.Name) == "" {

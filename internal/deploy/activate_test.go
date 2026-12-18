@@ -308,6 +308,51 @@ func TestActivateSidecarBinaryLocked(t *testing.T) {
 	})
 }
 
+func TestActivateSidecarRollsBackOnPostRenameFailure(t *testing.T) {
+	for _, mode := range []string{"fresh install sync", "replacement backup cleanup"} {
+		t.Run(mode, func(t *testing.T) {
+			replacement := mode == "replacement backup cleanup"
+			if replacement && runtime.GOOS == "windows" {
+				t.Skip("Windows retains in-use backups; covered by the restart test")
+			}
+			binDir := t.TempDir()
+			target := filepath.Join(binDir, platformPackExecutableName("sidecar"))
+			staged := filepath.Join(binDir, "new-binary")
+			if err := os.WriteFile(staged, []byte("new"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			injected := errors.New(mode)
+			if replacement {
+				if err := os.WriteFile(target, []byte("old"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				remove := activateSidecarRemoveFile
+				t.Cleanup(func() { activateSidecarRemoveFile = remove })
+				activateSidecarRemoveFile = func(path string) error {
+					if filepath.Base(path) == filepath.Base(target)+".old" {
+						return injected
+					}
+					return remove(path)
+				}
+			} else {
+				sync := activateSidecarSyncDir
+				t.Cleanup(func() { activateSidecarSyncDir = sync })
+				activateSidecarSyncDir = func(string) error { return injected }
+			}
+			if _, err := ActivateSidecarBinaryLocked(binDir, "sidecar", staged); !errors.Is(err, injected) {
+				t.Fatalf("activation error=%v, want original error %v", err, injected)
+			}
+			if replacement {
+				if got, err := os.ReadFile(target); err != nil || string(got) != "old" {
+					t.Fatalf("replacement did not restore old target: %q, %v", got, err)
+				}
+			} else if _, err := os.Lstat(target); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("failed fresh install left a target: %v", err)
+			}
+		})
+	}
+}
+
 func TestRuntimeActivationRejectsLinkedSidecarDirectory(t *testing.T) {
 	root := t.TempDir()
 	realDir := filepath.Join(root, "real")
