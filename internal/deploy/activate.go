@@ -32,6 +32,7 @@ var ErrActivationLocked = errors.New("workspace runtime activation lock is alrea
 var activationPathSequence atomic.Uint64
 var activateSidecarRenameFile = ops.RenameFileReplaceAtomic
 var activateSidecarRemoveFile = ops.RemoveFileVacatePath
+var activateSidecarSyncDir = ops.SyncDirectoryDurable
 
 var activationWindowsBackoffs = []time.Duration{
 	5 * time.Millisecond,
@@ -148,7 +149,10 @@ func ActivateSidecarBinaryLocked(binDir, binaryName, stagedExePath string) (repl
 		if err := activateSidecarRenameFile(stagedAbs, target); err != nil {
 			return false, fmt.Errorf("activate staged sidecar %s -> %s: %w", stagedAbs, target, err)
 		}
-		return false, ops.SyncDirectoryDurable(binDir)
+		if err := activateSidecarSyncDir(binDir); err != nil {
+			return false, errors.Join(err, activateSidecarRemoveFile(target))
+		}
+		return false, nil
 	}
 	if statErr != nil {
 		return false, statErr
@@ -171,26 +175,27 @@ func ActivateSidecarBinaryLocked(binDir, binaryName, stagedExePath string) (repl
 	if err := activateSidecarRenameFile(target, oldTarget); err != nil {
 		return false, fmt.Errorf("move existing sidecar %s -> %s: %w", target, oldTarget, err)
 	}
-	if err := activateSidecarRenameFile(stagedAbs, target); err != nil {
-		rollbackErr := activateSidecarRenameFile(oldTarget, target)
-		if rollbackErr != nil {
-			return false, errors.Join(
-				fmt.Errorf("activate staged sidecar %s -> %s: %w", stagedAbs, target, err),
-				fmt.Errorf("rollback sidecar %s -> %s: %w", oldTarget, target, rollbackErr),
-			)
+	rollback := func(cause error) error {
+		if err := activateSidecarRenameFile(oldTarget, target); err != nil {
+			return errors.Join(cause, fmt.Errorf("rollback sidecar %s -> %s: %w", oldTarget, target, err))
 		}
-		return false, fmt.Errorf("activate staged sidecar %s -> %s: %w", stagedAbs, target, err)
+		return errors.Join(cause, activateSidecarSyncDir(binDir))
 	}
-	if err := ops.SyncDirectoryDurable(binDir); err != nil {
-		return false, err
+	if err := activateSidecarRenameFile(stagedAbs, target); err != nil {
+		return false, rollback(fmt.Errorf("activate staged sidecar %s -> %s: %w", stagedAbs, target, err))
+	}
+	if err := activateSidecarSyncDir(binDir); err != nil {
+		return false, rollback(err)
 	}
 	if err := activateSidecarRemoveFile(oldTarget); err != nil {
 		if runtime.GOOS == "windows" {
 			return true, nil
 		}
-		return false, fmt.Errorf("remove replaced sidecar backup %s: %w", oldTarget, err)
+		return false, rollback(fmt.Errorf("remove replaced sidecar backup %s: %w", oldTarget, err))
 	}
-	return false, ops.SyncDirectoryDurable(binDir)
+	// Activation is durable; a backup that reappears after a crash is cleaned
+	// up by the next activation and does not invalidate this replacement.
+	return false, nil
 }
 
 func resolveContainedBackupPath(gsdDir, candidate string) (string, error) {
@@ -372,6 +377,11 @@ func rollbackActivationBundle(verZipDst, priorBundleBakAbs string, createdTarget
 }
 
 func syncFileContents(path string) error {
+	flags := os.O_RDWR
+	if runtime.GOOS == "linux" {
+		// Linux can fsync a read-only fd even while the verified image is mapped.
+		flags = os.O_RDONLY
+	}
 	for attempt := 0; ; attempt++ {
 		info, statErr := lstatActivationPathWithWindowsRetry(path)
 		if statErr != nil {
@@ -380,7 +390,7 @@ func syncFileContents(path string) error {
 		if !info.Mode().IsRegular() || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
 			return fmt.Errorf("%w: staged executable %s is not a regular file", ops.ErrPathEscape, path)
 		}
-		f, err := os.OpenFile(path, os.O_RDWR, 0)
+		f, err := os.OpenFile(path, flags, 0)
 		if err == nil {
 			sErr := f.Sync()
 			cErr := f.Close()

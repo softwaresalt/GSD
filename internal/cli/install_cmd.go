@@ -15,6 +15,7 @@ Usage:
   gsd install [--workspace <path>] [--preset starter|standard|full] [--packs all|a,b]
               [--register workspace|vscode|copilot-cli|claude|codex|none] [--home <path>]
               [--offline] [--skip-pack-binaries] [--release-url <url>]
+              [--backlogit-release-tag <tag> --backlogit-sha256 <hex>]
               [--bootstrap] [--interactive] [--dry-run] [--force] [--json]
 `
 
@@ -128,6 +129,19 @@ func runInstall(args []string, stdout, stderr io.Writer) int {
 			opts.Offline = true
 		case "--skip-pack-binaries":
 			opts.SkipPackBinaries = true
+		case "--backlogit-release-tag", "--backlogit-sha256":
+			flag := args[i]
+			i++
+			if i >= len(args) {
+				message := "missing " + flag + " value"
+				writeln(stderr, message)
+				return emitInstallCLIError(stdout, emitJSON, opts, 2, message)
+			}
+			if flag == "--backlogit-release-tag" {
+				opts.BacklogitReleaseTag = args[i]
+			} else {
+				opts.BacklogitSHA256 = args[i]
+			}
 		case "--release-url":
 			i++
 			if i >= len(args) {

@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -95,32 +96,10 @@ func compiledPackRegistry() []registryEntry {
 				"backlogit binary is present on PATH",
 				"go.mod or existing docs reference backlogit-native backlog workflows",
 			},
-			OverlayInstruction: "templates/instructions/backlogit.instructions.md.tmpl",
-			MCPRequirements:    []string{"backlogit"},
-			DefaultInPreset:    []string{"full"},
-			RuntimeDistribution: &RuntimeDistribution{
-				Repo:                "softwaresalt/backlogit",
-				BinaryName:          "backlogit",
-				MinSupportedVersion: "1.13.0",
-				BaselineTag:         "v1.13.0",
-				ArchiveFormat:       "raw",
-				AssetPatterns: map[string][]string{
-					"darwin/amd64":  {"backlogit-darwin-amd64"},
-					"darwin/arm64":  {"backlogit-darwin-arm64"},
-					"linux/amd64":   {"backlogit-linux-amd64"},
-					"linux/arm64":   {"backlogit-linux-arm64"},
-					"windows/amd64": {"backlogit-windows-amd64.exe"},
-					"windows/arm64": {"backlogit-windows-arm64.exe"},
-				},
-				BaselineSHA256: map[string]string{
-					"backlogit-darwin-amd64":      "bdd5503fa5ed320f703938118b1d84a74cc0049aa44d8195bee942f631150bab",
-					"backlogit-darwin-arm64":      "e2de482fe4e2bd88d50a41a397221ef1eee0edc84b9d4e8a0936b95baf31a5e8",
-					"backlogit-linux-amd64":       "b79c9e5fa7eaf0ab1d74b4bef1fc902c21cbf4333cf45d0e043151388dc2f6c9",
-					"backlogit-linux-arm64":       "48a36e172c3aaa907a870ce912fd846d0ac16bb0d157eaa5073667743a659878",
-					"backlogit-windows-amd64.exe": "62804242796d3bd7965794218d30bacbb8906b6ed61783c24aa14aa814d969d0",
-					"backlogit-windows-arm64.exe": "b340d59f0d188daa67d1370979154d36c7f5dbaf35a1b48cbdd3700a1f133209",
-				},
-			},
+			OverlayInstruction:  "templates/instructions/backlogit.instructions.md.tmpl",
+			MCPRequirements:     []string{"backlogit"},
+			DefaultInPreset:     []string{"full"},
+			RuntimeDistribution: compiledBacklogitDistribution(),
 		},
 		{
 			ID:              "kbdb",
@@ -192,6 +171,25 @@ func packRegistryForExecution(opts InstallOptions, selectedPacks []string) ([]re
 	return entries, nil
 }
 
+func validatePackDestination(packID string, dist *RuntimeDistribution) error {
+	if dist == nil {
+		return nil
+	}
+	if !isCleanSingleName(dist.BinaryName) {
+		return fmt.Errorf("%w: unsafe %s binary name %q", ops.ErrPathEscape, packID, dist.BinaryName)
+	}
+	if packID != "backlogit" {
+		for _, name := range []string{dist.BinaryName, platformPackExecutableName(dist.BinaryName)} {
+			for _, reserved := range []string{"backlogit", "backlogit.exe", backlogitApprovalDirName} {
+				if strings.EqualFold(name, reserved) || (reserved != backlogitApprovalDirName && strings.EqualFold(name, reserved+".old")) {
+					return fmt.Errorf("pack %q targets the reserved Backlogit destination .bin/%s", packID, name)
+				}
+			}
+		}
+	}
+	return nil
+}
+
 // ProvisionSelectedPackBinaries verifies or installs selected capability-pack executables under <workspace>/.bin.
 func ProvisionSelectedPackBinaries(ctx context.Context, workspace string, opts InstallOptions, selectedPacks []string) ([]ProvisionedBinaryReport, error) {
 	if err := ctx.Err(); err != nil {
@@ -204,6 +202,50 @@ func ProvisionSelectedPackBinaries(ctx context.Context, workspace string, opts I
 	if info, statErr := os.Lstat(workspaceAbs); statErr != nil || backlogroot.IsSymlinkOrReparsePoint(workspaceAbs) || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !info.IsDir() {
 		return nil, fmt.Errorf("%w: workspace %s is not a safe directory", ops.ErrPathEscape, workspaceAbs)
 	}
+	if opts.SkipPackBinaries && len(selectedPacks) == 1 && strings.TrimSpace(selectedPacks[0]) == "backlogit" {
+		if _, err := resolveBacklogitApproval(opts, []string{"backlogit"}); err != nil {
+			return nil, err
+		}
+		return []ProvisionedBinaryReport{{Pack: "backlogit", Action: "skip-pack-binaries"}}, nil
+	}
+	entries, err := packRegistryForExecution(opts, selectedPacks)
+	if err != nil {
+		return nil, err
+	}
+	byID := make(map[string]registryEntry, len(entries))
+	for _, entry := range entries {
+		if entry.ID == "backlogit" {
+			entry.RuntimeDistribution = compiledBacklogitDistribution()
+		}
+		byID[entry.ID] = entry
+	}
+	seen := make(map[string]bool)
+	packs := make([]string, 0, len(selectedPacks))
+	for _, selected := range selectedPacks {
+		packID := strings.TrimSpace(selected)
+		if packID == "graphtor-docs" {
+			packID = "kbdb"
+		}
+		if packID == "" || seen[packID] {
+			continue
+		}
+		seen[packID] = true
+		entry, ok := byID[packID]
+		if !ok {
+			return nil, fmt.Errorf("selected capability pack %q is not in the runtime registry", selected)
+		}
+		if err := validatePackDestination(packID, entry.RuntimeDistribution); err != nil {
+			return nil, err
+		}
+		packs = append(packs, packID)
+	}
+	var approval backlogitApproval
+	if opts.planned == nil || slices.Contains(packs, "backlogit") {
+		approval, err = resolveBacklogitApproval(opts, packs)
+		if err != nil {
+			return nil, err
+		}
+	}
 	if opts.planned != nil {
 		effective, err := verifyEffectiveRuntimeIgnorePathsContext(ctx, workspaceAbs, planRuntimeIgnoreProbePaths(workspaceAbs, opts.planned))
 		if err != nil {
@@ -214,14 +256,6 @@ func ProvisionSelectedPackBinaries(ctx context.Context, workspace string, opts I
 		}
 	} else if _, err := EnsureWorkspaceRuntimeIgnoreRulesContext(ctx, workspaceAbs, ""); err != nil {
 		return nil, fmt.Errorf("verify runtime ignore rules before pack provisioning: %w", err)
-	}
-	entries, err := packRegistryForExecution(opts, selectedPacks)
-	if err != nil {
-		return nil, err
-	}
-	byID := make(map[string]registryEntry, len(entries))
-	for _, entry := range entries {
-		byID[entry.ID] = entry
 	}
 	binDir, err := ops.ResolveContainedPath(workspaceAbs, ".bin")
 	if err != nil {
@@ -250,24 +284,24 @@ func ProvisionSelectedPackBinaries(ctx context.Context, workspace string, opts I
 		return nil, err
 	}
 
-	seen := make(map[string]bool)
 	var reports []ProvisionedBinaryReport
-	for _, selected := range selectedPacks {
+	for _, packID := range packs {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		packID := strings.TrimSpace(selected)
-		if packID == "graphtor-docs" {
-			packID = "kbdb"
-		}
-		if packID == "" || seen[packID] {
+		if packID == "backlogit" {
+			if opts.SkipPackBinaries {
+				reports = append(reports, ProvisionedBinaryReport{Pack: packID, Action: "skip-pack-binaries"})
+				continue
+			}
+			report, err := provisionBacklogit(ctx, workspaceAbs, binDir, stagingRoot, opts, approval)
+			if err != nil {
+				return nil, err
+			}
+			reports = append(reports, report)
 			continue
 		}
-		seen[packID] = true
-		entry, ok := byID[packID]
-		if !ok {
-			return nil, fmt.Errorf("selected capability pack %q is not in the runtime registry", selected)
-		}
+		entry := byID[packID]
 		if entry.RuntimeDistribution == nil {
 			reports = append(reports, ProvisionedBinaryReport{Pack: packID, Action: "no-runtime-distribution"})
 			continue
@@ -515,16 +549,7 @@ func packProbeEnvironment() []string {
 }
 
 func probePackBinaryVersion(ctx context.Context, workspace, binaryPath string) (string, error) {
-	probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	result, err := ops.ExecFixedArgv(probeCtx, ops.ExecSpec{
-		Allowlist:      []string{binaryPath},
-		Argv:           []string{binaryPath, "--version"},
-		Dir:            workspace,
-		Env:            packProbeEnvironment(),
-		WorkspaceRoot:  workspace,
-		MaxOutputBytes: 1 << 20,
-	})
+	result, err := runPackVersionProbe(ctx, workspace, binaryPath, 5*time.Second, "--version")
 	if err != nil {
 		return "", err
 	}
@@ -537,6 +562,19 @@ func probePackBinaryVersion(ctx context.Context, workspace, binaryPath string) (
 		return "", errors.New("pack --version output did not contain a SemVer")
 	}
 	return bundle.NormalizeSemver(match), nil
+}
+
+func runPackVersionProbe(ctx context.Context, workspace, binaryPath string, timeout time.Duration, args ...string) (ops.ExecResult, error) {
+	probeCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	return ops.ExecFixedArgv(probeCtx, ops.ExecSpec{
+		Allowlist:      []string{binaryPath},
+		Argv:           append([]string{binaryPath}, args...),
+		Dir:            workspace,
+		Env:            packProbeEnvironment(),
+		WorkspaceRoot:  workspace,
+		MaxOutputBytes: 1 << 20,
+	})
 }
 
 func packAPIBase(opts InstallOptions, repo string) string {

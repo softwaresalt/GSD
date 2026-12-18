@@ -105,6 +105,52 @@ func TestProvisionSelectedPackBinariesOffline(t *testing.T) {
 	}
 }
 
+func TestBacklogitDestinationReservedBeforeProvisioning(t *testing.T) {
+	const packID = "kbdb"
+	dist := cloneRuntimeDistribution(*compiledPackRegistry()[2].RuntimeDistribution)
+	dist.BinaryName = "backlogit"
+	if runtime.GOOS == "windows" {
+		dist.BinaryName = "Backlogit.EXE"
+	}
+	entries := compiledPackRegistry()
+	entries[2].RuntimeDistribution = &dist
+	home := t.TempDir()
+	registry := filepath.Join(home, packRegistryRelPath)
+	if err := os.MkdirAll(filepath.Dir(registry), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := yaml.Marshal(map[string][]registryEntry{"packs": entries})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(registry, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, packs := range []string{packID, packID + ",backlogit", "backlogit," + packID} {
+		t.Run(packs, func(t *testing.T) {
+			workspace := t.TempDir()
+			opts := InstallOptions{Workspace: workspace, Preset: "full", Register: "none", Packs: packs, Offline: true}
+			inspection := &WorkspaceInspection{Workspace: workspace, PackRegistry: entries}
+			_, _, planErr := BuildBootstrapPlan(context.Background(), inspection, opts, nil)
+			if planErr == nil || !strings.Contains(planErr.Error(), "reserved Backlogit destination") {
+				t.Errorf("planning: got %v, want reserved Backlogit destination error", planErr)
+			}
+			opts.HomePath = home
+			_, provisionErr := ProvisionSelectedPackBinaries(context.Background(), workspace, opts, strings.Split(packs, ","))
+			if provisionErr == nil || !strings.Contains(provisionErr.Error(), "reserved Backlogit destination") {
+				t.Errorf("direct provisioning: got %v, want reserved Backlogit destination error", provisionErr)
+			}
+			files, err := os.ReadDir(workspace)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(files) != 0 {
+				t.Errorf("rejected provisioning wrote workspace entries: %v", files)
+			}
+		})
+	}
+}
+
 func compilePackVersionBinary(t *testing.T, version string) string {
 	t.Helper()
 	srcDir := t.TempDir()
@@ -121,7 +167,7 @@ func compilePackVersionBinary(t *testing.T, version string) string {
 	return out
 }
 
-func TestProvisionSelectedPackBinariesRetainsVersionAndSkipsOffline(t *testing.T) {
+func TestBacklogitRejectsUnapprovedNewerBinaryAndSkipDoesNotProbe(t *testing.T) {
 	ws := t.TempDir()
 	binDir := filepath.Join(ws, ".bin")
 	if err := os.MkdirAll(binDir, 0o755); err != nil {
@@ -132,27 +178,42 @@ func TestProvisionSelectedPackBinariesRetainsVersionAndSkipsOffline(t *testing.T
 	if err := copyFile(probe, target, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	reports, err := ProvisionSelectedPackBinaries(context.Background(), ws, InstallOptions{
+	_, err := ProvisionSelectedPackBinaries(context.Background(), ws, InstallOptions{
 		Offline: true,
 	}, []string{"backlogit"})
+	if err == nil || !strings.Contains(err.Error(), "unapproved Backlogit") {
+		t.Fatalf("unapproved newer Backlogit was not rejected: %v", err)
+	}
+
+	if err := os.WriteFile(target, []byte("not an executable"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	home := t.TempDir()
+	registry := filepath.Join(home, packRegistryRelPath)
+	if err := os.MkdirAll(filepath.Dir(registry), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	entries := compiledPackRegistry()
+	for i := range entries {
+		if entries[i].ID == "backlogit" {
+			entries[i].RuntimeDistribution.BaselineTag = "v1.12.0"
+			entries[i].RuntimeDistribution.MinSupportedVersion = "1.12.0"
+		}
+	}
+	metadata, err := yaml.Marshal(map[string][]registryEntry{"packs": entries})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(reports) != 1 || reports[0].Action != "retain-present" || reports[0].Version != "1.14.0" {
-		t.Fatalf("unexpected retained report: %+v", reports)
-	}
-
-	older := compilePackVersionBinary(t, "backlogit 1.12.0")
-	if err := copyFile(older, target, 0o755); err != nil && !errors.Is(err, ErrSameSourceAndDestination) {
+	if err := os.WriteFile(registry, metadata, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	reports, err = ProvisionSelectedPackBinaries(context.Background(), ws, InstallOptions{
-		Offline: true, SkipPackBinaries: true,
+	reports, err := ProvisionSelectedPackBinaries(context.Background(), ws, InstallOptions{
+		Offline: true, SkipPackBinaries: true, HomePath: home,
 	}, []string{"backlogit"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(reports) != 1 || reports[0].Action != "skip-pack-binaries" {
+	if len(reports) != 1 || reports[0].Action != "skip-pack-binaries" || reports[0].Version != "" {
 		t.Fatalf("unexpected skip report: %+v", reports)
 	}
 }
@@ -163,7 +224,10 @@ func TestProvisionSelectedPackBinariesVerifiesDownloadAndScopesToken(t *testing.
 	if runtime.GOOS == "windows" {
 		assetFileName += ".exe"
 	}
-	assetRaw := fakePlatformExecutableBytes(runtime.GOOS)
+	assetRaw, err := os.ReadFile(compilePackVersionBinary(t, `{"version":"1.14.0"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
 	sum := sha256.Sum256(assetRaw)
 	digest := "sha256:" + fmt.Sprintf("%x", sum[:])
 
@@ -179,16 +243,14 @@ func TestProvisionSelectedPackBinariesVerifiesDownloadAndScopesToken(t *testing.
 	var api *httptest.Server
 	api = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/repos/softwaresalt/backlogit/releases":
-			assetRequests.Add(1)
+		case "/repos/softwaresalt/backlogit/releases/tags/v1.14.0":
 			if r.Header.Get("Authorization") != "Bearer loopback-token" {
 				t.Errorf("API request did not carry scoped loopback token: %q", r.Header.Get("Authorization"))
 			}
-			_ = json.NewEncoder(w).Encode([]packRelease{
-				{TagName: "v1.15.0-rc.1", Prerelease: true},
-				{TagName: "v1.14.0", Assets: []packReleaseAsset{{
+			_ = json.NewEncoder(w).Encode(packRelease{
+				TagName: "v1.14.0", Assets: []packReleaseAsset{{
 					Name: assetFileName, BrowserDownloadURL: api.URL + "/asset", Digest: digest,
-				}}},
+				}},
 			})
 		case "/asset":
 			assetRequests.Add(1)
@@ -205,8 +267,10 @@ func TestProvisionSelectedPackBinariesVerifiesDownloadAndScopesToken(t *testing.
 
 	ws := t.TempDir()
 	reports, err := ProvisionSelectedPackBinaries(context.Background(), ws, InstallOptions{
-		PackReleaseBaseURL: api.URL,
-		PackAuthToken:      "loopback-token",
+		PackReleaseBaseURL:  api.URL,
+		PackAuthToken:       "loopback-token",
+		BacklogitReleaseTag: "v1.14.0",
+		BacklogitSHA256:     fmt.Sprintf("%x", sum),
 	}, []string{"backlogit"})
 	if err != nil {
 		t.Fatal(err)
@@ -223,6 +287,149 @@ func TestProvisionSelectedPackBinariesVerifiesDownloadAndScopesToken(t *testing.
 	}
 	if !redirected.Load() || sinkSawAuth.Load() {
 		t.Fatalf("redirect=%v sink saw Authorization=%v", redirected.Load(), sinkSawAuth.Load())
+	}
+	reports, err = ProvisionSelectedPackBinaries(context.Background(), ws, InstallOptions{Offline: true}, []string{"backlogit"})
+	if err != nil || len(reports) != 1 || reports[0].Action != "retain-present" || reports[0].Version != "1.14.0" {
+		t.Fatalf("ordinary offline provisioning did not verify and retain the approved binary: %+v, %v", reports, err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, ".bin", platformPackExecutableName("backlogit")), append(raw, 0), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, err = ProvisionSelectedPackBinaries(context.Background(), ws, InstallOptions{Offline: true}, []string{"backlogit"})
+	if err == nil || !strings.Contains(err.Error(), "unapproved Backlogit") {
+		t.Fatalf("tampered binary was not refused: %v", err)
+	}
+}
+
+func TestBacklogitVerifiedUpgradePreservesInstalledBytesOnFailure(t *testing.T) {
+	const oldTag, newTag = "v1.14.0", "v1.15.0"
+	dist := compiledBacklogitDistribution()
+	asset, err := selectPackAsset(synthesizePackRelease(InstallOptions{}, dist), dist)
+	if err != nil {
+		t.Skipf("Backlogit is not published for this test platform: %v", err)
+	}
+	old, err := os.ReadFile(compilePackVersionBinary(t, `{"version":"1.14.0"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	candidate, err := os.ReadFile(compilePackVersionBinary(t, `{"version":"1.15.0"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldSHA := fmt.Sprintf("%x", sha256.Sum256(old))
+	newSHA := fmt.Sprintf("%x", sha256.Sum256(candidate))
+	for _, tc := range []struct {
+		name, release, approvalSHA string
+		body                       []byte
+		failRename, failSync       bool
+		want                       string
+	}{
+		{name: "release identity", release: oldTag, approvalSHA: newSHA, want: "not verified"},
+		{name: "staged digest", release: newTag, approvalSHA: newSHA, body: old, want: ErrChecksumMismatch.Error()},
+		{name: "version preflight", release: newTag, approvalSHA: oldSHA, body: old, want: "reported version"},
+		{name: "activation rename", release: newTag, approvalSHA: newSHA, body: candidate, failRename: true, want: "injected rename failure"},
+		{name: "activation sync", release: newTag, approvalSHA: newSHA, body: candidate, failSync: true, want: "injected sync failure"},
+		{name: "approved upgrade", release: newTag, approvalSHA: newSHA, body: candidate},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			workspace := t.TempDir()
+			binDir := filepath.Join(workspace, ".bin")
+			target := filepath.Join(binDir, platformPackExecutableName("backlogit"))
+			if err := os.Mkdir(binDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(target, old, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := saveBacklogitApproval(t.Context(), workspace, backlogitApproval{Tag: oldTag, Asset: asset.Name, SHA256: oldSHA}); err != nil {
+				t.Fatal(err)
+			}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/repos/softwaresalt/backlogit/releases/tags/" + newTag:
+					_ = json.NewEncoder(w).Encode(packRelease{TagName: tc.release, Assets: []packReleaseAsset{{
+						Name: asset.Name, BrowserDownloadURL: "http://" + r.Host + "/asset",
+					}}})
+				case "/asset":
+					_, _ = w.Write(tc.body)
+				default:
+					t.Errorf("unexpected Backlogit release request %s", r.URL.Path)
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+			if tc.failRename {
+				original := activateSidecarRenameFile
+				t.Cleanup(func() { activateSidecarRenameFile = original })
+				activateSidecarRenameFile = func(src, dst string) error {
+					if filepath.Base(src) == asset.Name && dst == target {
+						return errors.New("injected rename failure")
+					}
+					return original(src, dst)
+				}
+			}
+			if tc.failSync {
+				original := activateSidecarSyncDir
+				t.Cleanup(func() { activateSidecarSyncDir = original })
+				activateSidecarSyncDir = func(string) error {
+					return errors.New("injected sync failure")
+				}
+			}
+			reports, err := ProvisionSelectedPackBinaries(t.Context(), workspace, InstallOptions{
+				PackReleaseBaseURL: server.URL, BacklogitReleaseTag: newTag, BacklogitSHA256: tc.approvalSHA,
+			}, []string{"backlogit"})
+			wantBytes, wantVersion := old, "1.14.0"
+			if tc.want == "" {
+				if err != nil || len(reports) != 1 || reports[0].Action != "upgraded" {
+					t.Fatalf("approved upgrade: %+v, %v", reports, err)
+				}
+				wantBytes, wantVersion = candidate, "1.15.0"
+				_, err = ProvisionSelectedPackBinaries(t.Context(), workspace, InstallOptions{
+					PackReleaseBaseURL: server.URL, BacklogitReleaseTag: oldTag, BacklogitSHA256: oldSHA,
+				}, []string{"backlogit"})
+				if err == nil || !strings.Contains(err.Error(), "non-higher release") {
+					t.Fatalf("explicit downgrade was not refused: %v", err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("upgrade error = %v, want %q", err, tc.want)
+			}
+			got, err := os.ReadFile(target)
+			if err != nil || !bytes.Equal(got, wantBytes) {
+				t.Fatalf("installed bytes do not match the expected version %s: %v", wantVersion, err)
+			}
+			retained, err := ProvisionSelectedPackBinaries(t.Context(), workspace, InstallOptions{Offline: true}, []string{"backlogit"})
+			if err != nil || len(retained) != 1 || retained[0].Version != wantVersion || retained[0].Action != "retain-present" {
+				t.Fatalf("verified version %s was not retained: %+v, %v", wantVersion, retained, err)
+			}
+		})
+	}
+}
+
+func TestBacklogitDefaultRejectsBytesWithoutCompiledDigest(t *testing.T) {
+	dist := compiledBacklogitDistribution()
+	asset, err := selectPackAsset(synthesizePackRelease(InstallOptions{}, dist), dist)
+	if err != nil {
+		t.Skipf("Backlogit is not published for this test platform: %v", err)
+	}
+	raw := fakePlatformExecutableBytes(runtime.GOOS)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		want := "/repos/softwaresalt/backlogit/releases/download/" + backlogitDefaultTag + "/" + asset.Name
+		if r.URL.Path != want {
+			t.Errorf("requested %s, want only %s", r.URL.Path, want)
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Digest", fmt.Sprintf("sha256:%x", sha256.Sum256(raw)))
+		_, _ = w.Write(raw)
+	}))
+	defer server.Close()
+	ws := t.TempDir()
+	_, err = ProvisionSelectedPackBinaries(t.Context(), ws, InstallOptions{PackReleaseBaseURL: server.URL}, []string{"backlogit"})
+	if !errors.Is(err, ErrChecksumMismatch) {
+		t.Fatalf("got %v, want rejection by compiled baseline checksum before version probe", err)
+	}
+	if _, err := os.Stat(filepath.Join(ws, ".bin", platformPackExecutableName("backlogit"))); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("unverified default bytes reached the installed path: %v", err)
 	}
 }
 

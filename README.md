@@ -92,6 +92,23 @@ and provisions selected `backlogit`, `engram`, and `kbdb` release binaries there
 Use `--offline` with a local `--home` archive for a network-free bootstrap, and
 use `--skip-pack-binaries` when the operator will manage those tools.
 
+For Backlogit, `1.13.0` is the minimum supported version and `v1.13.0` is the
+default release. GSD verifies the default asset against its compiled SHA-256
+for the current platform; it does not select the latest release. To approve
+a specific newer release, pass `--backlogit-release-tag <tag>` and
+`--backlogit-sha256 <hex>` together with `--packs backlogit`. Supply a SHA-256
+you trust for that release's OS/architecture asset. GSD checks the staged
+digest and reported version before replacing `.bin/backlogit` (or
+`.bin/backlogit.exe` on Windows).
+
+Later installs can verify and retain the approved binary offline using its
+workspace-local approval. GSD does not downgrade or accept unknown bytes on
+the strength of their reported version. The published `v1.12.0` binary can
+migrate to the default; for other unmanaged binaries, use
+`--skip-pack-binaries` to leave Backlogit under operator control without
+probing or adopting it. Approval for ordinary use does not certify a
+binary for shipment close.
+
 `--register workspace` is the default. It seeds only the eight universal
 installer/tuner bootstrap files in `.github/`, creates `.env.local` once,
 renders Go-owned `start.ps1` and `start.sh`, and merges `.mcp.json`

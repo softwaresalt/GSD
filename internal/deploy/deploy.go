@@ -839,24 +839,26 @@ func stageRuntimeExecutable(executable, stagedExe string) (string, error) {
 
 // InstallOptions configures `gsd install` / `gsd deploy`.
 type InstallOptions struct {
-	Workspace          string
-	Preset             string
-	Packs              string
-	Register           string
-	HomePath           string
-	Bootstrap          bool
-	Interactive        bool
-	DryRun             bool
-	Force              bool
-	Offline            bool
-	SkipPackBinaries   bool
-	ReleaseURL         string
-	PackReleaseBaseURL string
-	PackAuthToken      string
-	EmitJSON           bool
-	RegisterFn         func(registerTarget, homePath string, stdout, stderr io.Writer) int
-	Stdin              io.Reader
-	planned            *BootstrapPlan
+	Workspace           string
+	Preset              string
+	Packs               string
+	Register            string
+	HomePath            string
+	Bootstrap           bool
+	Interactive         bool
+	DryRun              bool
+	Force               bool
+	Offline             bool
+	SkipPackBinaries    bool
+	ReleaseURL          string
+	PackReleaseBaseURL  string
+	PackAuthToken       string
+	BacklogitReleaseTag string
+	BacklogitSHA256     string
+	EmitJSON            bool
+	RegisterFn          func(registerTarget, homePath string, stdout, stderr io.Writer) int
+	Stdin               io.Reader
+	planned             *BootstrapPlan
 }
 
 func renderInstallConfig(existing []byte, preset string, selectedPacks []string) ([]byte, error) {
@@ -1385,6 +1387,10 @@ func inspectPack(workspace, packName string) PackDetection {
 	return detectPackMode(workspace, packName, false)
 }
 
+func skippedBacklogitDetection() PackDetection {
+	return PackDetection{Pack: "backlogit", Status: "skipped", RecommendedAction: "skip-pack-binaries", Selected: "n/a"}
+}
+
 func detectPack(workspace, packName string) PackDetection {
 	return detectPackMode(workspace, packName, true)
 }
@@ -1396,6 +1402,9 @@ func detectPackMode(workspace, packName string, execute bool) PackDetection {
 	registryName := packName
 	if packName == "engram" {
 		registryName = "agent-engram"
+	}
+	if registryName == "backlogit" {
+		execute = false // Backlogit runs only after provisioning authenticates its bytes.
 	}
 	if entries, err := loadPackRegistry(""); err == nil {
 		for _, entry := range entries {
@@ -1723,6 +1732,10 @@ func runInstallExecution(ctx context.Context, opts InstallOptions, stdout, stder
 				failureMessage = err.Error()
 				return nil, ExitPreflight
 			}
+			if mcp == "backlogit" && opts.SkipPackBinaries {
+				detections = append(detections, skippedBacklogitDetection())
+				continue
+			}
 			d := detectPack(wsAbs, mcp)
 			if opts.DryRun {
 				d = inspectPack(wsAbs, mcp)
@@ -1736,6 +1749,8 @@ func runInstallExecution(ctx context.Context, opts InstallOptions, stdout, stder
 			logf("  [OK]   %s MCP prereq present (version: %s)\n", detection.Pack, detection.Version)
 		case "undetectable":
 			warnf("%s present but version undetectable (optional pack MCP prereq)", detection.Pack)
+		case "skipped":
+			logf("  [..]   %s left unmanaged (--skip-pack-binaries)\n", detection.Pack)
 		default:
 			logf("  [..]   %s not found (optional pack MCP prereq)\n", detection.Pack)
 		}
