@@ -30,6 +30,23 @@ const TokenBindingNotIgnored = "BINDING_PATH_NOT_IGNORED"
 // ErrBranchBindingConflict marks a binding that disagrees with the shipment's existing branch contract.
 var ErrBranchBindingConflict = errors.New(TokenBranchBindingConflict)
 
+// syncBindingDir makes a directory's entries durable; tests replace it to observe and fail syncs.
+var syncBindingDir = ops.SyncDirectoryDurable
+
+// isDefaultBranchName reports whether name is the workspace's default branch (or a conventional
+// default name), which must never become an implementation branch contract.
+func isDefaultBranchName(workspace, name string) bool {
+	if name == "main" || name == "master" {
+		return true
+	}
+	for _, d := range workspaceDefaultBranches(workspace) {
+		if d == name {
+			return true
+		}
+	}
+	return false
+}
+
 // BindOutcome reports what BindShipmentBranch did.
 type BindOutcome string
 
@@ -84,6 +101,9 @@ func loadShipmentBranchBinding(workspace, shipmentID string) (*string, error) {
 	if err != nil {
 		return nil, err
 	}
+	if !utf8.Valid(raw) {
+		return nil, errors.New("binding record is not valid UTF-8")
+	}
 	rec, err := decodeBindingRecord(raw)
 	if err != nil {
 		return nil, err
@@ -96,6 +116,9 @@ func loadShipmentBranchBinding(workspace, shipmentID string) (*string, error) {
 	}
 	if rec.Branch == "" {
 		return nil, errors.New("binding record names no branch")
+	}
+	if isDefaultBranchName(workspace, rec.Branch) {
+		return nil, fmt.Errorf("binding record names the workspace default branch %q", rec.Branch)
 	}
 	return &rec.Branch, nil
 }
@@ -172,6 +195,10 @@ func BindShipmentBranch(workspace, shipmentID, branch string) (BindOutcome, erro
 	if err := ValidateSemanticBranchSlug(branch); err != nil {
 		return "", fmt.Errorf("%s: %w", TokenBranchContainsBacklogID, err)
 	}
+	if isDefaultBranchName(workspace, branch) {
+		return "", fmt.Errorf("%s: %q is the workspace default branch and cannot be an implementation branch", TokenImplementationBranchMalformed, branch)
+	}
+	path := ShipmentBranchBindingPath(workspace, shipmentID)
 	if state.ImplementationBranch != nil {
 		if *state.ImplementationBranch != branch {
 			return "", fmt.Errorf("%w: the shipment already declares implementation_branch %q", ErrBranchBindingConflict, *state.ImplementationBranch)
@@ -181,6 +208,9 @@ func BindShipmentBranch(workspace, shipmentID, branch string) (BindOutcome, erro
 	if state.BoundBranch != nil {
 		if *state.BoundBranch != branch {
 			return "", fmt.Errorf("%w: the shipment is already bound to %q", ErrBranchBindingConflict, *state.BoundBranch)
+		}
+		if err := syncBindingChain(workspace, path); err != nil {
+			return "", err
 		}
 		return BindUnchanged, nil
 	}
@@ -192,13 +222,13 @@ func BindShipmentBranch(workspace, shipmentID, branch string) (BindOutcome, erro
 	if len(data) > maxBranchBindingBytes {
 		return "", fmt.Errorf("%s: the binding record would exceed %d bytes", TokenImplementationBranchMalformed, maxBranchBindingBytes)
 	}
-	path := ShipmentBranchBindingPath(workspace, shipmentID)
 	if err := requireBindingIgnored(workspace, path); err != nil {
 		return "", err
 	}
 	if err := prepareBindingDir(workspace, filepath.Dir(path)); err != nil {
 		return "", err
 	}
+	outcome := BindCreated
 	if err := publishBindingRecord(path, data); err != nil {
 		if !errors.Is(err, fs.ErrExist) {
 			return "", fmt.Errorf("write binding record: %w", err)
@@ -208,12 +238,30 @@ func BindShipmentBranch(workspace, shipmentID, branch string) (BindOutcome, erro
 		if loadErr != nil {
 			return "", fmt.Errorf("verify binding record: %w", loadErr)
 		}
-		if winner != nil && *winner == branch {
-			return BindUnchanged, nil
+		if winner == nil || *winner != branch {
+			return "", fmt.Errorf("%w: the shipment was bound to a different branch concurrently", ErrBranchBindingConflict)
 		}
-		return "", fmt.Errorf("%w: the shipment was bound to a different branch concurrently", ErrBranchBindingConflict)
+		outcome = BindUnchanged
 	}
-	return BindCreated, nil
+	// Every successful GSD-binding return has made the whole directory chain durable.
+	if err := syncBindingChain(workspace, path); err != nil {
+		return "", err
+	}
+	return outcome, nil
+}
+
+// syncBindingChain syncs the binding record's directory and every ancestor through the workspace,
+// so the published name and the directory entries leading to it survive a crash.
+func syncBindingChain(workspace, path string) error {
+	root := filepath.Clean(workspace)
+	for dir := filepath.Dir(path); ; dir = filepath.Dir(dir) {
+		if err := syncBindingDir(dir); err != nil {
+			return fmt.Errorf("persist binding directory %s: %w", dir, err)
+		}
+		if filepath.Clean(dir) == root || filepath.Dir(dir) == dir {
+			return nil
+		}
+	}
 }
 
 // requireBindingIgnored refuses to create a binding that git would treat as committable work.
@@ -273,7 +321,7 @@ func insideGitCandidate(workspace string) (bool, error) {
 
 // prepareBindingDir creates the binding directory only after proving that its deepest existing
 // ancestor resolves inside the workspace, so no directory or file is ever created through a
-// link that points elsewhere. Newly created directory entries are made durable before returning.
+// link that points elsewhere. Durability is handled once, by syncBindingChain, before success.
 func prepareBindingDir(workspace, dir string) error {
 	realBase, err := filepath.EvalSymlinks(workspace)
 	if err != nil {
@@ -298,21 +346,12 @@ func prepareBindingDir(workspace, dir string) error {
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
 		return fmt.Errorf("%s: the binding directory resolves outside the workspace", TokenImplementationBranchMalformed)
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
-	for created := dir; created != ancestor; created = filepath.Dir(created) {
-		if err := ops.SyncDirectoryDurable(filepath.Dir(created)); err != nil {
-			return fmt.Errorf("persist binding directory %s: %w", filepath.Dir(created), err)
-		}
-	}
-	return nil
+	return os.MkdirAll(dir, 0o755)
 }
 
 // publishBindingRecord writes data durably to a private temporary name and publishes it with a
 // hard link, which fails with fs.ErrExist instead of replacing a record another binder created.
-// The directory is synced after the link and after the temporary name is removed, so the
-// published name itself survives a crash.
+// The caller syncs the directory chain afterwards so the published name survives a crash.
 func publishBindingRecord(path string, data []byte) error {
 	suffix := make([]byte, 8)
 	if _, err := rand.Read(suffix); err != nil {
@@ -328,9 +367,6 @@ func publishBindingRecord(path string, data []byte) error {
 	}
 	if err := os.Remove(tmp); err != nil {
 		return fmt.Errorf("remove temporary binding record: %w", err)
-	}
-	if err := ops.SyncDirectoryDurable(filepath.Dir(path)); err != nil {
-		return fmt.Errorf("persist binding record: %w", err)
 	}
 	return nil
 }

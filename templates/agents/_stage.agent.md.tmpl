@@ -259,15 +259,19 @@ directing the operator to Ship without a shipment ID is a **P-005 policy violati
    * Record the resulting `shipment_id` as the session output token.
 
 2a. **Bind or verify the implementation branch (mandatory; new or reused shipment; both PR modes)**:
-   for the shipment selected in step 1 or created in step 2, run
-   `gsd shipment bind-branch --shipment <shipment_id> --branch feat/{capability_slug}` (a clean
-   semantic slug, never a backlog artifact ID). It writes only the git-ignored GSD-owned
-   `.gsd/gates/shipment-branch/<shipment_id>.json` record, is idempotent for the same branch, and is
-   used because the Backlogit CLI cannot set `custom_fields.implementation_branch`. An agreeing
-   Backlogit field is equally valid; any disagreement fails closed with
-   `BRANCH_BINDING_CONFLICT` (record it and halt; never edit Backlogit-managed files to resolve
-   it). Ship implements on `feat/{capability_slug}` in both PR modes, so a reused unbound
-   shipment is bound here too.
+   for the shipment selected in step 1 or created in step 2, first read its current contract with
+   `gsd gate pipeline-topology --workspace . --mode agent --shipment <shipment_id> --phase pre_claim --json`.
+   When `resolution_source` is `explicit_contract`, the shipment already has a valid branch (a
+   Backlogit `custom_fields.implementation_branch` or an earlier bind-branch record): **preserve it**,
+   hand off its `selected_branch`, and do not bind a different one. Only when `resolution_source` is
+   `title_alias` run `gsd shipment bind-branch --shipment <shipment_id> --branch feat/{capability_slug}`
+   (a clean semantic slug, never a backlog artifact ID, and never the default branch). It writes only
+   the git-ignored GSD-owned `.gsd/gates/shipment-branch/<shipment_id>.json` record, is idempotent for
+   the same branch, and is used because the Backlogit CLI cannot set
+   `custom_fields.implementation_branch`. Any disagreement fails closed with
+   `BRANCH_BINDING_CONFLICT` (record it and halt; never edit Backlogit-managed files to resolve it).
+   Ship implements on the resulting branch in both PR modes, so a reused unbound shipment is bound
+   here too.
 
 3. **Scope guard (mandatory first step)**: Record the exact list of IDs returned by the
    immediately preceding harvest invocation as `harvest_ids`. This is the canonical scope
