@@ -350,3 +350,54 @@ func TestAmendStoreIsolatesCustomBacklogRootAndRejectsRootDrift(t *testing.T) {
 		t.Fatal("scan accepted a backlog root that differs from the established root")
 	}
 }
+
+func TestAmendChainAnchoredOnHistoricalAcrossGenerationsFailsClosed(t *testing.T) {
+	ws := amendStoreFixture(t)
+	legacy := seedLegacyAmendment(t, ws, "historical", "")
+	mustApply(t, ws, storeSupersede("one"))
+	_, gen1 := readStoreRecord(t, ws)
+	mustApply(t, ws, storeSupersede("two"))
+	mustApply(t, ws, storeSupersede("three"))
+	if rep, err := Scan(ws); err != nil || rep.ExitCode() != 0 {
+		t.Fatalf("legacy-anchored multi-generation chain must scan clean: %+v %v", rep, err)
+	}
+	assertBroken := func(label string) {
+		t.Helper()
+		if rep, err := Scan(ws); err == nil && rep.ExitCode() == 0 {
+			t.Fatalf("%s: scan accepted a broken chain: %+v", label, rep)
+		}
+		if result := Amend(t.Context(), ws, storeSupersede("four")); result.OK {
+			t.Fatalf("%s: supersede accepted a broken chain", label)
+		}
+	}
+
+	legacyAbs := filepath.Join(ws, filepath.FromSlash(legacyAmendmentRel))
+	writeU8File(t, legacyAbs, []byte(strings.Replace(string(legacy), "historical", "rewritten", 1)))
+	assertBroken("changed historical record")
+	writeU8File(t, legacyAbs, legacy)
+
+	retained := findStoredByHash(t, ws, sha256Hex(gen1))
+	if retained == "" {
+		t.Fatal("generation 1 was not retained")
+	}
+	var forged AmendmentRecord
+	if err := json.Unmarshal(gen1, &forged); err != nil {
+		t.Fatal(err)
+	}
+	forged.TargetPath = "archive/checkpoints/other/session.json"
+	encoded, err := encodeAndValidateAmendment(ws, forged)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrongTarget := filepath.Join(filepath.Dir(retained), sha256Hex(encoded)+".amendment.json")
+	writeU8File(t, wrongTarget, encoded)
+	if err := os.Remove(retained); err != nil {
+		t.Fatal(err)
+	}
+	assertBroken("missing predecessor despite a forged stand-in for another target")
+	_ = os.Remove(wrongTarget)
+	writeU8File(t, retained, gen1)
+	if rep, err := Scan(ws); err != nil || rep.ExitCode() != 0 {
+		t.Fatalf("restored chain must scan clean: %+v %v", rep, err)
+	}
+}
