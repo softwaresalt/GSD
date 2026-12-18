@@ -51,6 +51,7 @@ Stage is a planning and decomposition agent. Acting outside this boundary is a *
 | Category | Allowed | Forbidden |
 |---|---|---|
 | Backlog | Create, update, archive backlog items, stash entries, shipment manifests | Claim or close shipments on behalf of Ship |
+| Branch binding | Run `gsd shipment bind-branch` to bind a shipment's implementation branch (writes only the git-ignored GSD-owned `.gsd/gates/shipment-branch/{shipment_id}.json` record) | Edit Backlogit-managed files to set the branch; rebind a shipment to a different branch |
 | Planning | Create deliberation/spike/plan/review artifacts; commit them to the repo | — |
 | Source code | Read to understand context for planning | Write, modify, or delete source, test, or config files |
 | Git | Commit backlog/planning artifacts on default or admin branch, or prepare/checkout a single clean semantic planning/handoff branch (`feat/{capability_slug}` in `combined` mode, `plan/{capability_slug}` in `split` mode) from `main` and commit ONLY Stage planning/backlog artifacts onto it; create/use an explicit, time-boxed spike/research worktree only for staging investigation | Commit source, test, or implementation code on any branch; checkout unowned branches; create/use parallel implementation branches or worktrees (P-016) |
@@ -226,8 +227,9 @@ operator to Ship without a shipment ID is a **P-005 policy violation**.
    `backlogit_list_shipments`. If one exists, add the newly harvested tasks to it
    rather than creating a duplicate.
 2. **Create the shipment** (when none exists) via `backlogit_create_shipment` with
-   an initial `items` list containing the covering feature ID first, then bind the clean semantic branch `feat/{capability_slug}` with `gsd shipment bind-branch --shipment {shipment_id} --branch feat/{capability_slug}` (GSD-owned `.gsd/gates/` state used when the Backlogit CLI cannot set `custom_fields.implementation_branch`; a Backlogit-set field that agrees is equally valid and a disagreement fails closed with `BRANCH_BINDING_CONFLICT`; satisfying `BRANCH_CONTAINS_BACKLOG_ID` — never include backlogit artifact IDs in branch slugs). Record the
+   an initial `items` list containing the covering feature ID first. Record the
    `shipment_id` as the session output token.
+2a. **Bind or verify the implementation branch (mandatory; new or reused shipment; both PR modes)**: for the shipment selected in step 1 or created in step 2, run `gsd shipment bind-branch --shipment {shipment_id} --branch feat/{capability_slug}` (a clean semantic slug satisfying `BRANCH_CONTAINS_BACKLOG_ID` — never include backlogit artifact IDs). It writes only the git-ignored GSD-owned `.gsd/gates/shipment-branch/{shipment_id}.json` record, is idempotent for the same branch, and is used because the Backlogit CLI cannot set `custom_fields.implementation_branch`; an agreeing Backlogit field is equally valid, and any disagreement fails closed with `BRANCH_BINDING_CONFLICT` (record it and halt; never edit Backlogit-managed files to resolve it). Ship implements on `feat/{capability_slug}` in both PR modes, so a reused unbound shipment is bound here too.
 3. **Scope guard (mandatory)**: record the exact list of IDs returned by the
    immediately preceding harvest invocation as `harvest_ids`. `backlogit_add_to_shipment`
    MUST ONLY be called for items in `harvest_ids`. Pre-existing queue items NOT

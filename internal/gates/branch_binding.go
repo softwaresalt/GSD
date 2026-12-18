@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/softwaresalt/GSD/internal/ops"
 )
@@ -83,14 +84,9 @@ func loadShipmentBranchBinding(workspace, shipmentID string) (*string, error) {
 	if err != nil {
 		return nil, err
 	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	var rec shipmentBranchBinding
-	if err := dec.Decode(&rec); err != nil {
-		return nil, fmt.Errorf("binding record is not valid: %w", err)
-	}
-	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
-		return nil, errors.New("binding record has trailing content")
+	rec, err := decodeBindingRecord(raw)
+	if err != nil {
+		return nil, err
 	}
 	if rec.Version != branchBindingVersion {
 		return nil, fmt.Errorf("binding record version %d is unsupported", rec.Version)
@@ -102,6 +98,53 @@ func loadShipmentBranchBinding(workspace, shipmentID string) (*string, error) {
 		return nil, errors.New("binding record names no branch")
 	}
 	return &rec.Branch, nil
+}
+
+// decodeBindingRecord parses a binding record strictly: exact key names, each exactly once, and
+// nothing after the object, so an ambiguous record can never select a branch.
+func decodeBindingRecord(raw []byte) (shipmentBranchBinding, error) {
+	var rec shipmentBranchBinding
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+		return rec, errors.New("binding record is not a JSON object")
+	}
+	seen := map[string]bool{}
+	for dec.More() {
+		keyTok, err := dec.Token()
+		key, isString := keyTok.(string)
+		if err != nil || !isString {
+			return rec, errors.New("binding record has an invalid key")
+		}
+		if seen[key] {
+			return rec, fmt.Errorf("binding record repeats key %q", key)
+		}
+		seen[key] = true
+		switch key {
+		case "version":
+			err = dec.Decode(&rec.Version)
+		case "shipment_id":
+			err = dec.Decode(&rec.ShipmentID)
+		case "branch":
+			err = dec.Decode(&rec.Branch)
+		default:
+			return rec, fmt.Errorf("binding record has unknown key %q", key)
+		}
+		if err != nil {
+			return rec, fmt.Errorf("binding record key %q is invalid: %w", key, err)
+		}
+	}
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('}') {
+		return rec, errors.New("binding record object is not terminated")
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return rec, errors.New("binding record has trailing content")
+	}
+	for _, key := range []string{"version", "shipment_id", "branch"} {
+		if !seen[key] {
+			return rec, fmt.Errorf("binding record is missing key %q", key)
+		}
+	}
+	return rec, nil
 }
 
 // BindShipmentBranch records the implementation branch for an existing shipment in GSD-owned
@@ -119,6 +162,9 @@ func BindShipmentBranch(workspace, shipmentID, branch string) (BindOutcome, erro
 	// The existing state must be coherent before any success is reported.
 	if _, err := ResolveExpectedBranches(state); err != nil {
 		return "", err
+	}
+	if !utf8.ValidString(branch) {
+		return "", fmt.Errorf("%s: the branch name is not valid UTF-8", TokenImplementationBranchMalformed)
 	}
 	if err := ValidateBranchShortName(branch); err != nil {
 		return "", fmt.Errorf("%s: %w", TokenImplementationBranchMalformed, err)
@@ -171,35 +217,63 @@ func BindShipmentBranch(workspace, shipmentID, branch string) (BindOutcome, erro
 }
 
 // requireBindingIgnored refuses to create a binding that git would treat as committable work.
-// Outside a git repository there is nothing to commit, so the check passes.
+// Only a confirmed non-repository (no .git entry above the workspace) is exempt; any other git
+// failure is propagated with git's diagnostic, never treated as "ignored".
 func requireBindingIgnored(workspace, path string) error {
+	inRepo, err := insideGitCandidate(workspace)
+	if err != nil {
+		return err
+	}
+	if !inRepo {
+		return nil
+	}
 	rel, err := filepath.Rel(workspace, path)
 	if err != nil {
 		return fmt.Errorf("resolve binding path: %w", err)
 	}
+	var stderr bytes.Buffer
 	cmd := exec.Command("git", "check-ignore", "-q", "--", filepath.ToSlash(rel))
 	cmd.Dir = workspace
 	cmd.Env = SanitizedGitEnv()
+	cmd.Stderr = &stderr
 	err = cmd.Run()
 	if err == nil {
 		return nil
 	}
 	var exitErr *exec.ExitError
-	switch {
-	case errors.Is(err, exec.ErrNotFound):
-		return nil
-	case errors.As(err, &exitErr) && exitErr.ExitCode() == 1:
+	if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
 		return fmt.Errorf("%s: .gsd/gates/ is not ignored by git; add it to .gitignore (a gsd install writes this rule) before binding", TokenBindingNotIgnored)
-	case errors.As(err, &exitErr) && exitErr.ExitCode() == 128:
-		return nil
-	default:
-		return fmt.Errorf("check binding ignore rule: %w", err)
+	}
+	diagnostic := strings.TrimSpace(stderr.String())
+	if len(diagnostic) > 512 {
+		diagnostic = diagnostic[:512]
+	}
+	return fmt.Errorf("%s: git could not verify that the binding path is ignored: %v: %s", TokenBindingNotIgnored, err, diagnostic)
+}
+
+// insideGitCandidate reports whether a .git entry exists at or above the workspace.
+func insideGitCandidate(workspace string) (bool, error) {
+	dir, err := filepath.Abs(workspace)
+	if err != nil {
+		return false, fmt.Errorf("resolve workspace: %w", err)
+	}
+	for {
+		if _, statErr := os.Lstat(filepath.Join(dir, ".git")); statErr == nil {
+			return true, nil
+		} else if !errors.Is(statErr, fs.ErrNotExist) {
+			return false, fmt.Errorf("inspect %s: %w", dir, statErr)
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return false, nil
+		}
+		dir = parent
 	}
 }
 
 // prepareBindingDir creates the binding directory only after proving that its deepest existing
 // ancestor resolves inside the workspace, so no directory or file is ever created through a
-// link that points elsewhere.
+// link that points elsewhere. Newly created directory entries are made durable before returning.
 func prepareBindingDir(workspace, dir string) error {
 	realBase, err := filepath.EvalSymlinks(workspace)
 	if err != nil {
@@ -224,11 +298,21 @@ func prepareBindingDir(workspace, dir string) error {
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
 		return fmt.Errorf("%s: the binding directory resolves outside the workspace", TokenImplementationBranchMalformed)
 	}
-	return os.MkdirAll(dir, 0o755)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	for created := dir; created != ancestor; created = filepath.Dir(created) {
+		if err := ops.SyncDirectoryDurable(filepath.Dir(created)); err != nil {
+			return fmt.Errorf("persist binding directory %s: %w", filepath.Dir(created), err)
+		}
+	}
+	return nil
 }
 
 // publishBindingRecord writes data durably to a private temporary name and publishes it with a
 // hard link, which fails with fs.ErrExist instead of replacing a record another binder created.
+// The directory is synced after the link and after the temporary name is removed, so the
+// published name itself survives a crash.
 func publishBindingRecord(path string, data []byte) error {
 	suffix := make([]byte, 8)
 	if _, err := rand.Read(suffix); err != nil {
@@ -238,6 +322,15 @@ func publishBindingRecord(path string, data []byte) error {
 	if err := ops.AtomicWriteFile(tmp, data, 0o644); err != nil {
 		return err
 	}
-	defer os.Remove(tmp)
-	return os.Link(tmp, path)
+	if err := os.Link(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := os.Remove(tmp); err != nil {
+		return fmt.Errorf("remove temporary binding record: %w", err)
+	}
+	if err := ops.SyncDirectoryDurable(filepath.Dir(path)); err != nil {
+		return fmt.Errorf("persist binding record: %w", err)
+	}
+	return nil
 }
