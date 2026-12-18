@@ -41,12 +41,14 @@ type FilePreState struct {
 }
 
 type CASBackoffConfig struct {
-	RandBytes             func([]byte) error
-	Sleep                 func(context.Context, time.Duration) error
-	BeforeCheck2          func()
-	FileMode              fs.FileMode
-	MaxReadBytes          int64
-	AdditionalGuards      []string
+	RandBytes        func([]byte) error
+	Sleep            func(context.Context, time.Duration) error
+	BeforeCheck2     func()
+	FileMode         fs.FileMode
+	MaxReadBytes     int64
+	AdditionalGuards []string
+	// ReadOnlyGuards verifies guards without creating locks beside their files.
+	ReadOnlyGuards        bool
 	AdditionalGuardSHA256 map[string]string
 	AdditionalGuardAbsent map[string]bool
 }
@@ -1035,7 +1037,11 @@ func casAttempt(ctx context.Context, root string, order, guards []string, paths 
 			}
 		}
 	}()
-	for _, name := range allOrder {
+	lockOrder := allOrder
+	if cfg.ReadOnlyGuards {
+		lockOrder = order
+	}
+	for _, name := range lockOrder {
 		lockTarget := paths[name]
 		if cfg.AdditionalGuardAbsent[name] {
 			if _, statErr := os.Stat(filepath.Dir(lockTarget)); errors.Is(statErr, fs.ErrNotExist) {
@@ -1081,8 +1087,8 @@ func casAttempt(ctx context.Context, root string, order, guards []string, paths 
 		return checkErr
 	}
 	if noop {
-		if len(order) != 1 || !pre[order[0]].Exists || result == nil {
-			return errors.New("CAS no-op requires exactly one existing target")
+		if len(order) != 1 || result == nil {
+			return errors.New("CAS no-op requires exactly one target")
 		}
 		result.SHA256Hex = pre[order[0]].SHA256Hex
 		result.RawBytes = append([]byte(nil), pre[order[0]].RawBytes...)

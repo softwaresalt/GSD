@@ -80,6 +80,36 @@ func TestCASWriteWithBackoff_UncontendedSuccess(t *testing.T) {
 	}
 }
 
+func TestCASReadOnlyGuardsAndAbsentNoop(t *testing.T) {
+	root := t.TempDir()
+	guardDir := filepath.Join(root, "foreign")
+	if err := os.Mkdir(guardDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	guard := filepath.Join("foreign", "guard")
+	writeCASFixture(t, root, guard, []byte("untouched"))
+	result, err := CASWriteWithBackoff(t.Context(), root, "target", CASBackoffConfig{
+		ReadOnlyGuards: true, AdditionalGuards: []string{guard, "foreign/missing"},
+		AdditionalGuardSHA256: map[string]string{guard: func() string {
+			sum := sha256.Sum256([]byte("untouched"))
+			return hex.EncodeToString(sum[:])
+		}()},
+		AdditionalGuardAbsent: map[string]bool{"foreign/missing": true},
+	}, func(pre FilePreState) ([]byte, error) {
+		if pre.Exists {
+			t.Fatal("unexpected target")
+		}
+		return nil, ErrCASNoop
+	})
+	if err != nil || result.RawBytes != nil || result.SHA256Hex != "" {
+		t.Fatalf("absent no-op = %+v, %v", result, err)
+	}
+	entries, err := os.ReadDir(guardDir)
+	if err != nil || len(entries) != 1 || entries[0].Name() != "guard" {
+		t.Fatalf("read-only guards changed their directory: %v, %v", entries, err)
+	}
+}
+
 func TestCASWriteWithBackoff_ContentionSucceedsWithinThreeRetries(t *testing.T) {
 	defer reportCASStub(t)
 	root, rel := t.TempDir(), t.Name()+".md"

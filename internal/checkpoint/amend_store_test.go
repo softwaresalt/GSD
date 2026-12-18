@@ -1,0 +1,352 @@
+package checkpoint
+
+import (
+	"encoding/json"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+const (
+	storeTargetPath    = "archive/checkpoints/old/session.json"
+	storeAmendmentRel  = ".gsd/checkpoints/amendments/.backlogit/old/session.json.amendment.json"
+	legacyAmendmentRel = ".backlogit/archive/checkpoint-amendments/old/session.json.amendment.json"
+)
+
+var storeTargetBytes = []byte("{\"schema_version\":1,\"status\":\"resolved\",\"resume_hint\":\"original\"}\n")
+
+func amendStoreFixture(t *testing.T) string {
+	t.Helper()
+	ws := t.TempDir()
+	writeU8File(t, filepath.Join(ws, ".backlogit", filepath.FromSlash(storeTargetPath)), storeTargetBytes)
+	return ws
+}
+
+func storeAmendRequest(hint string) AmendRequest {
+	return AmendRequest{
+		TargetPath:   storeTargetPath,
+		Overlay:      AmendmentOverlay{Status: "resolved", ResumeHint: hint},
+		Actor:        "ship",
+		Reason:       "recover terminal evidence",
+		Assumptions:  []string{"target is authoritative"},
+		Evidence:     "operator-reviewed repair",
+		AppliedAtUTC: "2026-12-03T23:00:00Z",
+		Apply:        true,
+	}
+}
+
+func storeSupersede(hint string) AmendRequest {
+	req := storeAmendRequest(hint)
+	req.Reason = "supersede to " + hint
+	req.Supersede = true
+	return req
+}
+
+// seedLegacyAmendment writes a 1.0.0 record at the historical backlog location.
+func seedLegacyAmendment(t *testing.T, ws, hint, supersedes string) []byte {
+	t.Helper()
+	record := AmendmentRecord{
+		SchemaID: "checkpoint-amendment", SchemaVersion: "1.0.0",
+		TargetPath: storeTargetPath, TargetSHA256: sha256Hex(storeTargetBytes),
+		TargetRecordType: "checkpoint", SourceSchemaID: "gsd-checkpoint-v1",
+		TargetCompatibilityView: "ARCHIVED_VALID",
+		Overlay:                 AmendmentOverlay{Status: "resolved", ResumeHint: hint},
+		Assumptions:             []string{"target is authoritative"}, Evidence: "operator-reviewed repair",
+		Actor: "ship", AppliedAtUTC: "2026-12-03T23:00:00Z", Reason: "recover terminal evidence",
+		SupersedesAmendmentSHA256: supersedes,
+	}
+	encoded, err := encodeAndValidateAmendment(ws, record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeU8File(t, filepath.Join(ws, filepath.FromSlash(legacyAmendmentRel)), encoded)
+	return encoded
+}
+
+func snapshotTree(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	err := filepath.WalkDir(dir, func(path string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		rel, _ := filepath.Rel(dir, path)
+		if entry.IsDir() {
+			out[filepath.ToSlash(rel)+"/"] = "dir"
+			return nil
+		}
+		out[filepath.ToSlash(rel)] = u8SHA256(readU8File(t, path))
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func assertTreeUnchanged(t *testing.T, before map[string]string, dir string) {
+	t.Helper()
+	after := snapshotTree(t, dir)
+	if len(before) != len(after) {
+		t.Fatalf("backlog root changed: before=%v after=%v", before, after)
+	}
+	for name, sum := range before {
+		if after[name] != sum {
+			t.Fatalf("backlog root entry %q changed (before=%q after=%q)", name, sum, after[name])
+		}
+	}
+}
+
+// findStoredByHash locates a retained record by content hash anywhere under
+// the workspace amendment store, independent of its generation file layout.
+func findStoredByHash(t *testing.T, ws, sha string) string {
+	t.Helper()
+	var found string
+	base := filepath.Join(ws, ".gsd", "checkpoints", "amendments")
+	_ = filepath.WalkDir(base, func(path string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil || entry.IsDir() {
+			return nil
+		}
+		if u8SHA256(readU8File(t, path)) == sha {
+			found = path
+		}
+		return nil
+	})
+	return found
+}
+
+func readStoreRecord(t *testing.T, ws string) (AmendmentRecord, []byte) {
+	t.Helper()
+	data := readU8File(t, filepath.Join(ws, filepath.FromSlash(storeAmendmentRel)))
+	var record AmendmentRecord
+	if err := json.Unmarshal(data, &record); err != nil {
+		t.Fatal(err)
+	}
+	return record, data
+}
+
+func mustApply(t *testing.T, ws string, req AmendRequest) map[string]any {
+	t.Helper()
+	result := Amend(t.Context(), ws, req)
+	if !result.OK {
+		t.Fatalf("amend failed: %s", result.Message)
+	}
+	return result.Data
+}
+
+func TestAmendPublishesNewRecordsToWorkspaceStoreAndLeavesBacklogReadOnly(t *testing.T) {
+	ws := amendStoreFixture(t)
+	root := filepath.Join(ws, ".backlogit")
+	before := snapshotTree(t, root)
+
+	preview := storeAmendRequest("amended")
+	preview.Apply, preview.Preview = false, true
+	data := mustApply(t, ws, preview)
+	if data["amendment_path"] != storeAmendmentRel {
+		t.Fatalf("preview amendment_path = %v, want %s", data["amendment_path"], storeAmendmentRel)
+	}
+	if _, err := os.Stat(filepath.Join(ws, ".gsd", "checkpoints")); !os.IsNotExist(err) {
+		t.Fatalf("preview wrote the amendment store: %v", err)
+	}
+
+	data = mustApply(t, ws, storeAmendRequest("amended"))
+	if data["amendment_path"] != storeAmendmentRel {
+		t.Fatalf("apply amendment_path = %v, want %s", data["amendment_path"], storeAmendmentRel)
+	}
+	_, applied := readStoreRecord(t, ws)
+	assertTreeUnchanged(t, before, root)
+
+	if result := Amend(t.Context(), ws, storeAmendRequest("amended")); result.Outcome != OutcomeAmendNoop || result.Data["amendment_path"] != storeAmendmentRel {
+		t.Fatalf("identical re-apply = %+v, want no-op at %s", result, storeAmendmentRel)
+	}
+	if _, again := readStoreRecord(t, ws); string(again) != string(applied) {
+		t.Fatal("no-op rewrote the amendment")
+	}
+	assertTreeUnchanged(t, before, root)
+
+	rep, err := Scan(ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.ExitCode() != 0 || len(rep.Records) != 1 || len(rep.Amendments) != 1 {
+		t.Fatalf("scan of new store = %+v", rep)
+	}
+	if got := rep.Records[0]; got.AmendmentPath != storeAmendmentRel || got.CompatibilityState != CompatArchivedAmended || got.AmendmentSHA256 != sha256Hex(applied) {
+		t.Fatalf("scan record projection = %+v", got)
+	}
+	if rep.Amendments[0].File != storeAmendmentRel || rep.Amendments[0].TargetPath != storeTargetPath {
+		t.Fatalf("scan amendment result = %+v", rep.Amendments[0])
+	}
+}
+
+func TestAmendHistoricalAmendmentIsReadOnlyReusedAndSupersededWithWorkspaceRelativePaths(t *testing.T) {
+	ws := amendStoreFixture(t)
+	root := filepath.Join(ws, ".backlogit")
+	legacy := seedLegacyAmendment(t, ws, "amended", "")
+	before := snapshotTree(t, root)
+
+	preview := storeAmendRequest("amended")
+	preview.Apply, preview.Preview = false, true
+	data := mustApply(t, ws, preview)
+	if data["amendment_path"] != legacyAmendmentRel || data["noop"] != true {
+		t.Fatalf("historical preview = %+v, want no-op at %s", data, legacyAmendmentRel)
+	}
+	if result := Amend(t.Context(), ws, storeAmendRequest("amended")); result.Outcome != OutcomeAmendNoop || result.Data["amendment_path"] != legacyAmendmentRel {
+		t.Fatalf("historical reuse = %+v", result)
+	}
+	if _, err := os.Stat(filepath.Join(ws, ".gsd", "checkpoints")); !os.IsNotExist(err) {
+		t.Fatalf("historical reuse created a workspace amendment: %v", err)
+	}
+	assertTreeUnchanged(t, before, root)
+
+	rep, err := Scan(ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.ExitCode() != 0 || len(rep.Records) != 1 || len(rep.Amendments) != 1 {
+		t.Fatalf("historical scan = %+v", rep)
+	}
+	if rep.Records[0].AmendmentPath != legacyAmendmentRel || rep.Amendments[0].File != legacyAmendmentRel || rep.Amendments[0].TargetPath != storeTargetPath {
+		t.Fatalf("historical scan must report workspace-relative amendment paths and keep artifact IDs: %+v %+v", rep.Records[0], rep.Amendments[0])
+	}
+
+	if result := Amend(t.Context(), ws, storeAmendRequest("changed")); result.OK {
+		t.Fatal("a different amendment replaced a historical one without --supersede")
+	}
+	data = mustApply(t, ws, storeSupersede("changed"))
+	if data["amendment_path"] != storeAmendmentRel {
+		t.Fatalf("supersession path = %v", data["amendment_path"])
+	}
+	record, raw := readStoreRecord(t, ws)
+	if record.SchemaVersion != "1.0.0" || record.SupersedesAmendmentSHA256 != sha256Hex(legacy) || strings.Contains(string(raw), "historical_amendment_sha256") {
+		t.Fatalf("supersession must stay schema 1.0.0 and name the historical hash: %s", raw)
+	}
+	assertTreeUnchanged(t, before, root)
+
+	rep, err = Scan(ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.ExitCode() != 0 || len(rep.Records) != 1 || rep.Records[0].AmendmentPath != storeAmendmentRel || rep.Records[0].AmendmentSHA256 != sha256Hex(raw) {
+		t.Fatalf("superseded historical scan = %+v", rep)
+	}
+}
+
+func TestAmendMultiGenerationRetainsImmutablePredecessorsAndFailsClosed(t *testing.T) {
+	ws := amendStoreFixture(t)
+	root := filepath.Join(ws, ".backlogit")
+	before := snapshotTree(t, root)
+
+	mustApply(t, ws, storeAmendRequest("one"))
+	_, gen1 := readStoreRecord(t, ws)
+	mustApply(t, ws, storeSupersede("two"))
+	_, gen2 := readStoreRecord(t, ws)
+	mustApply(t, ws, storeSupersede("three"))
+	current, gen3 := readStoreRecord(t, ws)
+	assertTreeUnchanged(t, before, root)
+
+	if current.SupersedesAmendmentSHA256 != sha256Hex(gen2) {
+		t.Fatalf("generation 3 supersedes %q, want %q", current.SupersedesAmendmentSHA256, sha256Hex(gen2))
+	}
+	gen1Path, gen2Path := findStoredByHash(t, ws, sha256Hex(gen1)), findStoredByHash(t, ws, sha256Hex(gen2))
+	if gen1Path == "" || gen2Path == "" {
+		t.Fatalf("superseded generations were not retained: gen1=%q gen2=%q", gen1Path, gen2Path)
+	}
+	for _, retained := range []string{gen1Path, gen2Path} {
+		if rel, _ := filepath.Rel(ws, retained); !strings.HasPrefix(filepath.ToSlash(rel), ".gsd/checkpoints/amendments/") {
+			t.Fatalf("retained generation outside the workspace store: %s", rel)
+		}
+	}
+	rep, err := Scan(ws)
+	if err != nil || rep.ExitCode() != 0 || len(rep.Records) != 1 || rep.Records[0].AmendmentSHA256 != sha256Hex(gen3) {
+		t.Fatalf("intact multi-generation chain must scan clean and project the latest: %+v %v", rep, err)
+	}
+	if result := Amend(t.Context(), ws, storeSupersede("three")); result.Outcome != OutcomeAmendNoop {
+		t.Fatalf("re-applying the current generation must be a no-op: %+v", result)
+	}
+
+	previewNext := storeSupersede("four")
+	previewNext.Apply, previewNext.Preview, previewNext.Supersede = false, true, false
+	assertBroken := func(label string) {
+		t.Helper()
+		rep, err := Scan(ws)
+		if err == nil && rep.ExitCode() == 0 {
+			t.Fatalf("%s: scan accepted a broken supersession chain: %+v", label, rep)
+		}
+		if result := Amend(t.Context(), ws, storeSupersede("four")); result.OK {
+			t.Fatalf("%s: supersede accepted a broken predecessor chain", label)
+		}
+		if result := Amend(t.Context(), ws, previewNext); result.OK {
+			t.Fatalf("%s: preview accepted a broken predecessor chain", label)
+		}
+	}
+
+	retainedBytes := map[string][]byte{gen1Path: gen1, gen2Path: gen2}
+	for retained, original := range retainedBytes {
+		label := filepath.Base(filepath.Dir(retained)) + "/" + filepath.Base(retained)
+		if err := os.Remove(retained); err != nil {
+			t.Fatal(err)
+		}
+		assertBroken("missing " + label)
+		writeU8File(t, retained, append(append([]byte(nil), original...), ' '))
+		assertBroken("changed " + label)
+		writeU8File(t, retained, original)
+	}
+	if rep, err := Scan(ws); err != nil || rep.ExitCode() != 0 {
+		t.Fatalf("restored chain must scan clean again: %+v %v", rep, err)
+	}
+
+	fabricated := current
+	fabricated.SupersedesAmendmentSHA256 = sha256Hex([]byte("never retained"))
+	encoded, err := encodeAndValidateAmendment(ws, fabricated)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeU8File(t, filepath.Join(ws, filepath.FromSlash(storeAmendmentRel)), encoded)
+	assertBroken("fabricated supersession hash")
+}
+
+func TestAmendCurrentRecordMustAnchorExistingHistoricalAmendment(t *testing.T) {
+	ws := amendStoreFixture(t)
+	mustApply(t, ws, storeAmendRequest("fresh"))
+	seedLegacyAmendment(t, ws, "late-historical", "")
+	rep, err := Scan(ws)
+	if err == nil && rep.ExitCode() == 0 {
+		t.Fatalf("a current record ignoring a historical amendment must fail closed: %+v", rep)
+	}
+	if result := Amend(t.Context(), ws, storeSupersede("next")); result.OK {
+		t.Fatal("supersede accepted a current record that does not anchor the historical amendment")
+	}
+}
+
+func TestAmendLegacyOnlyRecordWithDanglingSupersessionStaysReadable(t *testing.T) {
+	ws := amendStoreFixture(t)
+	seedLegacyAmendment(t, ws, "amended", sha256Hex([]byte("overwritten in place by an older build")))
+	rep, err := Scan(ws)
+	if err != nil || rep.ExitCode() != 0 || len(rep.Records) != 1 || rep.Records[0].AmendmentPath != legacyAmendmentRel {
+		t.Fatalf("legacy-only history must stay readable: %+v %v", rep, err)
+	}
+}
+
+func TestAmendStoreIsolatesCustomBacklogRootAndRejectsRootDrift(t *testing.T) {
+	ws := t.TempDir()
+	writeU8File(t, filepath.Join(ws, ".backlog", filepath.FromSlash(storeTargetPath)), storeTargetBytes)
+	data := mustApply(t, ws, storeAmendRequest("custom"))
+	wantRel := ".gsd/checkpoints/amendments/.backlog/old/session.json.amendment.json"
+	if data["amendment_path"] != wantRel {
+		t.Fatalf("custom root amendment_path = %v, want %s", data["amendment_path"], wantRel)
+	}
+	if rep, err := Scan(ws); err != nil || rep.ExitCode() != 0 || rep.Records[0].AmendmentPath != wantRel {
+		t.Fatalf("custom root scan = %+v %v", rep, err)
+	}
+
+	writeU8File(t, filepath.Join(ws, ".gsd", "config.yaml"), []byte("backlog:\n  tool: \"backlogit\"\n  directory: \".backlogit\"\n"))
+	if result := Amend(t.Context(), ws, storeSupersede("drift")); result.OK {
+		t.Fatal("amend accepted a backlog root that differs from the established root")
+	}
+	if _, err := Scan(ws); err == nil {
+		t.Fatal("scan accepted a backlog root that differs from the established root")
+	}
+}
