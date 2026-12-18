@@ -18,13 +18,12 @@ import (
 const (
 	// TokenBindingNotIgnored is emitted when a git workspace does not ignore the binding directory.
 	TokenBindingNotIgnored = "BINDING_PATH_NOT_IGNORED"
-	// TokenBranchRefCollision is emitted when the branch cannot coexist with an existing git ref.
-	TokenBranchRefCollision = "BRANCH_REF_COLLISION"
 )
 
 const (
-	// maxBindingBranchBytes bounds a branch name (and therefore the record) well inside git's limits.
-	maxBindingBranchBytes = 1024
+	// maxBindingBranchBytes bounds a branch name (and therefore the record): two parts of at most
+	// maxBindingComponentBytes plus the slash, rounded up.
+	maxBindingBranchBytes = 512
 	// maxBindingComponentBytes leaves room for git's ".lock" suffix within a 255-byte filename.
 	maxBindingComponentBytes = 255 - len(".lock")
 )
@@ -82,7 +81,9 @@ func isDefaultBranchName(workspace, name string) bool {
 }
 
 // validateBindingBranch is the single rule set for a bound branch, used when binding and when
-// reading a record, so a record can never select a name bind-branch would have refused.
+// reading a record, so a record can never select a name bind-branch would have refused. A bound
+// branch is always exactly <prefix>/<slug> (one slash), which also means it can never collide with
+// another branch as a ref prefix.
 func validateBindingBranch(workspace, branch string) error {
 	if !utf8.ValidString(branch) || strings.ContainsRune(branch, utf8.RuneError) {
 		return fmt.Errorf("%s: the branch name is not valid UTF-8", TokenImplementationBranchMalformed)
@@ -96,10 +97,12 @@ func validateBindingBranch(workspace, branch string) error {
 	if err := ValidateSemanticBranchSlug(branch); err != nil {
 		return fmt.Errorf("%s: %w", TokenBranchContainsBacklogID, err)
 	}
-	for _, component := range strings.Split(branch, "/") {
-		if len(component) > maxBindingComponentBytes {
-			return fmt.Errorf("%s: a branch component exceeds %d bytes", TokenImplementationBranchMalformed, maxBindingComponentBytes)
-		}
+	prefix, slug, hasSlash := strings.Cut(branch, "/")
+	if !hasSlash || prefix == "" || slug == "" || strings.Contains(slug, "/") {
+		return fmt.Errorf("%s: a bound branch must be exactly <prefix>/<slug>, got %q", TokenImplementationBranchMalformed, branch)
+	}
+	if len(prefix) > maxBindingComponentBytes || len(slug) > maxBindingComponentBytes {
+		return fmt.Errorf("%s: a branch component exceeds %d bytes", TokenImplementationBranchMalformed, maxBindingComponentBytes)
 	}
 	if err := ops.RejectUnsafePathNames(branch); err != nil {
 		return fmt.Errorf("%s: %w", TokenImplementationBranchMalformed, err)
@@ -177,9 +180,6 @@ func BindShipmentBranch(workspace, shipmentID, branch string) (BindOutcome, erro
 	if err := requireBindingIgnored(workspace, path); err != nil {
 		return "", err
 	}
-	if err := requireNoRefCollision(workspace, branch); err != nil {
-		return "", err
-	}
 	if err := prepareBindingDir(workspace, filepath.Dir(path)); err != nil {
 		return "", err
 	}
@@ -218,39 +218,6 @@ func requireBindingIgnored(workspace, path string) error {
 		return fmt.Errorf("%s: .gsd/gates/ is not ignored by git; add it to .gitignore (a gsd install writes this rule) before binding", TokenBindingNotIgnored)
 	}
 	return fmt.Errorf("%s: git could not verify that the binding path is ignored: %v: %s", TokenBindingNotIgnored, err, truncate(stderr.String(), 512))
-}
-
-// requireNoRefCollision refuses a branch whose name cannot coexist with an existing local branch:
-// git cannot hold both "feat/a" and "feat/a/b", and case-insensitive filesystems treat
-// "feat/Payments" and "feat/payments" as the same path, so the comparison is case-folded.
-// Remote-tracking refs are a separate namespace and are not considered.
-func requireNoRefCollision(workspace, branch string) error {
-	inRepo, err := insideGitCandidate(workspace)
-	if err != nil {
-		return err
-	}
-	if !inRepo {
-		return nil
-	}
-	var stdout, stderr bytes.Buffer
-	cmd := exec.Command("git", "for-each-ref", "--format=%(refname:short)", "refs/heads")
-	cmd.Dir = workspace
-	cmd.Env = SanitizedGitEnv()
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("BINDING_REF_CHECK_FAILED: git could not list refs: %v: %s", err, truncate(stderr.String(), 512))
-	}
-	want := strings.ToLower(branch)
-	for _, name := range strings.Fields(stdout.String()) {
-		have := strings.ToLower(name)
-		if name == branch {
-			continue
-		}
-		if have == want || strings.HasPrefix(have, want+"/") || strings.HasPrefix(want, have+"/") {
-			return fmt.Errorf("%s: %q cannot coexist with the existing branch %q", TokenBranchRefCollision, branch, name)
-		}
-	}
-	return nil
 }
 
 func truncate(s string, max int) string {

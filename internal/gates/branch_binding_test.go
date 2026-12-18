@@ -102,7 +102,10 @@ func TestBindShipmentBranchRejectsUnusableInputsWithoutWriting(t *testing.T) {
 		{"invalid-utf8", "33-S", "feat/bad\xff\xfename", TokenImplementationBranchMalformed},
 		{"replacement-rune", "33-S", "feat/a\ufffdb", TokenImplementationBranchMalformed},
 		{"component-too-long-for-lock", "33-S", "feat/" + strings.Repeat("a", 251), TokenImplementationBranchMalformed},
-		{"name-too-long", "33-S", strings.TrimSuffix(strings.Repeat("feat/"+strings.Repeat("a", 45)+"/", 30), "/"), TokenImplementationBranchMalformed},
+		{"two-slashes", "33-S", "feat/payments/fix", TokenImplementationBranchMalformed},
+		{"no-slash", "33-S", "feature", TokenImplementationBranchMalformed},
+		{"empty-slug", "33-S", "feat/", TokenImplementationBranchMalformed},
+		{"empty-prefix", "33-S", "/feat", TokenImplementationBranchMalformed},
 		{"windows-device-name", "33-S", "feat/NUL", TokenImplementationBranchMalformed},
 		{"windows-device-with-extension", "33-S", "feat/com1.txt", TokenImplementationBranchMalformed},
 		{"windows-invalid-pipe", "33-S", "feat/a|b", TokenImplementationBranchMalformed},
@@ -150,7 +153,9 @@ func TestResolutionFailsClosedOnMalformedBindingRecords(t *testing.T) {
 		"default-branch":    "main\n",
 		"long-component":    "feat/" + strings.Repeat("a", 251) + "\n",
 		"windows-device":    "feat/NUL\n",
-		"oversized-content": strings.Repeat("feat/a/", 400),
+		"two-slashes":       "feat/payments/fix\n",
+		"no-slash":          "feature\n",
+		"oversized-content": strings.Repeat("feat/a", 400),
 	}
 	for name, body := range bad {
 		ws := t.TempDir()
@@ -205,7 +210,7 @@ func TestBindShipmentBranchRefusesALinkedParentBeforeCreatingAnything(t *testing
 	}
 }
 
-func TestBindShipmentBranchChecksGitIgnoreAndRefCollisions(t *testing.T) {
+func TestBindShipmentBranchRequiresGitIgnoreInGitWorkspaces(t *testing.T) {
 	if !gitAvailable() {
 		t.Skip("git unavailable")
 	}
@@ -225,37 +230,13 @@ func TestBindShipmentBranchChecksGitIgnoreAndRefCollisions(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(ws, ".gitignore"), []byte(".gsd/gates/\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	hermeticGit(t, ws, "branch", "feat/payments/fix")
-	for _, branch := range []string{"feat/payments", "feat/payments/fix/sub"} {
-		if _, err := BindShipmentBranch(ws, "46-S", branch); err == nil || !strings.Contains(err.Error(), TokenBranchRefCollision) {
-			t.Errorf("%s collides with an existing ref and must be refused with %s: %v", branch, TokenBranchRefCollision, err)
-		}
+	if outcome, err := BindShipmentBranch(ws, "46-S", "feat/ignored-binding"); err != nil || outcome != BindCreated {
+		t.Errorf("with the ignore rule in place: outcome=%q err=%v", outcome, err)
 	}
-	if !bindingDirMissing(ws, "46-S") {
-		t.Error("a refused collision must not create the binding directory")
-	}
-	// A different casing collides on case-insensitive filesystems, so it is refused everywhere.
-	hermeticGit(t, ws, "branch", "feat/Casing/fix")
-	if _, err := BindShipmentBranch(ws, "46-S", "feat/casing"); err == nil || !strings.Contains(err.Error(), TokenBranchRefCollision) {
-		t.Errorf("a case-variant prefix must be refused with %s: %v", TokenBranchRefCollision, err)
-	}
-	// Remote-tracking refs live in another namespace and must not block a valid local branch.
-	hermeticGit(t, ws, "update-ref", "refs/remotes/upstream/feat/remote-only/fix", "HEAD")
-	if _, err := BindShipmentBranch(ws, "46-S", "feat/remote-only"); err != nil {
-		t.Errorf("a remote-tracking ref must not block a local branch: %v", err)
-	}
-	hermeticGit(t, ws, "update-ref", "-d", "refs/remotes/upstream/feat/remote-only/fix")
-	if err := os.Remove(ShipmentBranchBindingPath(ws, "46-S")); err != nil {
-		t.Fatal(err)
-	}
-	if outcome, err := BindShipmentBranch(ws, "46-S", "feat/payments/fix"); err != nil || outcome != BindCreated {
-		t.Errorf("binding an existing branch name is valid: outcome=%q err=%v", outcome, err)
-	}
-	if outcome, err := BindShipmentBranch(ws, "46-S", "feat/payments/fix"); err != nil || outcome != BindUnchanged {
+	if outcome, err := BindShipmentBranch(ws, "46-S", "feat/ignored-binding"); err != nil || outcome != BindUnchanged {
 		t.Errorf("an identical retry is idempotent: outcome=%q err=%v", outcome, err)
 	}
 }
-
 func TestBindShipmentBranchPropagatesGitFailuresAndAllowsNoRepository(t *testing.T) {
 	if !gitAvailable() {
 		t.Skip("git unavailable")
