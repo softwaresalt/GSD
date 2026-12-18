@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
@@ -75,10 +76,11 @@ func resolveCheckpointStore(workspace string) (string, error) {
 	if err := yaml.Unmarshal(raw, &config); err != nil {
 		return "", fmt.Errorf("parse established checkpoint store config: %w", err)
 	}
-	established := ""
+	configured := ""
 	if config.Backlog.Tool == "backlogit" {
-		established = config.Backlog.Directory
+		configured = config.Backlog.Directory
 	}
+	established := configured
 	var registry struct {
 		Tool      string `yaml:"tool_name"`
 		Directory string `yaml:"directory"`
@@ -89,6 +91,9 @@ func resolveCheckpointStore(workspace string) (string, error) {
 			return "", fmt.Errorf("parse established checkpoint store registry: %w", err)
 		}
 		if registry.Tool == "backlogit" && registry.Directory != "" {
+			if configured != "" && filepath.Clean(filepath.FromSlash(configured)) != filepath.Clean(filepath.FromSlash(registry.Directory)) {
+				return "", fmt.Errorf("config backlog directory %q disagrees with registry backlog directory %q", configured, registry.Directory)
+			}
 			established = registry.Directory
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
@@ -158,6 +163,12 @@ func verifyAmendmentChain(workspace, root, target string, current AmendmentRecor
 		if err != nil {
 			return nil, fmt.Errorf("amendment predecessor %s is invalid: %w", hash, err)
 		}
+		if predecessor.TargetSHA256 != current.TargetSHA256 ||
+			predecessor.TargetRecordType != current.TargetRecordType ||
+			predecessor.SourceSchemaID != current.SourceSchemaID ||
+			predecessor.TargetCompatibilityView != current.TargetCompatibilityView {
+			return nil, fmt.Errorf("amendment predecessor %s is bound to a different target identity", hash)
+		}
 		if reachedLegacy {
 			return guards, nil
 		}
@@ -184,5 +195,44 @@ func retainAmendment(ctx context.Context, workspace, root, targetRel string, dat
 		}
 		return data, nil
 	})
-	return err
+	if err != nil {
+		return err
+	}
+	retained, exists, err := readOptionalAmendment(workspace, rel)
+	if err != nil {
+		return fmt.Errorf("verify retained amendment: %w", err)
+	}
+	if !exists || sha256Hex(retained) != sha256Hex(data) {
+		return errors.New("retained amendment bytes do not match the expected digest")
+	}
+	return nil
+}
+
+// retainedAmendmentFile returns the first retained generation file for a
+// target, or "" when none exists.
+func retainedAmendmentFile(workspace, root, targetRel string) (string, error) {
+	dir := path.Join(amendmentDir, "generations", filepath.Base(root), targetRel)
+	workspaceRoot, err := os.OpenRoot(workspace)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = workspaceRoot.Close() }()
+	handle, err := workspaceRoot.Open(filepath.FromSlash(dir))
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = handle.Close() }()
+	entries, err := handle.ReadDir(-1)
+	if err != nil {
+		return "", err
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() && strings.HasSuffix(entry.Name(), ".amendment.json") {
+			return path.Join(dir, entry.Name()), nil
+		}
+	}
+	return "", nil
 }

@@ -401,3 +401,107 @@ func TestAmendChainAnchoredOnHistoricalAcrossGenerationsFailsClosed(t *testing.T
 		t.Fatalf("restored chain must scan clean: %+v %v", rep, err)
 	}
 }
+
+func TestAmendRejectsDisagreeingConfiguredRoots(t *testing.T) {
+	ws := t.TempDir()
+	writeU8File(t, filepath.Join(ws, ".backlog", filepath.FromSlash(storeTargetPath)), storeTargetBytes)
+	mustApply(t, ws, storeAmendRequest("one"))
+	// The resolved root agrees with the registry, but the config names another.
+	writeU8File(t, filepath.Join(ws, ".gsd", "config.yaml"), []byte("backlog:\n  tool: \"backlogit\"\n  directory: \".backlogit\"\n"))
+	writeU8File(t, filepath.Join(ws, ".gsd", "backlog-registry.yaml"), []byte("tool_name: \"backlogit\"\ndirectory: \".backlog\"\n"))
+	if _, err := Scan(ws); err == nil {
+		t.Fatal("scan accepted config and registry naming different backlog roots")
+	}
+	if result := Amend(t.Context(), ws, storeSupersede("two")); result.OK {
+		t.Fatal("amend accepted config and registry naming different backlog roots")
+	}
+}
+
+func TestAmendChainRequiresPredecessorTargetIdentity(t *testing.T) {
+	ws := amendStoreFixture(t)
+	mustApply(t, ws, storeAmendRequest("one"))
+	_, gen1Bytes := readStoreRecord(t, ws)
+	var forged AmendmentRecord
+	if err := json.Unmarshal(gen1Bytes, &forged); err != nil {
+		t.Fatal(err)
+	}
+	forged.TargetSHA256 = sha256Hex([]byte("a different archived target"))
+	forgedBytes, err := encodeAndValidateAmendment(ws, forged)
+	if err != nil {
+		t.Fatal(err)
+	}
+	retained := filepath.Join(ws, ".gsd", "checkpoints", "amendments", "generations", ".backlogit", "old", "session.json", sha256Hex(forgedBytes)+".amendment.json")
+	writeU8File(t, retained, forgedBytes)
+	current := forged
+	current.TargetSHA256 = sha256Hex(storeTargetBytes)
+	current.Overlay.ResumeHint = "two"
+	current.SupersedesAmendmentSHA256 = sha256Hex(forgedBytes)
+	currentBytes, err := encodeAndValidateAmendment(ws, current)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeU8File(t, filepath.Join(ws, filepath.FromSlash(storeAmendmentRel)), currentBytes)
+	if rep, err := Scan(ws); err == nil && rep.ExitCode() == 0 {
+		t.Fatalf("a predecessor bound to a different target digest was accepted: %+v", rep)
+	}
+	if result := Amend(t.Context(), ws, storeSupersede("three")); result.OK {
+		t.Fatal("supersede accepted a predecessor bound to a different target digest")
+	}
+}
+
+func TestAmendRetainedHistoryRequiresCurrentRecord(t *testing.T) {
+	ws := amendStoreFixture(t)
+	mustApply(t, ws, storeAmendRequest("one"))
+	mustApply(t, ws, storeSupersede("two"))
+	if err := os.Remove(filepath.Join(ws, filepath.FromSlash(storeAmendmentRel))); err != nil {
+		t.Fatal(err)
+	}
+	rep, err := Scan(ws)
+	if err == nil && rep.ExitCode() == 0 {
+		t.Fatalf("retained history without a current record was accepted: %+v", rep)
+	}
+	if err == nil && len(rep.Records) == 1 && rep.Records[0].CompatibilityState == CompatArchivedAmended {
+		t.Fatalf("scan projected an amendment from leftover history: %+v", rep.Records[0])
+	}
+	if result := Amend(t.Context(), ws, storeAmendRequest("fresh")); result.OK {
+		t.Fatal("apply started a new chain beside retained history")
+	}
+	preview := storeAmendRequest("fresh")
+	preview.Apply, preview.Preview = false, true
+	if result := Amend(t.Context(), ws, preview); result.OK {
+		t.Fatal("preview started a new chain beside retained history")
+	}
+}
+
+func TestScanWithholdsHistoricalProjectionWhenCurrentRecordIsInvalid(t *testing.T) {
+	ws := amendStoreFixture(t)
+	seedLegacyAmendment(t, ws, "historical", "")
+	writeU8File(t, filepath.Join(ws, filepath.FromSlash(storeAmendmentRel)), []byte("{not json"))
+	rep, err := Scan(ws)
+	if err == nil && rep.ExitCode() == 0 {
+		t.Fatalf("an invalid current amendment was accepted: %+v", rep)
+	}
+	if err == nil && len(rep.Records) == 1 && (rep.Records[0].CompatibilityState == CompatArchivedAmended || rep.Records[0].AmendmentPath != "") {
+		t.Fatalf("scan advertised the historical amendment although the current file is invalid: %+v", rep.Records[0])
+	}
+}
+
+func TestScanReportsMisplacedHistoricalStoreFilesWorkspaceRelative(t *testing.T) {
+	ws := amendStoreFixture(t)
+	writeU8File(t, filepath.Join(ws, ".backlogit", "archive", "checkpoint-amendments", "bad.json"), []byte("{}"))
+	const want = ".backlogit/archive/checkpoint-amendments/bad.json"
+	rep, err := Scan(ws)
+	if err != nil || rep.ExitCode() == 0 {
+		t.Fatalf("a misplaced historical-store file must block: %+v %v", rep, err)
+	}
+	foundResult, foundBlocking := false, false
+	for _, result := range rep.Amendments {
+		foundResult = foundResult || result.File == want
+	}
+	for _, file := range rep.Blocking.Files {
+		foundBlocking = foundBlocking || file == want
+	}
+	if !foundResult || !foundBlocking {
+		t.Fatalf("misplaced file must be reported as %s (result=%v blocking=%v): %+v", want, foundResult, foundBlocking, rep)
+	}
+}

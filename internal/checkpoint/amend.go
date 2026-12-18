@@ -222,6 +222,11 @@ func Amend(ctx context.Context, workspace string, req AmendRequest) ops.Operatio
 			return refuse(CodePathRejected, "existing amendment rejected: %v", err)
 		}
 		current := exists
+		if !current {
+			if err := refuseOrphanedHistory(workspace, root, targetRel); err != nil {
+				return refuse(string(TokenAmendmentIntegrityFailed), "%v", err)
+			}
+		}
 		if !exists && legacyExists {
 			existing, exists = legacy, true
 		}
@@ -275,6 +280,11 @@ func Amend(ctx context.Context, workspace string, req AmendRequest) ops.Operatio
 			return refuse(CodePathRejected, "existing amendment rejected: %v", err)
 		}
 		decisionBytes, decisionExists := existing, current
+		if !current {
+			if err := refuseOrphanedHistory(workspace, root, targetRel); err != nil {
+				return refuse(string(TokenAmendmentIntegrityFailed), "%v", err)
+			}
+		}
 		if !current && legacyExists {
 			decisionBytes, decisionExists = legacy, true
 		}
@@ -368,6 +378,17 @@ func Amend(ctx context.Context, workspace string, req AmendRequest) ops.Operatio
 		return ops.OperationResult{Outcome: OutcomeAmendApplied, OK: true, Message: "append-only amendment applied atomically", Data: data}
 	}
 	return refuse(string(TokenAmendmentIntegrityFailed), "amendment predecessor changed repeatedly")
+}
+
+func refuseOrphanedHistory(workspace, root, targetRel string) error {
+	retained, err := retainedAmendmentFile(workspace, root, targetRel)
+	if err != nil {
+		return fmt.Errorf("retained amendment history could not be inspected: %w", err)
+	}
+	if retained != "" {
+		return fmt.Errorf("retained amendment history %s has no current record", retained)
+	}
+	return nil
 }
 
 func amendmentDecisionGuards(root, targetPath, rel string, recordType RecordType, targetHash string, pairSet *amendSidecarPairSet) ([]string, map[string]string, map[string]bool, error) {

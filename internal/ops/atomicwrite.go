@@ -52,6 +52,7 @@ func isUnmanagedSlashPath(relPath, lowerSlash string) bool {
 		"/docs/archive/",
 		"/archive/checkpoints/",
 		"/archive/checkpoint-amendments/",
+		"/.gsd/checkpoints/amendments/",
 		"/archive/checkpoint-repairs/",
 		"/.backlogit/checkpoints/",
 		"/.backlog/checkpoints/",
@@ -216,6 +217,7 @@ if (-not $unmanaged) {
   foreach ($seg in @(
     '/.backlogit/archive/', '/.backlog/archive/', '/docs/archive/',
     '/archive/checkpoints/', '/archive/checkpoint-amendments/', '/archive/checkpoint-repairs/',
+    '/.gsd/checkpoints/amendments/',
     '/.backlogit/checkpoints/', '/.backlog/checkpoints/',
     '/.backlogit/reconcile/', '/.backlog/reconcile/',
     '/internal/ops/testdata/checkpoints/', '/testdata/checkpoints/'

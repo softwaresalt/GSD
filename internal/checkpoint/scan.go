@@ -341,7 +341,7 @@ func collectScanArtifacts(workspace, root string) ([]scanArtifact, error) {
 				area:       store.area,
 				recordType: ClassifyRecordType(store.prefix + relative),
 			}
-			if artifact.recordType == RecordTypeAmendment && (store.area == scanLive || store.area == scanArchive || store.rel == legacyAmendmentDir) {
+			if store.rel == legacyAmendmentDir || (artifact.recordType == RecordTypeAmendment && (store.area == scanLive || store.area == scanArchive)) {
 				artifact.reportPath = pathpkg.Join(filepath.Base(root), artifact.id)
 			}
 			if entry.Type()&(fs.ModeSymlink|fs.ModeIrregular) != 0 {
@@ -720,6 +720,8 @@ func classifyAmendments(workspace string, artifacts []scanArtifact, targets map[
 	current := map[string]amendmentEntry{}
 	legacy := map[string]amendmentEntry{}
 	generations := map[string]*scanArtifact{}
+	retainedFiles := map[string]string{}
+	currentPresent := map[string]bool{}
 	roots := map[string]string{}
 	for index := range artifacts {
 		artifact := &artifacts[index]
@@ -727,6 +729,9 @@ func classifyAmendments(workspace string, artifacts []scanArtifact, targets map[
 			result := AmendmentResult{File: artifact.id, SchemaID: SchemaCheckpointAmendmentV1}
 			target, hash, err := generationTargetFromPath(artifact.id)
 			if err == nil {
+				if _, seen := retainedFiles[target]; !seen {
+					retainedFiles[target] = artifact.id
+				}
 				_, err = decodeAndValidateAmendment(workspace, target, artifact.data)
 			}
 			if artifact.forced != nil || err != nil || artifact.recordType != RecordTypeAmendment || artifact.hash != hash {
@@ -747,6 +752,9 @@ func classifyAmendments(workspace string, artifacts []scanArtifact, targets map[
 		}
 		result := AmendmentResult{File: amendmentReportPath(artifact), SchemaID: SchemaCheckpointAmendmentV1}
 		targetPath, err := amendmentTargetFromPath(artifact.id)
+		if err == nil && strings.HasPrefix(artifact.id, amendmentDir+"/") {
+			currentPresent[targetPath] = true
+		}
 		if artifact.forced != nil || err != nil || artifact.recordType != RecordTypeAmendment {
 			result.Blocking = true
 			result.Reason = "amendment is unreadable or misplaced"
@@ -823,8 +831,33 @@ func classifyAmendments(workspace string, artifacts []scanArtifact, targets map[
 			}
 		}
 	}
+	// An invalid current file or retained history without a current record
+	// withholds every historical projection for that target.
+	orphaned := map[string]bool{}
+	for target, file := range retainedFiles {
+		if currentPresent[target] || generations[file] == nil {
+			continue
+		}
+		orphaned[target] = true
+		if targetRecord := targets[target]; targetRecord != nil {
+			targetRecord.integrity = true
+		}
+		results = append(results, AmendmentResult{
+			File: file, TargetPath: target, SchemaID: SchemaCheckpointAmendmentV1,
+			Blocking: true, Reason: "retained amendment history has no current amendment record",
+		})
+		failures[file] = true
+	}
+	for target := range currentPresent {
+		if _, ok := current[target]; ok {
+			continue
+		}
+		if targetRecord := targets[target]; targetRecord != nil {
+			targetRecord.integrity = true
+		}
+	}
 	for target, entry := range legacy {
-		if _, exists := current[target]; !exists && entry.index >= 0 {
+		if _, exists := current[target]; !exists && !currentPresent[target] && !orphaned[target] && entry.index >= 0 {
 			byTarget[target] = &entry.record
 			if targetRecord := targets[target]; targetRecord != nil {
 				targetRecord.amendPath = amendmentReportPath(entry.artifact)
@@ -870,7 +903,7 @@ func classifyAmendments(workspace string, artifacts []scanArtifact, targets map[
 	projected := make([]AmendmentResult, 0, len(results))
 	for _, result := range results {
 		if !result.Blocking && result.TargetPath != "" {
-			if _, exists := current[result.TargetPath]; exists && strings.HasPrefix(result.File, roots[result.TargetPath]+"/"+legacyAmendmentDir+"/") {
+			if (currentPresent[result.TargetPath] || orphaned[result.TargetPath]) && strings.HasPrefix(result.File, roots[result.TargetPath]+"/"+legacyAmendmentDir+"/") {
 				continue
 			}
 		}
