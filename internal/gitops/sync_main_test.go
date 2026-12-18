@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/softwaresalt/GSD/internal/gates"
 	"github.com/softwaresalt/GSD/internal/ops"
 )
 
@@ -521,5 +522,37 @@ func TestCollectDirtyCarryForwardPathsCarriesOnlyNewAmendmentRecords(t *testing.
 	}
 	if len(dirty) != 1 || dirty[0] != added {
 		t.Fatalf("only the new amendment record may be carried, got %v", dirty)
+	}
+}
+
+func TestCollectDirtyCarryForwardPathsAmendmentRulePrecedesConfiguredPaths(t *testing.T) {
+	ws, _, runGit := setupSyncMainFixture(t)
+	const existing = ".gsd/checkpoints/amendments/.backlogit/old/a.json.amendment.json"
+	const retained = ".gsd/checkpoints/amendments/generations/.backlogit/old/a.json/0123.amendment.json"
+	const added = ".gsd/checkpoints/amendments/.backlogit/old/b.json.amendment.json"
+	write := func(rel, content string) {
+		t.Helper()
+		full := filepath.Join(ws, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(gates.CarryForwardConfigPath, "schema_version: 1.0.0\ndirectories:\n  - .gsd/checkpoints/\n")
+	write(existing, "{\"v\":1}\n")
+	runGit(ws, "add", ".")
+	runGit(ws, "commit", "-m", "configure checkpoint carry-forward")
+
+	write(existing, "{\"v\":2}\n")
+	write(retained, "{\"v\":1}\n")
+	write(added, "{\"v\":1}\n")
+	dirty, _, err := collectDirtyCarryForwardPaths(ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(dirty) != 1 || dirty[0] != added {
+		t.Fatalf("a configured directory must not re-admit a modified record or its dependent generation, got %v", dirty)
 	}
 }

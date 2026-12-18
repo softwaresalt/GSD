@@ -1,6 +1,7 @@
 package checkpoint
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -120,13 +121,24 @@ func amendmentGenerationLookup(workspace, root, targetRel string) amendmentLooku
 }
 
 // requireAmendmentHead rejects retained generations that are neither part of
-// the verified chain nor a copy of the current record, so a rolled-back or
-// forked current record cannot be mistaken for the head of the history.
-func requireAmendmentHead(visited map[string]bool, retained []string) error {
+// the verified chain nor a byte-identical copy of the current record, so a
+// rolled-back or forked current record cannot be mistaken for the head of the
+// history and a corrupt copy of the head cannot hide behind its hash name.
+func requireAmendmentHead(visited map[string]bool, head string, headBytes []byte, retained []string, lookup amendmentLookup) error {
 	for _, file := range retained {
 		digest := strings.TrimSuffix(path.Base(file), ".amendment.json")
 		if !visited[digest] {
 			return fmt.Errorf("retained amendment %s is not part of the current amendment history", path.Base(file))
+		}
+		if digest != head {
+			continue
+		}
+		data, exists, err := lookup(head)
+		if err != nil {
+			return fmt.Errorf("read retained copy of the current amendment: %w", err)
+		}
+		if !exists || sha256Hex(data) != head || !bytes.Equal(data, headBytes) {
+			return fmt.Errorf("retained copy %s of the current amendment is not byte-identical to it", path.Base(file))
 		}
 	}
 	return nil
@@ -141,6 +153,7 @@ func verifyAmendmentChain(workspace, root, target string, current AmendmentRecor
 		return nil, err
 	}
 	visited := map[string]bool{sha256Hex(currentBytes): true}
+	headHash := sha256Hex(currentBytes)
 	var guards []string
 	legacyHash := ""
 	if legacyExists {
@@ -183,7 +196,7 @@ func verifyAmendmentChain(workspace, root, target string, current AmendmentRecor
 			return nil, fmt.Errorf("amendment predecessor %s is bound to a different target identity", hash)
 		}
 		if reachedLegacy {
-			return guards, requireAmendmentHead(visited, retained)
+			return guards, requireAmendmentHead(visited, headHash, currentBytes, retained, lookup)
 		}
 		guards = append(guards, generationAmendmentPath(root, targetRel, hash))
 		hash = predecessor.SupersedesAmendmentSHA256
@@ -191,7 +204,7 @@ func verifyAmendmentChain(workspace, root, target string, current AmendmentRecor
 	if legacyExists {
 		return nil, errors.New("current amendment does not reach the existing historical amendment")
 	}
-	return guards, requireAmendmentHead(visited, retained)
+	return guards, requireAmendmentHead(visited, headHash, currentBytes, retained, lookup)
 }
 
 // retainedAmendmentFiles returns every retained generation file for a target.

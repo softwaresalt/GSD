@@ -360,11 +360,9 @@ func Amend(ctx context.Context, workspace string, req AmendRequest) ops.Operatio
 				return map[string][]byte{amendmentRel: next, retainedRel: existing}, nil
 			})
 			if err == nil {
-				written, exists, readErr := readOptionalAmendment(workspace, amendmentRel)
-				if readErr != nil || !exists || !bytes.Equal(written, encoded) {
-					return refuse(string(TokenAmendmentIntegrityFailed), "amendment post-write verification failed")
-				}
-				casResult = ops.CASWriteResult{SHA256Hex: sha256Hex(written), RawBytes: written}
+				// The batch published exactly encoded under its locks; re-reading
+				// the head here would race a later valid supersession.
+				casResult = ops.CASWriteResult{SHA256Hex: sha256Hex(encoded), RawBytes: encoded}
 			}
 		} else {
 			casResult, err = ops.CASWriteWithBackoff(ctx, workspace, casTarget, casConfig, func(pre ops.FilePreState) ([]byte, error) {

@@ -482,6 +482,55 @@ func TestAmendCRLFRecordSupersessionRetainsExactBytes(t *testing.T) {
 	}
 }
 
+func TestAmendRetainedHeadCopyMustBeByteIdenticalToTheHead(t *testing.T) {
+	ws := amendStoreFixture(t)
+	mustApply(t, ws, storeAmendRequest("A"))
+	mustApply(t, ws, storeSupersede("B"))
+	_, head := readStoreRecord(t, ws)
+	copyPath := filepath.Join(filepath.Dir(findStoredByHash(t, ws, sha256Hex(readStoreGeneration(t, ws, "A")))), sha256Hex(head)+".amendment.json")
+	writeU8File(t, copyPath, []byte("{corrupt"))
+
+	rep, err := Scan(ws)
+	if err == nil && (rep.ExitCode() == 0 || (len(rep.Records) == 1 && rep.Records[0].CompatibilityState == CompatArchivedAmended)) {
+		t.Fatalf("a corrupt retained copy of the head was accepted or still projected: %+v", rep)
+	}
+	identical := storeSupersede("B")
+	identical.Reason = "supersede to B"
+	if result := Amend(t.Context(), ws, identical); result.OK {
+		t.Fatal("an identical apply accepted a corrupt retained copy of the head")
+	}
+	preview := identical
+	preview.Apply, preview.Preview, preview.Supersede = false, true, false
+	if result := Amend(t.Context(), ws, preview); result.OK {
+		t.Fatal("preview accepted a corrupt retained copy of the head")
+	}
+	writeU8File(t, copyPath, head)
+	if rep, err := Scan(ws); err != nil || rep.ExitCode() != 0 {
+		t.Fatalf("an identical retained copy of the head must stay tolerated: %+v %v", rep, err)
+	}
+}
+
+// readStoreGeneration returns the bytes of the retained generation whose overlay hint is hint.
+func readStoreGeneration(t *testing.T, ws, hint string) []byte {
+	t.Helper()
+	var found []byte
+	_ = filepath.WalkDir(filepath.Join(ws, ".gsd", "checkpoints", "amendments", "generations"), func(path string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil || entry.IsDir() {
+			return nil
+		}
+		data := readU8File(t, path)
+		var record AmendmentRecord
+		if json.Unmarshal(data, &record) == nil && record.Overlay.ResumeHint == hint {
+			found = data
+		}
+		return nil
+	})
+	if found == nil {
+		t.Fatalf("no retained generation with hint %q", hint)
+	}
+	return found
+}
+
 func TestAmendFailedSupersessionLeavesNoRetainedGeneration(t *testing.T) {
 	ws := amendStoreFixture(t)
 	mustApply(t, ws, storeAmendRequest("one"))

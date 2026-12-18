@@ -392,11 +392,60 @@ func stashDocCandidate(workspace string, e WorktreeEntry) bool {
 	return newRegularFileWithinCap(workspace, e.Path)
 }
 
+// IsCheckpointAmendmentStorePath reports whether rel is a file path inside the checkpoint amendment store.
+func IsCheckpointAmendmentStorePath(rel string) bool {
+	return strings.HasPrefix(rel, carryForwardAmendmentDir) && len(rel) > len(carryForwardAmendmentDir)
+}
+
+// checkpointAmendmentHeadPath maps a retained generation path to the current amendment record it
+// depends on. ok is false for every other path.
+func checkpointAmendmentHeadPath(rel string) (string, bool) {
+	rest, found := strings.CutPrefix(rel, carryForwardAmendmentDir+"generations/")
+	if !found {
+		return "", false
+	}
+	root, rest, found := strings.Cut(rest, "/")
+	if !found || root == "" {
+		return "", false
+	}
+	slash := strings.LastIndexByte(rest, '/')
+	if slash < 1 {
+		return "", false
+	}
+	return carryForwardAmendmentDir + root + "/" + rest[:slash] + ".amendment.json", true
+}
+
+// CheckpointAmendmentCarryForwardSet returns the amendment store paths that qualify for carry-forward.
+// Only NEW records qualify, and a new retained generation additionally requires that its head is clean
+// or itself carried: a dirty head that does not qualify (modified, deleted, renamed, conflicted) withholds
+// the generations that depend on it. This rule overrides configured carry-forward paths.
+func CheckpointAmendmentCarryForwardSet(workspace string, entries []WorktreeEntry) map[string]bool {
+	byPath := make(map[string][]WorktreeEntry, len(entries))
+	for _, e := range entries {
+		byPath[e.Path] = append(byPath[e.Path], e)
+	}
+	qualifies := func(path string) bool {
+		g := byPath[path]
+		return len(g) == 1 && CheckpointAmendmentNewRecord(workspace, g[0])
+	}
+	carried := map[string]bool{}
+	for path := range byPath {
+		if !qualifies(path) {
+			continue
+		}
+		if head, ok := checkpointAmendmentHeadPath(path); ok && byPath[head] != nil && !qualifies(head) {
+			continue
+		}
+		carried[path] = true
+	}
+	return carried
+}
+
 // CheckpointAmendmentNewRecord reports whether a status record is a NEW regular file in the checkpoint
 // amendment store (current or retained generations). Carry-forward is for new entries only, so a
 // modified, deleted or renamed tracked record never qualifies.
 func CheckpointAmendmentNewRecord(workspace string, e WorktreeEntry) bool {
-	if !isNewFileEntry(e) || !strings.HasPrefix(e.Path, carryForwardAmendmentDir) || len(e.Path) == len(carryForwardAmendmentDir) {
+	if !isNewFileEntry(e) || !IsCheckpointAmendmentStorePath(e.Path) {
 		return false
 	}
 	return newRegularFileWithinCap(workspace, e.Path)
@@ -478,14 +527,13 @@ func WorktreeCleanlinessCheck(workspace string, readers any) TopologyCheck {
 		byPath[e.Path] = append(byPath[e.Path], e)
 	}
 
-	// New checkpoint amendment records are carried individually; existing records never are.
-	newAmendments := map[string]bool{}
-	for _, p := range order {
-		if g := byPath[p]; len(g) == 1 && CheckpointAmendmentNewRecord(workspace, g[0]) {
-			newAmendments[p] = true
-		}
+	// Checkpoint amendment store records follow their own new-only rule, which overrides any
+	// configured carry-forward directory or file covering the store.
+	newAmendments := CheckpointAmendmentCarryForwardSet(workspace, entries)
+	matchesConfigured := func(p string) bool {
+		return !IsCheckpointAmendmentStorePath(p) && matchesCarryForward(p, prefixes, exactSet)
 	}
-	isCarried := func(p string) bool { return newAmendments[p] || matchesCarryForward(p, prefixes, exactSet) }
+	isCarried := func(p string) bool { return newAmendments[p] || matchesConfigured(p) }
 
 	// Stash-referenced companion documents: independent qualification of new docs/ files.
 	stashPaths := []string{}
@@ -534,7 +582,7 @@ func WorktreeCleanlinessCheck(workspace string, readers any) TopologyCheck {
 				continue
 			}
 		}
-		if matchesCarryForward(path, prefixes, exactSet) && !carryForwardPathSafe(workspace, path) {
+		if matchesConfigured(path) && !carryForwardPathSafe(workspace, path) {
 			blocking = append(blocking, path)
 			continue
 		}

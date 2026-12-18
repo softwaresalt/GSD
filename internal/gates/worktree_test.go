@@ -116,12 +116,24 @@ func TestWorktreeCleanlinessAmendmentStoreCarriesOnlyNewRecords(t *testing.T) {
 
 	cfWrite(t, dir, existing, "{\"v\":2}\n")
 	c = wtCheck(dir)
-	if got := wtDetailStrings(t, c, "carry_forward_paths"); !reflect.DeepEqual(got, []string{added, retained}) {
-		t.Fatalf("a modified existing amendment record must not be carried: %v", got)
+	if got := wtDetailStrings(t, c, "carry_forward_paths"); !reflect.DeepEqual(got, []string{added}) {
+		t.Fatalf("a modified head must not be carried, and neither may the retained generations that depend on it: %v", got)
 	}
-	for _, path := range wtDetailStrings(t, c, "carry_forward_paths") {
-		if path == existing {
-			t.Fatalf("modified record %s was carried", existing)
+}
+
+func TestWorktreeCleanlinessAmendmentStoreRulePrecedesConfiguredPaths(t *testing.T) {
+	const existing = ".gsd/checkpoints/amendments/.backlogit/old/a.json.amendment.json"
+	for _, configured := range []string{"directories:\n  - .gsd/checkpoints/\n", "directories:\n  - .gsd/checkpoints/amendments/\n"} {
+		dir := wtRepo(t)
+		cfWrite(t, dir, CarryForwardConfigPath, "schema_version: 1.0.0\nfiles:\n  - .gsd/config.yaml\n"+configured)
+		cfWrite(t, dir, existing, "{\"v\":1}\n")
+		cfCommit(t, dir)
+		cfWrite(t, dir, existing, "{\"v\":2}\n")
+		c := wtCheck(dir)
+		for _, path := range wtDetailStrings(t, c, "carry_forward_paths") {
+			if path == existing {
+				t.Fatalf("configured %q re-admitted the modified existing amendment record", configured)
+			}
 		}
 	}
 }
