@@ -301,6 +301,29 @@ func TestProvisionSelectedPackBinariesVerifiesDownloadAndScopesToken(t *testing.
 	}
 }
 
+func TestBacklogitOrphanedBackupBlocksProvisioning(t *testing.T) {
+	ws := t.TempDir()
+	target := filepath.Join(ws, ".bin", platformPackExecutableName("backlogit"))
+	if err := os.Mkdir(filepath.Dir(target), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	backup := target + ".old"
+	prior := []byte("prior Backlogit")
+	if err := os.WriteFile(backup, prior, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, err := ProvisionSelectedPackBinaries(t.Context(), ws, InstallOptions{Offline: true}, []string{"backlogit"})
+	if err == nil || !strings.Contains(err.Error(), "orphaned Backlogit backup") {
+		t.Fatalf("got %v, want explicit orphaned Backlogit backup refusal", err)
+	}
+	if got, err := os.ReadFile(backup); err != nil || !bytes.Equal(got, prior) {
+		t.Fatalf("orphaned backup was not preserved: %v", err)
+	}
+	if _, err := os.Lstat(target); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("orphaned backup refusal created a managed binary: %v", err)
+	}
+}
+
 func TestBacklogitVerifiedUpgradePreservesInstalledBytesOnFailure(t *testing.T) {
 	const oldTag, newTag = "v1.14.0", "v1.15.0"
 	dist := compiledBacklogitDistribution()
@@ -362,7 +385,7 @@ func TestBacklogitVerifiedUpgradePreservesInstalledBytesOnFailure(t *testing.T) 
 				original := activateSidecarRenameFile
 				t.Cleanup(func() { activateSidecarRenameFile = original })
 				activateSidecarRenameFile = func(src, dst string) error {
-					if filepath.Base(src) == asset.Name && dst == target {
+					if filepath.Base(src) == asset.Name && filepath.Base(dst) == filepath.Base(target) {
 						return errors.New("injected rename failure")
 					}
 					return original(src, dst)

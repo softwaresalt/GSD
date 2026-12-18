@@ -2328,6 +2328,23 @@ func VerifyWorkspaceMapContext(
 	ctx context.Context,
 	workspacePath, gsdHome, stagingDir string,
 ) (map[string]any, error) {
+	return verifyWorkspaceMapContext(ctx, workspacePath, gsdHome, stagingDir, true)
+}
+
+// VerifyWorkspaceMapAfterInstall avoids probing Backlogit if installation did not provision it.
+func VerifyWorkspaceMapAfterInstall(
+	ctx context.Context,
+	workspacePath, gsdHome string,
+	backlogitProvisioned bool,
+) (map[string]any, error) {
+	return verifyWorkspaceMapContext(ctx, workspacePath, gsdHome, "", backlogitProvisioned)
+}
+
+func verifyWorkspaceMapContext(
+	ctx context.Context,
+	workspacePath, gsdHome, stagingDir string,
+	probeBacklogit bool,
+) (map[string]any, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -2911,12 +2928,18 @@ func VerifyWorkspaceMapContext(
 			"ok":     len(surfErrs) == 0,
 			"errors": surfErrs,
 		}
-		engineCheck, engineWarnings := checkBacklogitEngineCompatibilityContext(ctx, wsAbs)
-		if err := ctx.Err(); err != nil {
-			return nil, err
+		if probeBacklogit {
+			engineCheck, engineWarnings := checkBacklogitEngineCompatibilityContext(ctx, wsAbs)
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			targetedChecks["backlogit_engine_compatibility"] = engineCheck
+			warnings = append(warnings, engineWarnings...)
+		} else {
+			targetedChecks["backlogit_engine_compatibility"] = map[string]any{
+				"ok": true, "probed": false, "status": "skipped_unprovisioned",
+			}
 		}
-		targetedChecks["backlogit_engine_compatibility"] = engineCheck
-		warnings = append(warnings, engineWarnings...)
 	}
 
 	projectName := variables["PROJECT_NAME"]

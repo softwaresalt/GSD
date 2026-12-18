@@ -232,6 +232,16 @@ func provisionBacklogit(ctx context.Context, workspace, binDir, stagingRoot stri
 			return ProvisionedBinaryReport{}, err
 		}
 	}
+	if _, err := os.Lstat(target); errors.Is(err, os.ErrNotExist) {
+		backup := target + ".old"
+		if _, err := os.Lstat(backup); err == nil {
+			return ProvisionedBinaryReport{}, fmt.Errorf("orphaned Backlogit backup at %s; resolve it before provisioning", backup)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return ProvisionedBinaryReport{}, fmt.Errorf("inspect Backlogit backup: %w", err)
+		}
+	} else if err != nil {
+		return ProvisionedBinaryReport{}, fmt.Errorf("inspect Backlogit target: %w", err)
+	}
 	existing, present, err := findContainedPackBinaryContext(ctx, workspace, dist)
 	if err != nil {
 		return ProvisionedBinaryReport{}, err

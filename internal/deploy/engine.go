@@ -491,10 +491,6 @@ func InspectWorkspace(ctx context.Context, opts InstallOptions) (*WorkspaceInspe
 	}
 	checklist := make([]PackDetection, 0, 4)
 	for _, pack := range []string{"backlogit", "engram", "kbdb", "testdrive"} {
-		if pack == "backlogit" && opts.SkipPackBinaries {
-			checklist = append(checklist, skippedBacklogitDetection())
-			continue
-		}
 		checklist = append(checklist, inspectPack(workspaceAbs, pack))
 	}
 	return &WorkspaceInspection{

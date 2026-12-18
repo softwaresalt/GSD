@@ -104,7 +104,9 @@ digest and reported version before replacing `.bin/backlogit` (or
 Later installs can verify and retain the approved binary offline using its
 workspace-local approval. GSD does not downgrade or accept unknown bytes on
 the strength of their reported version. The published `v1.12.0` binary can
-migrate to the default; for other unmanaged binaries, use
+migrate to the default. If only a `.old` backup remains after an interrupted
+replacement, GSD refuses provisioning rather than treating it as a fresh
+install. For other unmanaged binaries, use
 `--skip-pack-binaries` to leave Backlogit under operator control without
 probing or adopting it. Approval for ordinary use does not certify a
 binary for shipment close.

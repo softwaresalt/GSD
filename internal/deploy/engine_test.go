@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -244,7 +245,7 @@ func TestInspectAndDryRunDoNotExecutePackBinaries(t *testing.T) {
 
 	opts := InstallOptions{
 		Workspace: ws, Preset: "starter", Register: "none", HomePath: version.Home(),
-		DryRun: true, SkipPackBinaries: true,
+		DryRun: true, Interactive: true, SkipPackBinaries: true,
 	}
 	inspection, code, err := InspectWorkspace(context.Background(), opts)
 	if err != nil || code != ExitOK {
@@ -256,6 +257,9 @@ func TestInspectAndDryRunDoNotExecutePackBinaries(t *testing.T) {
 	plan, code, err := BuildBootstrapPlan(context.Background(), inspection, opts, NonInteractiveChecklistPrompter{})
 	if err != nil || code != ExitOK {
 		t.Fatalf("build code=%d err=%v", code, err)
+	}
+	if !slices.Contains(plan.SelectedPacks, "backlogit") {
+		t.Fatal("skipping binary provisioning deselected an installed Backlogit pack")
 	}
 	plan.stdout, plan.stderr = io.Discard, io.Discard
 	if _, _, err := ExecuteBootstrapPlan(context.Background(), plan, nil); err != nil {
@@ -269,6 +273,55 @@ func TestInspectAndDryRunDoNotExecutePackBinaries(t *testing.T) {
 	}
 	if _, err := os.Lstat(filepath.Join(ws, ".gitignore")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("dry-run wrote .gitignore: %v", err)
+	}
+}
+
+func TestInstallBacklogitOptOutDoesNotProbeDuringVerification(t *testing.T) {
+	ws := t.TempDir()
+	cmd := exec.CommandContext(t.Context(), "git", "init", "-q", ws)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v: %s", err, out)
+	}
+	gsdDir := filepath.Join(ws, ".gsd")
+	if err := os.Mkdir(gsdDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	manifest := `schema_version: "1.3.0"
+installed_at: "2026-12-18T00:00:00Z"
+gsd_version: "1.6.0"
+primitives_installed: []
+artifacts: []
+profile_hash: "` + strings.Repeat("a", 64) + "\"\n"
+	for name, content := range map[string]string{
+		"harness-manifest.yaml": manifest,
+		"backlog-registry.yaml": "tool_name: backlogit\n",
+	} {
+		if err := os.WriteFile(filepath.Join(gsdDir, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const markerEnv = "GSD_ENGINE_PROBE_HELPER"
+	marker := filepath.Join(ws, "probe-ran")
+	t.Setenv(markerEnv, marker)
+	t.Setenv("GSD_BACKLOGIT_BIN", "")
+	binDir := filepath.Join(ws, ".bin")
+	if err := os.Mkdir(binDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	probe := compilePackMarkerBinary(t, `{"version":"1.14.0"}`, markerEnv)
+	if err := copyFile(probe, filepath.Join(binDir, platformPackExecutableName("backlogit")), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, zipPath, _, _, _, _, _ := buildPrebuiltReleaseFixture(t, bundle.NormalizeSemver(version.Version))
+	rep, code := RunInstall(InstallOptions{
+		Workspace: ws, Preset: "starter", Register: "none", HomePath: zipPath,
+		Packs: "backlogit", Offline: true, SkipPackBinaries: true,
+	}, io.Discard, io.Discard)
+	if _, err := os.Lstat(marker); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("opted-out Backlogit ran during install verification: %v", err)
+	}
+	if code != ExitOK {
+		t.Fatalf("install code=%d report=%+v", code, rep)
 	}
 }
 

@@ -1387,10 +1387,6 @@ func inspectPack(workspace, packName string) PackDetection {
 	return detectPackMode(workspace, packName, false)
 }
 
-func skippedBacklogitDetection() PackDetection {
-	return PackDetection{Pack: "backlogit", Status: "skipped", RecommendedAction: "skip-pack-binaries", Selected: "n/a"}
-}
-
 func detectPack(workspace, packName string) PackDetection {
 	return detectPackMode(workspace, packName, true)
 }
@@ -1731,10 +1727,6 @@ func runInstallExecution(ctx context.Context, opts InstallOptions, stdout, stder
 			if err := ctx.Err(); err != nil {
 				failureMessage = err.Error()
 				return nil, ExitPreflight
-			}
-			if mcp == "backlogit" && opts.SkipPackBinaries {
-				detections = append(detections, skippedBacklogitDetection())
-				continue
 			}
 			d := detectPack(wsAbs, mcp)
 			if opts.DryRun {
@@ -2125,7 +2117,8 @@ func runInstallExecution(ctx context.Context, opts InstallOptions, stdout, stder
 			logf("  [..]   [dry-run] would run: gsd verify-workspace --workspace %s\n", wsAbs)
 			return nil
 		}
-		rep, err := verifyworkspace.VerifyWorkspaceMap(wsAbs, resolvedHome, "")
+		backlogitProvisioned := !opts.SkipPackBinaries && slices.Contains(selectedPacks, "backlogit")
+		rep, err := verifyworkspace.VerifyWorkspaceMapAfterInstall(actionCtx, wsAbs, resolvedHome, backlogitProvisioned)
 		if err != nil {
 			return err
 		}
