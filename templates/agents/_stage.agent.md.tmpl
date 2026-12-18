@@ -262,16 +262,18 @@ directing the operator to Ship without a shipment ID is a **P-005 policy violati
    for the shipment selected in step 1 or created in step 2, first read its current contract with
    `gsd gate pipeline-topology --workspace . --mode agent --shipment <shipment_id> --phase pre_claim --json`.
    Preserve it only if its `branch_ownership` check passes and `selected_branch` is non-empty and
-   `feat/*` (a Backlogit `custom_fields.implementation_branch` or an earlier bind-branch record); use
-   that `selected_branch` for all Stage commits and the handoff, and do not bind a different one. Only
-   when `resolution_source` is `title_alias` run
+   `feat/*` (a Backlogit `custom_fields.implementation_branch` or an earlier bind-branch record). If
+   `resolution_source` is `title_alias`, run
    `gsd shipment bind-branch --shipment <shipment_id> --branch feat/{capability_slug}`
-   (a clean semantic slug, never a backlog artifact ID, and never the default branch). It writes only
+   (a clean semantic slug, never a backlog artifact ID, and never the default branch) and use that
+   bound branch as `selected_branch`. It writes only
    the git-ignored GSD-owned `.gsd/gates/shipment-branch/<shipment_id>.json` record, is idempotent for
    the same branch, and is used because the Backlogit CLI cannot set
-   `custom_fields.implementation_branch`. An explicit contract that is empty, failed, or not
-   `feat/*`, or any disagreement (`BRANCH_BINDING_CONFLICT`), fails closed: record it and halt; never
-   edit Backlogit-managed files to resolve it.
+   `custom_fields.implementation_branch`. `selected_branch` is the Ship implementation branch: Stage
+   commits on it only in `combined` mode and stays on `plan/{capability_slug}` in `split` mode. An
+   explicit contract that is empty, failed, or not `feat/*`, or any disagreement
+   (`BRANCH_BINDING_CONFLICT`), fails closed: record it and halt; never edit Backlogit-managed files
+   to resolve it.
    Ship implements on the resulting branch in both PR modes, so a reused unbound shipment is bound
    here too.
 
