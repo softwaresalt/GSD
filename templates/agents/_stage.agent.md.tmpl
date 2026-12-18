@@ -256,6 +256,12 @@ directing the operator to Ship without a shipment ID is a **P-005 policy violati
      creation, an empty `items` list is acceptable; otherwise prefer `[feature_id]` so the
      create call is fully specified and parent-first ordering is satisfied at creation time.
    * Record the resulting `shipment_id` as the session output token.
+   * Bind the combined-mode handoff branch to that shipment with
+     `gsd shipment bind-branch --shipment <shipment_id> --branch feat/{capability_slug}`
+     (a clean semantic slug, never a backlog artifact ID). The record lives in GSD-owned,
+     git-ignored `.gsd/gates/` state; do not edit Backlogit-managed files to set it. An agreeing
+     Backlogit `custom_fields.implementation_branch` is equally valid, and a disagreement fails
+     closed with `BRANCH_BINDING_CONFLICT`.
 
 3. **Scope guard (mandatory first step)**: Record the exact list of IDs returned by the
    immediately preceding harvest invocation as `harvest_ids`. This is the canonical scope

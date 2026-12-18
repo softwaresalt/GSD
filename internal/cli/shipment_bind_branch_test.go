@@ -3,6 +3,8 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -19,8 +21,17 @@ func runBindBranch(t *testing.T, args ...string) (map[string]any, int, string) {
 	return payload, rc, errb.String()
 }
 
+func bindFixture(t *testing.T, branch string) string {
+	t.Helper()
+	ws := topoFixture(t, branch, "")
+	if err := os.WriteFile(filepath.Join(ws, ".gitignore"), []byte(".gsd/gates/\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return ws
+}
+
 func TestShipmentBindBranchMakesTheBindingTheExplicitContract(t *testing.T) {
-	ws := topoFixture(t, "feat/nine-bound", "")
+	ws := bindFixture(t, "feat/nine-bound")
 	payload, rc, stderr := runBindBranch(t, "--workspace", ws, "--shipment", "9-S", "--branch", "feat/nine-bound")
 	if rc != 0 || payload["status"] != "pass" || payload["outcome"] != "created" || payload["branch"] != "feat/nine-bound" ||
 		payload["record"] != ".gsd/gates/shipment-branch/9-S.json" {
@@ -39,7 +50,7 @@ func TestShipmentBindBranchMakesTheBindingTheExplicitContract(t *testing.T) {
 }
 
 func TestShipmentBindBranchRefusalsAndUsage(t *testing.T) {
-	ws := topoFixture(t, "main", "")
+	ws := bindFixture(t, "main")
 	if _, rc, _ := runBindBranch(t, "--workspace", ws, "--shipment", "9-S", "--branch", "feat/first"); rc != 0 {
 		t.Fatalf("initial bind failed: rc=%d", rc)
 	}

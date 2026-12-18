@@ -194,7 +194,7 @@ func ResolveExpectedBranches(s ShipmentBranchState) (BranchResolution, error) {
 	if s.BoundBranch != nil {
 		if explicit != nil && *explicit != *s.BoundBranch {
 			return BranchResolution{ResolutionSource: ResolutionExplicitContract},
-				fmt.Errorf("%s: GSD branch binding %q conflicts with implementation_branch %q", TokenBranchBindingConflict, *s.BoundBranch, *explicit)
+				fmt.Errorf("%w: GSD branch binding %q conflicts with implementation_branch %q", ErrBranchBindingConflict, *s.BoundBranch, *explicit)
 		}
 		explicit = s.BoundBranch
 	}
