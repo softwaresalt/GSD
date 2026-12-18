@@ -193,8 +193,9 @@ field behaves exactly as before (the no-field compatibility invariant).
 `gsd shipment bind-branch --shipment <id> --branch <name>` writes the branch name
 as one line of plain text to an ignored GSD state file that is never part of the
 backlog; deleting the file unbinds. One validator governs both binding and reading:
-exactly `<prefix>/<slug>` (one slash, so it can never collide with another branch
-as a ref prefix), a semantic name with no backlog identifiers, valid UTF-8, within
+exactly `<prefix>/<slug>` (one slash, so by the repository's branch-naming convention it
+cannot collide with another branch as a ref prefix; non-conforming existing branches
+such as `feat/a/b` are not checked for), a semantic name with no backlog identifiers, valid UTF-8, within
 the length and `.lock` filename limits, free of Windows-invalid characters and device
 names, and not the workspace default branch. Binding is
 idempotent for the same branch and refuses a different one. A binding that differs
