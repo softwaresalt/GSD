@@ -117,6 +117,9 @@ func loadShipmentBranchBinding(workspace, shipmentID string) (*string, error) {
 	if rec.Branch == "" {
 		return nil, errors.New("binding record names no branch")
 	}
+	if err := checkBindingBranchBytes(rec.Branch); err != nil {
+		return nil, fmt.Errorf("binding record branch is unusable: %w", err)
+	}
 	if isDefaultBranchName(workspace, rec.Branch) {
 		return nil, fmt.Errorf("binding record names the workspace default branch %q", rec.Branch)
 	}
@@ -170,6 +173,26 @@ func decodeBindingRecord(raw []byte) (shipmentBranchBinding, error) {
 	return rec, nil
 }
 
+// checkBindingBranchBytes rejects names that cannot round-trip through the JSON record (invalid
+// UTF-8, or U+FFFD, which a decoder substitutes for invalid bytes and unpaired surrogates) and
+// names Git cannot store as ref files: every component needs room for a ".lock" suffix within the
+// common 255-byte filename limit.
+func checkBindingBranchBytes(branch string) error {
+	if !utf8.ValidString(branch) {
+		return errors.New("the branch name is not valid UTF-8")
+	}
+	if strings.ContainsRune(branch, utf8.RuneError) {
+		return errors.New("the branch name contains U+FFFD")
+	}
+	const maxComponent = 255 - len(".lock")
+	for _, component := range strings.Split(branch, "/") {
+		if len(component) > maxComponent {
+			return fmt.Errorf("a branch component exceeds %d bytes", maxComponent)
+		}
+	}
+	return nil
+}
+
 // BindShipmentBranch records the implementation branch for an existing shipment in GSD-owned
 // state, so workflows that cannot set Backlogit's custom_fields.implementation_branch still get
 // an explicit contract. It never edits Backlogit-managed files, never rebinds to a different
@@ -186,8 +209,8 @@ func BindShipmentBranch(workspace, shipmentID, branch string) (BindOutcome, erro
 	if _, err := ResolveExpectedBranches(state); err != nil {
 		return "", err
 	}
-	if !utf8.ValidString(branch) {
-		return "", fmt.Errorf("%s: the branch name is not valid UTF-8", TokenImplementationBranchMalformed)
+	if err := checkBindingBranchBytes(branch); err != nil {
+		return "", fmt.Errorf("%s: %w", TokenImplementationBranchMalformed, err)
 	}
 	if err := ValidateBranchShortName(branch); err != nil {
 		return "", fmt.Errorf("%s: %w", TokenImplementationBranchMalformed, err)
