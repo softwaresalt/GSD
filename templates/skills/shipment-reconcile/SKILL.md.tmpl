@@ -70,8 +70,10 @@ precondition holds, delegates to the Cascade Close Sub-Procedure instead.
 
 ## Output
 
-A structured **reconciliation report** stored at
-`{{BACKLOG_DIRECTORY}}/reconcile/{shipment_id}-{mode}-{timestamp}.md`.
+A structured, ephemeral **reconciliation report** stored at
+`.gsd/runtime/reconcile/{shipment_id}-{mode}-{timestamp}.md`. Do not stage
+runtime reports; record durable closure evidence in the configured closure-docs
+directory. Historical reports under `{{BACKLOG_DIRECTORY}}/reconcile/` are read-only.
 
 Every item in the manifest is classified as one of:
 
@@ -340,7 +342,7 @@ mutated or repaired by this mode.
   auto-deletes non-manifest artifacts; on cascade detection it reverts the
   unintended change and halts.
 * **Single-writer lock.** When invoked from Ship post-merge closure, this skill holds the
-  `{{BACKLOG_DIRECTORY}}/queue/{shipment_id}.md` file lock (via the `file-lock` skill) for
+  `.gsd/runtime/reconcile/locks/{shipment_id}.md` file lock (via the `file-lock` skill) for
   the duration of pre-mode → safe-close → post-mode. See lock protocol in the
   Required Protocol section below.
 * **Halt on RECONCILE_FAIL.** Do not proceed to safe-close unless pre-mode
@@ -390,7 +392,9 @@ unchanged for `split` mode.
 ### Pre-Mode
 
 1. **Acquire single-writer lock** (Ship post-merge closure invocations only, not intake):
-   Invoke the `file-lock` skill to acquire `{{BACKLOG_DIRECTORY}}/queue/{shipment_id}.md`
+   Ensure the empty, persistent lock target
+   `.gsd/runtime/reconcile/locks/{shipment_id}.md` exists without truncating or
+   replacing an existing target. Invoke the `file-lock` skill to lock that target
    with `scripts/acquire_lock.ps1 <filepath> [-WorkspaceRoot <path>]` or
    `scripts/acquire_lock.sh <filepath> [--workspace-root <path>]`. Capture the
    stdout `LOCK_TOKEN=<token>` line into an in-memory variable only — never echo,
@@ -499,7 +503,7 @@ unchanged for `split` mode.
    shipment record or any task.
 
 6. **Produce report** and store at
-   `{{BACKLOG_DIRECTORY}}/reconcile/{shipment_id}-{mode}-{timestamp}.md`, and
+   `.gsd/runtime/reconcile/{shipment_id}-{mode}-{timestamp}.md`, and
    return its path to the caller. The report's frontmatter records step 2b's
    verdict as `classifier_verdict` (`CASCADE`, `SAFE_CLOSE`, or
    `not-evaluated`), its reason string as `classifier_reason`, and the
@@ -584,7 +588,7 @@ unchanged for `split` mode.
      restoring. Never commit before the `mode: post` re-run returns `PROCEED`.
 
 6. **Release lock** (acquired in step 1 of pre-mode):
-   Invoke `file-lock` release for `{{BACKLOG_DIRECTORY}}/queue/{shipment_id}.md` with
+   Invoke `file-lock` release for `.gsd/runtime/reconcile/locks/{shipment_id}.md` with
    `scripts/release_lock.ps1 <filepath> -Token <token> [-WorkspaceRoot <path>]` or
    `scripts/release_lock.sh <filepath> --token <token> [--workspace-root <path>]`,
    using the token captured in memory at Pre-Mode step 1 (or `LOCK_TOKEN` in
@@ -1679,9 +1683,9 @@ archive, one ID at a time.
 
    The exempt paths, excluded from the (iii) fingerprint, are only the
    gitignored item event log, the four index paths enumerated above, lock and
-   hook-queue files, and this
-   run's own closure report path under `{{BACKLOG_DIRECTORY}}/reconcile/` (written by
-   step 5). Every other `{{BACKLOG_DIRECTORY}}/reconcile/` path stays in the baseline.
+   hook-queue files. The run's own closure report (written by step 5) is
+   outside the backlog baseline, under `.gsd/runtime/reconcile/`. All historical
+   `{{BACKLOG_DIRECTORY}}/reconcile/` paths stay in the baseline.
 
    A path that fails those checks, or cannot be read, while capturing this
    baseline is never opened or hashed and does not halt: record it in the
@@ -1977,7 +1981,7 @@ template family: this SKILL's prose only).
      scan. Do not guess or proceed on partial data.
 
 6. **Emit the report-only diagnostic** at
-   `{{BACKLOG_DIRECTORY}}/reconcile/{shipment_id-or-"all"}-detect-mixed-role-{timestamp}.md`,
+   `.gsd/runtime/reconcile/{shipment_id-or-"all"}-detect-mixed-role-{timestamp}.md`,
    listing per candidate: the shipment id, its record status, the per-task
    role classification, any per-item anomaly, and the outcome (`DETECTED` /
    `REPORTED` / `DEGRADED`).

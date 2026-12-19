@@ -1296,6 +1296,58 @@ func checkInstalledAgentFrontmatter(workspacePath string, readInstalled installe
 	return errs
 }
 
+func checkSelfInstallShipBacklogOwnership(readInstalled installedArtifactReader, backlogDir string) map[string]any {
+	const ship = ".github/agents/_ship.agent.md"
+	var errs []string
+	raw, missing, err := readInstalled(ship)
+	if err != nil || missing {
+		errs = append(errs, "cannot read "+ship)
+		return map[string]any{"ok": false, "errors": errs}
+	}
+	parsed := frontmatter.ParseFrontmatter(raw, frontmatter.ModeInstalled)
+	if parsed.Error != nil {
+		errs = append(errs, "cannot parse "+ship+" frontmatter")
+	}
+	addTool := func(tool string) {
+		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(tool)), "backlogit/") {
+			errs = append(errs, "CLI-only Ship advertises Backlogit MCP tool "+strings.TrimSpace(tool))
+		}
+	}
+	switch tools := parsed.Data["tools"].(type) {
+	case string:
+		for _, tool := range strings.Split(tools, ",") {
+			addTool(tool)
+		}
+	case []any:
+		for _, tool := range tools {
+			if name, ok := tool.(string); ok {
+				addTool(name)
+			}
+		}
+	}
+	section, _ := markdownSection(string(raw), "## Role Boundary (NON-NEGOTIABLE)")
+	root := "`" + strings.ToLower(backlogDir) + "/**`"
+	prohibition := "directly create, edit, rename, move, or delete files under " + root + " when backlogit is configured"
+	required := map[string]bool{"backlog": false, "source code": false}
+	for _, line := range strings.Split(strings.ToLower(section), "\n") {
+		cells := strings.Split(strings.Trim(strings.TrimSpace(line), "|"), "|")
+		if len(cells) != 3 {
+			continue
+		}
+		role := strings.TrimSpace(cells[0])
+		if _, ok := required[role]; ok {
+			required[role] = strings.Contains(cells[2], prohibition) &&
+				(role != "backlog" || strings.Contains(cells[1], "mutate "+root+" only through backlogit cli"))
+		}
+	}
+	for _, role := range []string{"backlog", "source code"} {
+		if !required[role] {
+			errs = append(errs, ship+" lacks the Backlogit write-ownership boundary in its "+role+" row")
+		}
+	}
+	return map[string]any{"ok": len(errs) == 0, "errors": errs}
+}
+
 func markdownSection(text, heading string) (string, bool) {
 	lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
 	headingLevel, headingText, ok := markdownATXHeading(heading)
@@ -2914,6 +2966,9 @@ func verifyWorkspaceMapContext(
 		"errors": fmErrors,
 	}
 	targetedChecks["adversarial_review_depth_guard"] = checkAdversarialReviewDepthGuard(readInstalled)
+	if manifest["install_mode"] == "self-install" && registry["tool_name"] == "backlogit" {
+		targetedChecks["ship_backlog_write_ownership"] = checkSelfInstallShipBacklogOwnership(readInstalled, variables["BACKLOG_DIRECTORY"])
+	}
 
 	checkCopilotCodeReviewInstruction(report, wsAbs, variables["COPILOT_REVIEW_SCOPE"], readInstalled)
 	checkCapabilityPackEnforcement(report, wsAbs, manifest, config, readInstalled)

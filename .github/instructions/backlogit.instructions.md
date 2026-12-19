@@ -9,6 +9,12 @@ Use these rules when the workspace enabled the `backlogit` capability pack. This
 generic backlog integration with backlogit-native query, queue, dependency, continuity, and
 traceability workflows.
 
+When backlogit is configured, only its CLI or explicitly enabled MCP surface
+may create, edit, rename, move, or delete files under `.backlogit/**`.
+Agents and scripts must not mutate those files directly. GSD reconcile reports
+belong in `.gsd/runtime/reconcile/`; durable closure evidence belongs in the
+configured closure-docs directory.
+
 ## Workspace CLI-Only Override
 
 This workspace uses backlogit **only through its workspace-local CLI**. This
@@ -54,7 +60,7 @@ advertises them:
 * **memory / checkpoint** — persist concise agent continuity state between sessions or phases
 * **comments** — append operator- or agent-visible execution notes to a task
 * **commit tracking** — associate commits with task IDs for traceability
-* **sync / rehydrate** — refresh the query index after out-of-band edits
+* **sync / rehydrate** — refresh the query index after operator out-of-band changes or Git branch switches and pulls; never use sync to justify an agent or script edit
 * **hook event polling** — check priority signals at session start when the registry advertises hook operations
 
 Use the workspace's registered backlogit operation names or aliases. Do not invent a parallel task

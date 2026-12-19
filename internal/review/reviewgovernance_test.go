@@ -199,6 +199,7 @@ func TestReviewGovernance(t *testing.T) {
 	behavioralPaths := []string{
 		"knowledge/releases/evidence/state.json", "work/stash.jsonl", "work/archive/stash.jsonl",
 		"work/checkpoints/current.json", "work/archive/checkpoints/current.json",
+		".gsd/runtime/reconcile/row.json", ".gsd/checkpoints/amendments/current.amendment.json",
 		"work/archive/checkpoint-amendments/current.amendment.json",
 		"work/archive/checkpoint-amendments/current.md",
 		"work/archive/checkpoint-repairs/current.repair.json",

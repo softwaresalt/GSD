@@ -512,7 +512,7 @@ func wave4LeanProblems(root string) []string {
 		got := wave4ToolList(parsed.Data["tools"])
 		want := wave4ExpectedTools(role, "")
 		guarded := wave4ToolList(checkpoint.BacklogitToolDeclarations())
-		if role == "_orchestrator" || role == "_stage" || role == "_ship" {
+		if role == "_orchestrator" || role == "_stage" {
 			want = append(want[:len(want)-1], guarded...)
 			want = append(want, "todo")
 		}
