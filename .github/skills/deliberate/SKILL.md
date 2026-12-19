@@ -216,7 +216,7 @@ When `backlog-md` is the installed backlog tool, create a queue entry using
 `description` linking to the decision artifact path,
 `status: "To Do"`, and `labels: ["deliberation-outcome"]`.
 
-When no backlog tool is available, append a structured entry to
+When no backlog tool is installed (`backlog.tool: none`), append a structured entry to
 `.backlogit/queue/.stash.md`:
 
 ```markdown

@@ -15,6 +15,18 @@ const OverrideEnv = "BACKLOGIT_WORKSPACE_DIR"
 // CandidateNames lists the only two directory names backlogit accepts, in precedence order.
 var CandidateNames = []string{".backlog", ".backlogit"}
 
+// IsStoragePath reports whether a slash-separated workspace path belongs to a
+// supported Backlogit storage namespace.
+func IsStoragePath(rel string) bool {
+	top, _, _ := strings.Cut(rel, "/")
+	for _, root := range CandidateNames {
+		if strings.EqualFold(top, root) {
+			return true
+		}
+	}
+	return false
+}
+
 // UnavailableError indicates that a workspace's backlog storage root cannot be resolved safely.
 type UnavailableError struct {
 	Path       string

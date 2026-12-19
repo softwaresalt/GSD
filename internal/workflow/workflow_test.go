@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/softwaresalt/GSD/internal/backlogexec"
 	"github.com/softwaresalt/GSD/internal/backlogroot"
 	"github.com/softwaresalt/GSD/internal/gates"
 	"github.com/softwaresalt/GSD/internal/ops"
@@ -41,6 +43,7 @@ func TestWorkflowSharedFileReceiptLineage(t *testing.T) {
 	})
 	t.Run("CloseBundleReceiptThenPrePR", func(t *testing.T) {
 		f := newWorkflowReceiptLineageFixture(t)
+		installWorkflowBacklogitConfig(t, f.workspace)
 		writeWorkflowHarnessFile(t, f.workspace, "internal/shared/owned.go", "package shared\n\nconst Closure = true\n")
 		mustWorkflowGit(t, f.workspace, "add", "internal/shared/owned.go")
 		mustWorkflowGit(t, f.workspace, "commit", "-qm", "closure: attest committed delta")
@@ -909,8 +912,10 @@ func newWorkflowReceiptLineageFixture(t *testing.T) workflowReceiptLineageFixtur
 	mustWorkflowGit(t, workspace, "config", "user.email", "test@example.com")
 	mustWorkflowGit(t, workspace, "config", "user.name", "Test")
 	files := map[string]string{
-		"go.mod":                   "module example.invalid/receipt-lineage\n\ngo 1.24.0\n",
-		"internal/shared/owned.go": "package shared\n\nconst Initial = true\n",
+		"go.mod":                     "module example.invalid/receipt-lineage\n\ngo 1.24.0\n",
+		"internal/shared/owned.go":   "package shared\n\nconst Initial = true\n",
+		".gsd/backlog-registry.yaml": "tool_name: backlogit\ncli:\n  binary: .bin/test-backlogit.exe\n",
+		".bin/test-backlogit.exe":    "test engine",
 		".backlogit/queue/248-S.md": `---
 id: 248-S
 artifact_type: shipment
@@ -1739,6 +1744,7 @@ func TestCompactContextCheckFormats(t *testing.T) {
 
 func TestCloseBundleWiresApprovalFlags(t *testing.T) {
 	workspace := t.TempDir()
+	installWorkflowBacklogitConfig(t, workspace)
 	originalResolve := shipmentclose.ResolveBacklogitBinaryFunc
 	originalRun := runCloseBundleFunc
 	shipmentclose.ResolveBacklogitBinaryFunc = func(string) (shipmentclose.ResolvedBinary, error) {
@@ -1781,6 +1787,7 @@ func TestCloseBundleWiresApprovalFlags(t *testing.T) {
 
 func TestCloseBundleWiresAuthorizedInBranchReanchorSessionTransition(t *testing.T) {
 	workspace := t.TempDir()
+	installWorkflowBacklogitConfig(t, workspace)
 	mustWorkflowGit(t, workspace, "init", "-q")
 	mustWorkflowGit(t, workspace, "config", "user.email", "test@example.com")
 	mustWorkflowGit(t, workspace, "config", "user.name", "Test")
@@ -1958,6 +1965,7 @@ func TestCloseBundleRejectsReanchorWithoutMatchingVerifiedCloseEvidence(t *testi
 				t.Fatal(err)
 			}
 			closedAt := lease.InBranchClosedAtUTC
+			installWorkflowBacklogitConfig(t, workspace)
 			if tc.evidenceAnchor != "" {
 				evidencePath, err := shipmentclose.BuildEvidencePath(workspace, "249-S", "242-F")
 				if err != nil {
@@ -2020,6 +2028,7 @@ func TestCloseBundleRejectsReanchorWithoutMatchingVerifiedCloseEvidence(t *testi
 
 func TestCloseBundleRejectsMissingSplitMergeProofBeforeExecution(t *testing.T) {
 	workspace := t.TempDir()
+	installWorkflowBacklogitConfig(t, workspace)
 	originalResolve := shipmentclose.ResolveBacklogitBinaryFunc
 	originalRun := runCloseBundleFunc
 	shipmentclose.ResolveBacklogitBinaryFunc = func(string) (shipmentclose.ResolvedBinary, error) {
@@ -2997,6 +3006,49 @@ func TestWorkflowPrePRReusePrerequisitesRootIgnoredRuntimeArtifacts(t *testing.T
 		}
 	})
 
+	t.Run("Backlogit bootstrap binary", func(t *testing.T) {
+		const rel = ".backlog/backlogit"
+		elf := "\x7fELF\x02\x01\x01\x00"
+		writeWorkflowHarnessFile(t, workspace, ".git/info/exclude", "/"+rel+"\n")
+		writeWorkflowHarnessFile(t, workspace, rel, elf)
+		// An ELF header proves nothing: only a trusted digest exempts the copy.
+		if err := validateWorkflowPrePRReusePrerequisites(t.Context(), workspace, false, ""); err == nil || !strings.Contains(err.Error(), rel) {
+			t.Fatalf("an ELF with unknown bytes was exempt: %v", err)
+		}
+		sum := sha256.Sum256([]byte(elf))
+		restore := backlogexec.RegisterCertifiedBuildForTest(backlogexec.CloseCommit, hex.EncodeToString(sum[:]))
+		if err := validateWorkflowPrePRReusePrerequisites(t.Context(), workspace, false, ""); err != nil {
+			t.Fatalf("ignored certified Backlogit bootstrap binary blocked reuse: %v", err)
+		}
+		restore()
+		writeWorkflowHarnessFile(t, workspace, rel, "#!/bin/sh\nexit 0\n")
+		if err := validateWorkflowPrePRReusePrerequisites(t.Context(), workspace, false, ""); err == nil || !strings.Contains(err.Error(), rel) {
+			t.Fatalf("source at the bootstrap binary path was not detected: %v", err)
+		}
+		writeWorkflowHarnessFile(t, workspace, rel, "\x7fELF\x02\x01\x01\x00")
+		mustWorkflowGit(t, workspace, "add", "-f", rel)
+		mustWorkflowGit(t, workspace, "commit", "-qm", "track bootstrap executable")
+		writeWorkflowHarnessFile(t, workspace, rel, "\x7fELF\x02\x01\x01\x00changed")
+		if err := validateWorkflowPrePRReusePrerequisites(t.Context(), workspace, false, ""); err == nil || !strings.Contains(err.Error(), rel) {
+			t.Fatalf("tracked bootstrap binary modification was not detected: %v", err)
+		}
+		mustWorkflowGit(t, workspace, "checkout", "--", rel)
+
+		windowsRel := rel + ".exe"
+		writeWorkflowHarnessFile(t, workspace, ".git/info/exclude", "/"+rel+"\n/"+windowsRel+"\n")
+		custom := "MZ-supported-custom-build"
+		writeWorkflowHarnessFile(t, workspace, windowsRel, custom)
+		if err := validateWorkflowPrePRReusePrerequisites(t.Context(), workspace, false, ""); err == nil || !strings.Contains(err.Error(), windowsRel) {
+			t.Fatalf("unrecognized Windows bootstrap executable was not detected: %v", err)
+		}
+		customSum := sha256.Sum256([]byte(custom))
+		restore = backlogexec.RegisterCertifiedBuildForTest(backlogexec.CustomWindowsAMD64Commit, hex.EncodeToString(customSum[:]))
+		defer restore()
+		if err := validateWorkflowPrePRReusePrerequisites(t.Context(), workspace, false, ""); err != nil {
+			t.Fatalf("certified custom Windows bootstrap copy blocked reuse: %v", err)
+		}
+	})
+
 	t.Run("tracked root executable", func(t *testing.T) {
 		const rel = "tracked.exe"
 		writeWorkflowHarnessFile(t, workspace, rel, "baseline\n")
@@ -3762,6 +3814,27 @@ func writeWorkflowHarnessFile(t *testing.T, workspace, rel, content string) {
 	}
 	if err := os.WriteFile(target, []byte(content), 0o644); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func installWorkflowBacklogitConfig(t *testing.T, workspace string) {
+	t.Helper()
+	writeWorkflowHarnessFile(t, workspace, ".gsd/backlog-registry.yaml", "tool_name: backlogit\ncli:\n  binary: .bin/test-backlogit.exe\n")
+	writeWorkflowHarnessFile(t, workspace, ".bin/test-backlogit.exe", "test engine")
+	gitDir := filepath.Join(workspace, ".git")
+	if _, err := os.Stat(gitDir); err == nil {
+		exclude := filepath.Join(gitDir, "info", "exclude")
+		file, err := os.OpenFile(exclude, os.O_APPEND|os.O_WRONLY, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := file.WriteString("\n.gsd/backlog-registry.yaml\n.bin/test-backlogit.exe\n"); err != nil {
+			_ = file.Close()
+			t.Fatal(err)
+		}
+		if err := file.Close(); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

@@ -133,7 +133,7 @@ func PartitionLeafBaselineState(pre *LeafDispatchSnapshot, callerOperationalPath
 		return false
 	}
 	for name, state := range pre.Paths {
-		if state.StatusCode == "" {
+		if state.StatusCode == "" || state.FileMode.IsDir() {
 			continue
 		}
 		if isCallerOperational(name) {
@@ -152,7 +152,7 @@ func PartitionLeafBaselineState(pre *LeafDispatchSnapshot, callerOperationalPath
 	return preservedTracked, preservedUntracked, callerOperational
 }
 
-const leafObservationScope = "git-index-status-and-backlog-jsonl/v1"
+const leafObservationScope = "git-index-status-and-backlog/v3"
 
 func captureLeafDispatchSnapshot(workspace string, requireCleanGitlinks bool) (*LeafDispatchSnapshot, error) {
 	root, err := filepath.Abs(workspace)
@@ -274,7 +274,7 @@ func captureLeafDispatchSnapshot(workspace string, requireCleanGitlinks bool) (*
 		if !validLeafPath(entry.Path) {
 			return nil, fmt.Errorf("invalid status path %q", entry.Path)
 		}
-		if _, tracked := snapshot.Paths[entry.Path]; !tracked && excludedLeafRuntimePath(entry.Path) {
+		if _, tracked := snapshot.Paths[entry.Path]; !tracked && !backlogroot.IsStoragePath(entry.Path) && excludedLeafRuntimePath(entry.Path) {
 			continue
 		}
 		state := snapshot.Paths[entry.Path]
@@ -284,7 +284,7 @@ func captureLeafDispatchSnapshot(workspace string, requireCleanGitlinks bool) (*
 		state.StatusCode = string([]byte{entry.Index, entry.Worktree})
 		snapshot.Paths[entry.Path] = state
 	}
-	if err := addLeafBacklogJSONL(root, snapshot); err != nil {
+	if err := addLeafBacklogPaths(root, snapshot); err != nil {
 		return nil, err
 	}
 	// A status-only gitlink digest cannot distinguish further edits to an
@@ -326,6 +326,11 @@ func captureLeafDispatchSnapshot(workspace string, requireCleanGitlinks bool) (*
 			return nil, err
 		}
 		if state.IndexMode == "160000" && info.IsDir() && !isReparsePoint(info) {
+			snapshot.Paths[name] = state
+			continue
+		}
+		if backlogroot.IsStoragePath(name) && info.IsDir() && !isReparsePoint(info) && state.IndexMode == "" {
+			state.Exists, state.FileMode = true, info.Mode()
 			snapshot.Paths[name] = state
 			continue
 		}
@@ -449,7 +454,7 @@ func VerifyLeafSurfaceBounds(delta *LeafDeltaReport, allowedLeafPaths []string, 
 		// In RED, a directory allowance admits test files only; a production
 		// stub must be explicitly named in the leaf surface.
 		testFile := strings.HasSuffix(name, "_test.go") || strings.HasPrefix(path.Base(name), "test_") || strings.HasSuffix(name, "_test.py")
-		if !validLeafPath(name) || !allowed || (!allowProductionDelta && !exact && !testFile) {
+		if !validLeafPath(name) || backlogroot.IsStoragePath(name) || !allowed || (!allowProductionDelta && !exact && !testFile) {
 			outside = append(outside, name)
 		}
 	}
@@ -491,42 +496,34 @@ func excludedLeafRuntimePath(name string) bool {
 	return strings.HasSuffix(base, ".lock") || strings.Contains(base, ".db")
 }
 
-// Only root-level backlog JSONL and item logs augment Git's observation set;
-// runtime caches, databases, and locks are deliberately not scanned.
-func addLeafBacklogJSONL(workspace string, snapshot *LeafDispatchSnapshot) error {
-	backlog, err := backlogroot.Resolve(workspace, nil)
-	if err != nil || backlog == "" {
-		return err
-	}
-	for _, dir := range []string{backlog, filepath.Join(backlog, "logs")} {
-		info, err := os.Lstat(dir)
-		if errors.Is(err, os.ErrNotExist) {
-			continue
-		}
-		if err != nil || !info.IsDir() || isReparsePoint(info) {
-			return fmt.Errorf("unsafe backlog JSONL directory %q", dir)
-		}
-		entries, err := os.ReadDir(dir)
-		if err != nil {
-			return err
-		}
-		for _, entry := range entries {
-			if !strings.EqualFold(filepath.Ext(entry.Name()), ".jsonl") {
-				continue
+// Backlog files outside Git's status still belong to the leaf observation set.
+func addLeafBacklogPaths(workspace string, snapshot *LeafDispatchSnapshot) error {
+	for _, name := range backlogroot.CandidateNames {
+		dir := filepath.Join(workspace, name)
+		err := filepath.WalkDir(dir, func(full string, entry os.DirEntry, err error) error {
+			if full == dir {
+				if errors.Is(err, os.ErrNotExist) {
+					return nil
+				}
+				if err != nil || !entry.IsDir() || backlogroot.IsSymlinkOrReparsePoint(full) {
+					return fmt.Errorf("unsafe backlog observation directory %q: %v", dir, err)
+				}
 			}
-			full := filepath.Join(dir, entry.Name())
-			info, err := os.Lstat(full)
-			if err != nil || !info.Mode().IsRegular() || isReparsePoint(info) {
-				return fmt.Errorf("unsafe backlog JSONL file %q", full)
+			if err != nil {
+				return err
 			}
 			rel, err := filepath.Rel(workspace, full)
 			rel = filepath.ToSlash(rel)
 			if err != nil || !validLeafPath(rel) {
-				return fmt.Errorf("invalid backlog JSONL path %q", full)
+				return fmt.Errorf("invalid backlog observation path %q", full)
 			}
 			if _, exists := snapshot.Paths[rel]; !exists {
 				snapshot.Paths[rel] = LeafPathState{StatusCode: "!!"}
 			}
+			return nil
+		})
+		if err != nil {
+			return err
 		}
 	}
 	return nil

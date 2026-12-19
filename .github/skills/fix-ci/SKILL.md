@@ -368,7 +368,7 @@ each CI check that remains unresolved:
 2. After each creation, re-read the created item to confirm it persisted.
 3. Append the defect item IDs to the halt report surfaced to the operator.
 
-When no backlog tool is installed, append each defect to
+When no backlog tool is installed (`backlog.tool: none`), append each defect to
 `.backlogit/queue/.stash.md` using the format:
 `- [{YYYY-MM-DD}] **CI defect**: {check_name} unresolved — PR: {pr_url}`.
 

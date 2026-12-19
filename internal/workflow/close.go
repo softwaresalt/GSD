@@ -5,13 +5,17 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 
+	"gopkg.in/yaml.v3"
+
 	"github.com/softwaresalt/GSD/internal/backlogroot"
 	"github.com/softwaresalt/GSD/internal/docsonlycheck"
 	"github.com/softwaresalt/GSD/internal/gates"
+	"github.com/softwaresalt/GSD/internal/ops"
 	"github.com/softwaresalt/GSD/internal/session"
 	"github.com/softwaresalt/GSD/internal/shipmentclose"
 )
@@ -104,15 +108,12 @@ func runCloseBundleCommand(args []string, local bool, stdout, stderr io.Writer) 
 			return 2
 		}
 	}
-	resolveBinary := shipmentclose.ResolveBacklogitBinaryFunc
-	if local {
-		resolveBinary = shipmentclose.ResolveWorkspaceBacklogit
-	}
-	resolved, err := resolveBinary(workspace)
+	resolved, err := resolveCloseCommandBacklogit(workspace, true)
 	if err != nil {
 		writef(stderr, "resolve backlogit: %v\n", err)
 		return 2
 	}
+
 	mergeSHA := values["--merge-sha"]
 	if mergeSHA == "" {
 		mergeSHA = values["--sha"]
@@ -140,13 +141,51 @@ func runCloseBundleCommand(args []string, local bool, stdout, stderr io.Writer) 
 	if closureMode == "in_branch" && lastCodeAffectingHead == "" {
 		lastCodeAffectingHead = values["--anchor-sha"]
 	}
+	message, author := values["--message"], values["--author"]
+	if !flags["--dry-run"] && !flags["--reanchor-in-branch"] && flags["--allow-cascade"] && (message == "" || author == "") {
+		sha := mergeSHA
+		if closureMode == "in_branch" {
+			sha = lastCodeAffectingHead
+		}
+		commit, err := ResolveCommit(ctx, workspace, sha)
+		if err != nil {
+			writef(stderr, "resolve close commit: %v\n", err)
+			return 2
+		}
+		payload, err := workflowGitOutput(ctx, workspace, "show", "-s", "--format=%s%x00%ae", commit, "--")
+		if err != nil {
+			writef(stderr, "read native close commit subject and author: %v\n", err)
+			return 2
+		}
+		subject, email, ok := strings.Cut(payload, "\x00")
+		if !ok {
+			writeln(stderr, "invalid commit metadata; supply --message and --author")
+			return 2
+		}
+		if message == "" {
+			if strings.TrimSpace(subject) == "" {
+				writeln(stderr, "commit subject is empty; supply --message")
+				return 2
+			}
+			message = subject
+		}
+		if author == "" {
+			if strings.TrimSpace(email) == "" {
+				writeln(stderr, "commit author email is empty; supply --author")
+				return 2
+			}
+			author = email
+		}
+	}
 	opts := shipmentclose.CloseBundleOptions{
 		Workspace: workspace, ShipmentID: shipmentID, FeatureID: featureID, MergeSHA: mergeSHA,
 		ClosureMode: closureMode, LastCodeAffectingHead: lastCodeAffectingHead,
 		PRModeOverride: values["--pr-mode"], TargetRef: values["--target-ref"],
-		Message: values["--message"], Author: values["--author"], OperatorReason: values["--operator-reason"],
+		Message: message, Author: author, OperatorReason: values["--operator-reason"],
 		AllowCascade: flags["--allow-cascade"], RequireCascadeApproval: flags["--require-cascade-approval"],
-		ReanchorInBranch: flags["--reanchor-in-branch"], AllowReanchor: flags["--allow-reanchor"],
+		NativeShipOnly:          local,
+		ApplyLinkedDispositions: true,
+		ReanchorInBranch:        flags["--reanchor-in-branch"], AllowReanchor: flags["--allow-reanchor"],
 		AnchorSHA:        values["--anchor-sha"],
 		DeltaProofPassed: flags["--delta-proof-passed"], ReviewProofPassed: flags["--review-proof-passed"],
 		Resolved: resolved, Timeout: timeout,
@@ -228,6 +267,36 @@ func runCloseBundleCommand(args []string, local bool, stdout, stderr io.Writer) 
 		format = "text"
 	}
 	return emitCloseBundleOutcome(format, outcome, stdout, stderr)
+}
+
+func resolveCloseCommandBacklogit(workspace string, requireLocal bool) (shipmentclose.ResolvedBinary, error) {
+	if requireLocal {
+		return shipmentclose.ResolveConfiguredWorkspaceBacklogit(workspace)
+	}
+	_, _, err := ops.ReadContainedReviewFile(workspace, filepath.Join(".gsd", "backlog-registry.yaml"), 1<<20)
+	if err == nil {
+		return shipmentclose.ResolveWorkspaceBacklogit(workspace)
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return shipmentclose.ResolvedBinary{}, fmt.Errorf("read close backlog registry: %w", err)
+	}
+	raw, _, err := ops.ReadContainedReviewFile(workspace, filepath.Join(".gsd", "config.yaml"), 1<<20)
+	if err == nil {
+		var config struct {
+			Backlog struct {
+				Tool string `yaml:"tool"`
+			} `yaml:"backlog"`
+		}
+		if err := yaml.Unmarshal(raw, &config); err != nil {
+			return shipmentclose.ResolvedBinary{}, fmt.Errorf("parse close backlog configuration: %w", err)
+		}
+		if config.Backlog.Tool == "backlogit" {
+			return shipmentclose.ResolveWorkspaceBacklogit(workspace)
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return shipmentclose.ResolvedBinary{}, fmt.Errorf("read close backlog configuration: %w", err)
+	}
+	return shipmentclose.ResolveBacklogitBinaryFunc(workspace)
 }
 
 func RunCompactContextCheck(args []string, stdout, stderr io.Writer) int {

@@ -15,6 +15,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/softwaresalt/GSD/internal/backlogexec"
 	"github.com/softwaresalt/GSD/internal/backlogroot"
 	"github.com/softwaresalt/GSD/internal/gates"
 	"github.com/softwaresalt/GSD/internal/ops"
@@ -358,6 +359,28 @@ func workflowPathHasSegment(rel, segment string) bool {
 		}
 	}
 	return false
+}
+
+func isWorkflowIgnoredBacklogitBinary(workspace, rel string) (bool, error) {
+	name := path.Base(rel)
+	if (name != "backlogit" && name != "backlogit.exe") || !slices.Contains(backlogroot.CandidateNames, path.Dir(rel)) {
+		return false, nil
+	}
+	abs, err := ops.ResolveContainedPath(workspace, rel)
+	if err != nil {
+		return false, err
+	}
+	info, err := os.Lstat(filepath.Join(workspace, filepath.FromSlash(rel)))
+	if err != nil || !info.Mode().IsRegular() {
+		return false, err
+	}
+	// Recognized by digest only: a certified build or the workspace-pinned executable. Header sniffing would
+	// exempt any ELF-looking file.
+	pinned := ""
+	if resolved, err := backlogexec.ResolveWorkspaceBacklogit(workspace); err == nil {
+		pinned = resolved.SHA256
+	}
+	return backlogexec.IsEngineBootstrapCopy(abs, pinned)
 }
 
 func isWorkflowRootIgnoredRuntimeArtifact(workspace, rel string) (bool, error) {

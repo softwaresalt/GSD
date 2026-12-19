@@ -110,6 +110,62 @@ func TestCASReadOnlyGuardsAndAbsentNoop(t *testing.T) {
 	}
 }
 
+func TestCASReadOnlyGuardsObserveDriftWithoutWritingBacklogLocks(t *testing.T) {
+	root := t.TempDir()
+	guard := ".backlog/archive/checkpoints/session.json"
+	target := ".gsd/amendment.json"
+	for _, rel := range []string{guard, target} {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(root, rel)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeCASFixture(t, root, guard, []byte("old guard"))
+	expected := sha256.Sum256([]byte("old guard"))
+	var retried bool
+	cfg := CASBackoffConfig{
+		ReadOnlyGuards:        true,
+		AdditionalGuards:      []string{guard},
+		AdditionalGuardSHA256: map[string]string{guard: hex.EncodeToString(expected[:])},
+		Sleep: func(context.Context, time.Duration) error {
+			retried = true
+			return nil
+		},
+		BeforeCheck2: func() {
+			entries, err := os.ReadDir(filepath.Dir(filepath.Join(root, guard)))
+			if err != nil || len(entries) != 1 || entries[0].Name() != filepath.Base(guard) {
+				t.Fatalf("unexpected files beside read-only guard: %v, %v", entries, err)
+			}
+			if _, err := os.Stat(filepath.Join(root, ".gsd", ".amendment.json.lock")); err != nil {
+				t.Fatalf("publication target was not locked: %v", err)
+			}
+			writeCASFixture(t, root, guard, []byte("new guard"))
+		},
+	}
+	_, err := CASWriteWithBackoff(t.Context(), root, target, cfg, func(FilePreState) ([]byte, error) {
+		return []byte("would publish"), nil
+	})
+	if err == nil || !retried || !strings.Contains(err.Error(), "does not match the expected bytes") {
+		t.Fatalf("stale guard was not refused: retried=%v, err=%v", retried, err)
+	}
+	if _, err := os.Stat(filepath.Join(root, target)); !os.IsNotExist(err) {
+		t.Fatalf("stale publication target was created: %v", err)
+	}
+	cfg.BeforeCheck2 = nil
+	cfg.AdditionalGuardSHA256 = nil
+	_, err = CASWriteWithBackoff(t.Context(), root, target, cfg, func(pre FilePreState) ([]byte, error) {
+		if pre.Exists {
+			t.Fatal("expected absent publication target")
+		}
+		return nil, ErrCASNoop
+	})
+	if err != nil {
+		t.Fatalf("an absent target cannot be left unchanged: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, target)); !os.IsNotExist(err) {
+		t.Fatalf("no-op created the absent publication target: %v", err)
+	}
+}
+
 func TestCASWriteWithBackoff_ContentionSucceedsWithinThreeRetries(t *testing.T) {
 	defer reportCASStub(t)
 	root, rel := t.TempDir(), t.Name()+".md"

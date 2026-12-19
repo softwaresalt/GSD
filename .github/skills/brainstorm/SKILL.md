@@ -241,8 +241,7 @@ brainstorm requirements doc
   the topic, `description` linking the requirements-artifact path,
   `status: "To Do"`, and
   `labels: ["brainstorm-outcome"]`.
-  When no backlog tool is available
-  (manual backlog mode), append a structured entry to
+  When no backlog tool is installed (`backlog.tool: none`), append a structured entry to
   `.backlogit/queue/.stash.md`
   instead — a bullet carrying the date, topic, the `docs/product-specs`
   requirements-artifact path, and `Status: queued` — mirroring the `.stash.md`

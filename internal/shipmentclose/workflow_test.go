@@ -13,11 +13,21 @@ import (
 	"testing"
 	"time"
 
+	"github.com/softwaresalt/GSD/internal/backlogexec"
 	"github.com/softwaresalt/GSD/internal/gates"
 )
 
 func testResolvedBinary() ResolvedBinary {
 	return ResolvedBinary{Path: "backlogit", SHA256: strings.Repeat("c", 64)}
+}
+
+// The fixtures that stand in for the workspace executable use these digests; they are certified for the
+// platform here so a test must opt out explicitly (an untrusted digest) to exercise the refusal.
+func init() {
+	for _, digest := range []string{strings.Repeat("a", 64), strings.Repeat("c", 64)} {
+		backlogexec.RegisterCertifiedBuildForTest(backlogexec.CloseCommit, digest)
+		backlogexec.RegisterCertifiedBuildForTest(backlogexec.CustomWindowsAMD64Commit, digest)
+	}
 }
 
 // expectField checks an outcome string field: want nil means the field must be unobserved (nil).
@@ -1190,6 +1200,117 @@ func TestRunCascadeClosePersistsFailedSessionTransition(t *testing.T) {
 	}
 }
 
+func TestDetachedCloseWithDispositionsHasNoSideEffects(t *testing.T) {
+	ws := t.TempDir()
+	for _, out := range []CascadeCloseOutcome{
+		RunCascadeClose(RunCascadeCloseOptions{Workspace: ws, Detach: true, ApplyLinkedDispositions: true}),
+		RunCloseBundle(t.Context(), CloseBundleOptions{Workspace: ws, Detach: true, ApplyLinkedDispositions: true}),
+	} {
+		if out.ExitCode != ExitInput || !strings.Contains(out.Message, "detached close") {
+			t.Fatalf("unsupported detached close = %+v", out)
+		}
+	}
+	entries, err := os.ReadDir(ws)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("unsupported close wrote state: %v, %v", entries, err)
+	}
+}
+
+func TestNativeCloseRejectsUncertifiedEngineOrUnreadableBaselineBeforeArchival(t *testing.T) {
+	if !backlogexec.CloseBaselineSupported() {
+		t.Skip("this platform has no certified Backlogit close build")
+	}
+	for _, tt := range []struct {
+		name, want string
+	}{
+		{"version drift", "requires workspace Backlogit"},
+		{"unreadable stash", "preflight backlog evidence"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ws, queue, archive := linkedDeliberationWorkspace(t)
+			execs := stubShip(t, queue, archive)
+			if tt.name == "version drift" {
+				stubProbe(t, probeResult{version: "1.14.0", commit: backlogexec.CloseCommit})
+			} else {
+				stubProbe(t, probeResult{version: backlogexec.CloseVersion, commit: backlogexec.CloseCommit})
+				if err := os.Mkdir(filepath.Join(filepath.Dir(queue), "stash.jsonl"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			result := RunCascadeClose(RunCascadeCloseOptions{
+				Workspace: ws, ShipmentID: "050-S", FeatureID: "050-F",
+				MergeSHA: strings.Repeat("b", 40), Message: "Ship", Author: "ship",
+				Resolved: testResolvedBinary(), Timeout: 60, ApplyLinkedDispositions: true,
+			})
+			if result.ExitCode != ExitInput || !strings.Contains(result.Message, tt.want) || *execs != 0 {
+				t.Fatalf("preflight = %+v, engine invocations = %d", result, *execs)
+			}
+		})
+	}
+}
+
+func TestNativeCloseRefusesAnUncertifiedExecutableBeforeAnyMutation(t *testing.T) {
+	if !backlogexec.CloseBaselineSupported() {
+		t.Skip("this platform has no certified Backlogit close build")
+	}
+	blob := filepath.Join(t.TempDir(), "backlogit")
+	if err := os.WriteFile(blob, []byte("fake bytes, not a Backlogit build"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		name, want, sha string
+		probe           func(string, time.Duration) (string, string, time.Duration, error)
+	}{
+		{"unidentifiable byte blob", "probe workspace Backlogit for close", "c", gates.ProbeBacklogitVersionCLI},
+		{"certified version with an uncertified commit", "requires workspace Backlogit", "c", func(string, time.Duration) (string, string, time.Duration, error) {
+			return backlogexec.CloseVersion, "deadbee", time.Millisecond, nil
+		}},
+		{"certified version and commit with an untrusted digest", "not a certified build", "d", func(string, time.Duration) (string, string, time.Duration, error) {
+			return backlogexec.CloseVersion, backlogexec.CloseCommit, time.Millisecond, nil
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ws, queue, archive := linkedDeliberationWorkspace(t)
+			execs := stubShip(t, queue, archive)
+			orig := gates.ProbeBacklogitVersionFunc
+			t.Cleanup(func() { gates.ProbeBacklogitVersionFunc = orig })
+			gates.ProbeBacklogitVersionFunc = tt.probe
+			resolved := ResolvedBinary{Path: blob, SHA256: strings.Repeat(tt.sha, 64)}
+			out := RunCascadeClose(RunCascadeCloseOptions{
+				Workspace: ws, ShipmentID: "050-S", FeatureID: "050-F", MergeSHA: strings.Repeat("b", 40),
+				Message: "Ship", Author: "ship", Resolved: resolved, Timeout: 60, ApplyLinkedDispositions: true,
+			})
+			if out.ExitCode != ExitInput || !strings.Contains(out.Message, tt.want) || *execs != 0 {
+				t.Fatalf("close = %+v, engine invocations = %d", out, *execs)
+			}
+		})
+	}
+}
+
+func TestNativeCloseBundleRefusesOlderPendingEvidenceWithoutReplaying(t *testing.T) {
+	tmp, qDir, aDir := engineProbeWorkspace(t)
+	execs := stubShip(t, qDir, aDir)
+	merge := strings.Repeat("b", 40)
+	first := RunCascadeClose(RunCascadeCloseOptions{
+		Workspace: tmp, ShipmentID: "050-S", FeatureID: "050-F",
+		MergeSHA: merge, Message: "Ship", Author: "ship",
+		Resolved: testResolvedBinary(), Timeout: 60,
+		SessionTransitionFunc: func(context.Context) error { return errors.New("session transition interrupted") },
+	})
+	if first.ExitCode != ExitPostconditionFailed {
+		t.Fatalf("first close = %+v", first)
+	}
+	transitioned := 0
+	out := RunCloseBundle(t.Context(), CloseBundleOptions{
+		Workspace: tmp, ShipmentID: "050-S", FeatureID: "050-F", MergeSHA: merge, NativeShipOnly: true,
+		SessionTransitionFunc: func(context.Context) error { transitioned++; return nil },
+	})
+	if out.ExitCode != ExitPostconditionFailed || !strings.Contains(out.Message, "lacks verified linked dispositions") ||
+		transitioned != 0 || *execs != 1 {
+		t.Fatalf("old evidence was not refused: %+v, session transitions = %d, engine invocations = %d", out, transitioned, *execs)
+	}
+}
+
 func TestRunCascadeCloseRecoversDurableCompleteTransitionWithStaleJournal(t *testing.T) {
 	for _, staleState := range []string{"transition_pending", "spawned"} {
 		t.Run(staleState, func(t *testing.T) {
@@ -1596,6 +1717,36 @@ func TestCorruptOrDualHomedLinkedDeliberationForcesSafeClosePreMutation(t *testi
 			out := RunCascadeClose(RunCascadeCloseOptions{Workspace: tmp, ShipmentID: "050-S", FeatureID: "050-F", MergeSHA: sha, Message: "Ship", Author: "ship", Resolved: testResolvedBinary(), Timeout: 60})
 			assertSafeCloseForced(t, "cascade-close "+kind, out, execs, tmp)
 		})
+	}
+}
+
+func TestLinkedDeliberationBodyDriftHaltsBeforeCascadeInvocation(t *testing.T) {
+	ws, queue, archive := linkedDeliberationWorkspace(t)
+	probe := gates.ProbeBacklogitVersionFunc
+	t.Cleanup(func() { gates.ProbeBacklogitVersionFunc = probe })
+	calls := 0
+	gates.ProbeBacklogitVersionFunc = func(path string, timeout time.Duration) (string, string, time.Duration, error) {
+		calls++
+		if calls == 2 {
+			path := filepath.Join(queue, "100-DL.md")
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, append(raw, []byte("\nDecision text changed without changing status.\n")...), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return probe(path, timeout)
+	}
+	execs := stubShip(t, queue, archive)
+	out := RunCascadeClose(RunCascadeCloseOptions{
+		Workspace: ws, ShipmentID: "050-S", FeatureID: "050-F",
+		MergeSHA: strings.Repeat("b", 40), Message: "Ship", Author: "ship",
+		Resolved: testResolvedBinary(), Timeout: 60,
+	})
+	if calls != 2 || out.ExitCode != ExitRevalidationDrift || *execs != 0 {
+		t.Fatalf("body drift did not block the engine: probes=%d execs=%d outcome=%+v", calls, *execs, out)
 	}
 }
 

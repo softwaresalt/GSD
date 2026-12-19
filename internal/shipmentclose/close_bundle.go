@@ -16,6 +16,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/softwaresalt/GSD/internal/backlogexec"
 	"github.com/softwaresalt/GSD/internal/backlogroot"
 	"github.com/softwaresalt/GSD/internal/gates"
 	"github.com/softwaresalt/GSD/internal/ops"
@@ -31,41 +32,43 @@ const (
 
 // CloseBundleOptions configures the approval-gated close bundle.
 type CloseBundleOptions struct {
-	Workspace              string
-	WorkspaceRoot          string
-	ShipmentID             string
-	FeatureID              string
-	MergeSHA               string
-	ClosureMode            string
-	LastCodeAffectingHead  string
-	PRModeOverride         string
-	TargetRef              string
-	Message                string
-	Author                 string
-	OperatorReason         string
-	AllowCascade           bool
-	RequireCascadeApproval bool
-	ReanchorInBranch       bool
-	AllowReanchor          bool
-	AnchorSHA              string
-	OldAnchorSHA           string
-	PreviousAnchorSHA      string
-	DeltaProofPassed       bool
-	DeltaTestPassed        bool
-	ReviewProofPassed      bool
-	ReviewPassed           bool
-	Resolved               ResolvedBinary
-	Timeout                int
-	CallerWaitSeconds      *int
-	Detach                 bool
-	DryRun                 bool
-	Classification         *gates.CascadeEligibilityResult
-	SelectClosePath        func(gates.CascadeEligibilityResult) gates.ClosePathSelection
-	Exec                   func(context.Context, ops.ExecSpec) (ops.ExecResult, error)
-	VerifyBinary           func(string, string) error
-	VerifyAfterEach        func(int) error
-	SessionTransitionFunc  func(context.Context) error
-	RunID                  string
+	Workspace               string
+	WorkspaceRoot           string
+	ShipmentID              string
+	FeatureID               string
+	MergeSHA                string
+	ClosureMode             string
+	LastCodeAffectingHead   string
+	PRModeOverride          string
+	TargetRef               string
+	Message                 string
+	Author                  string
+	OperatorReason          string
+	AllowCascade            bool
+	RequireCascadeApproval  bool
+	NativeShipOnly          bool
+	ApplyLinkedDispositions bool
+	ReanchorInBranch        bool
+	AllowReanchor           bool
+	AnchorSHA               string
+	OldAnchorSHA            string
+	PreviousAnchorSHA       string
+	DeltaProofPassed        bool
+	DeltaTestPassed         bool
+	ReviewProofPassed       bool
+	ReviewPassed            bool
+	Resolved                ResolvedBinary
+	Timeout                 int
+	CallerWaitSeconds       *int
+	Detach                  bool
+	DryRun                  bool
+	Classification          *gates.CascadeEligibilityResult
+	SelectClosePath         func(gates.CascadeEligibilityResult) gates.ClosePathSelection
+	Exec                    func(context.Context, ops.ExecSpec) (ops.ExecResult, error)
+	VerifyBinary            func(string, string) error
+	VerifyAfterEach         func(int) error
+	SessionTransitionFunc   func(context.Context) error
+	RunID                   string
 }
 
 // RunCloseBundleOptions is retained as the operation-oriented alias used by callers.
@@ -116,6 +119,10 @@ func RunCloseBundle(ctx context.Context, opts CloseBundleOptions) CascadeCloseOu
 		return closeBundleFailure(ExitInput, err)
 	}
 	opts.Workspace = workspace
+	opts.ApplyLinkedDispositions = opts.ApplyLinkedDispositions || opts.NativeShipOnly
+	if opts.Detach && opts.ApplyLinkedDispositions {
+		return closeBundleFailure(ExitInput, errors.New("detached close does not support linked deliberation dispositions"))
+	}
 	if err := validateCascadeIdentifiers(opts.ShipmentID, opts.FeatureID, "", false); err != nil {
 		return closeBundleFailure(ExitInput, err)
 	}
@@ -153,8 +160,45 @@ func RunCloseBundle(ctx context.Context, opts CloseBundleOptions) CascadeCloseOu
 		return reanchorCloseBundle(ctx, opts)
 	}
 	if !opts.DryRun {
-		if outcome, handled := resumePendingSafeCloseTransition(ctx, opts); handled {
-			return outcome
+		if !opts.ApplyLinkedDispositions {
+			if outcome, handled := resumePendingSafeCloseTransition(ctx, opts); handled {
+				return outcome
+			}
+		}
+		if opts.ApplyLinkedDispositions {
+			path, err := BuildEvidencePath(opts.Workspace, opts.ShipmentID, opts.FeatureID)
+			if err != nil {
+				return closeBundleFailure(ExitInput, err)
+			}
+			record, _, exists, err := ReadAndVerifyPairEvidenceRecord(path, opts.ShipmentID, opts.FeatureID)
+			if exists && err != nil {
+				return closeBundleFailure(ExitLocked, err)
+			}
+			if exists && record["phase"] == "invoking" {
+				return operatorRecoveryRequired(path)
+			}
+			if exists && (hasRecoverableCascadeTransition(record) || hasPendingNativeDispositions(record) ||
+				record["phase"] == "post_close" && record["selected_close_path"] == gates.ClosePathSafeClose) {
+				runID, _ := record["run_id"].(string)
+				lock, err := AcquirePairLock(opts.Workspace, opts.ShipmentID, opts.FeatureID, opts.RunID, "cascade_session_recovery:"+runID)
+				if err != nil {
+					code, message := pairLockFailure(err)
+					return closeBundleFailure(code, errors.New(message))
+				}
+				defer lock.Release()
+				record, _, exists, err := ReadAndVerifyPairEvidenceRecord(path, opts.ShipmentID, opts.FeatureID)
+				if err != nil || !exists || record["run_id"] != runID {
+					return closeBundleFailure(ExitLocked, errors.New("recoverable cascade evidence changed while acquiring the pair lock"))
+				}
+				if hasPendingNativeDispositions(record) {
+					return resumeNativeDispositions(ctx, opts, path, record)
+				}
+				return resumePendingCascadeTransition(RunCascadeCloseOptions{
+					Workspace: opts.Workspace, ShipmentID: opts.ShipmentID, FeatureID: opts.FeatureID,
+					MergeSHA: opts.MergeSHA, ClosureMode: opts.ClosureMode, LastCodeAffectingHead: opts.LastCodeAffectingHead,
+					SessionTransitionFunc: opts.SessionTransitionFunc, ApplyLinkedDispositions: true,
+				}, path, record)
+			}
 		}
 	}
 	if err := verifyCloseBundleAdmission(opts); err != nil {
@@ -162,17 +206,55 @@ func RunCloseBundle(ctx context.Context, opts CloseBundleOptions) CascadeCloseOu
 	}
 
 	classification := classifyCloseBundle(opts)
-	selection := classifyCloseSelection(ctx, opts, classification)
-
-	if selection.SelectedClosePath == gates.ClosePathCascade && !opts.AllowCascade {
-		if opts.RequireCascadeApproval {
-			return CascadeCloseOutcome{
-				ExitCode:          ExitInput,
-				Message:           "CASCADE_APPROVAL_REQUIRED: --allow-cascade and --operator-reason are required",
-				PhaseWritten:      strPtr("pre_close"),
-				SelectedClosePath: strPtr(gates.ClosePathCascade),
-				Failures:          []string{"CASCADE_APPROVAL_REQUIRED: --allow-cascade and --operator-reason are required"},
+	var selection gates.ClosePathSelection
+	if opts.ApplyLinkedDispositions {
+		resolved, err := resolveCloseBundleBinary(opts.Workspace, opts.Resolved, true)
+		if err != nil {
+			return closeBundleFailure(ExitInput, err)
+		}
+		verify := opts.VerifyBinary
+		if verify == nil {
+			verify = VerifyBinarySHA256Func
+		}
+		if err := verify(resolved.Path, resolved.SHA256); err != nil {
+			return closeBundleFailure(ExitInput, err)
+		}
+		versionCtx, cancel := context.WithTimeout(ctx, engineProbeTimeout)
+		engine, err := probeCloseBundleEngine(versionCtx, opts, resolved)
+		cancel()
+		if err == nil {
+			err = backlogexec.VerifyCloseBuild(engine.Version, engine.Commit, resolved.SHA256)
+		}
+		if err != nil {
+			return closeBundleFailure(ExitInput, err)
+		}
+		opts.Resolved = resolved
+		selection = gates.SelectClosePath(classifierVerdictOf(classification), classification.ReasonCode, engine)
+		plan := gates.ComputeLinkedDeliberationDisposition(opts.Workspace, opts.ShipmentID, selection.EngineVerdict, "")
+		selection, _ = enforceLinkedDeliberationGate(selection, plan)
+		if opts.NativeShipOnly && selection.SelectedClosePath != gates.ClosePathCascade {
+			return closeBundleFailureAt(ExitInput, fmt.Sprintf(
+				"native Backlogit close requires verified cascade eligibility (%s); no shipment or member was changed", selection.ReasonCode), "pre_close")
+		}
+		if opts.DryRun && selection.SelectedClosePath == gates.ClosePathCascade {
+			root, err := backlogroot.Resolve(opts.Workspace, nil)
+			if err != nil {
+				return closeBundleFailure(ExitInput, err)
 			}
+			preflightCtx, cancel := context.WithTimeout(ctx, engineProbeTimeout)
+			_, err = preflightNativeDispositions(preflightCtx, root, plan, classification.ManifestItemIDs, resolved.SHA256)
+			cancel()
+			if err != nil {
+				return closeBundleFailure(ExitInput, fmt.Errorf("preflight backlog evidence before archival: %w", err))
+			}
+		}
+	} else {
+		selection = classifyCloseSelection(ctx, opts, classification)
+	}
+
+	if selection.SelectedClosePath == gates.ClosePathCascade && !opts.AllowCascade && (!opts.ApplyLinkedDispositions || !opts.DryRun) {
+		if opts.NativeShipOnly || opts.RequireCascadeApproval || opts.ApplyLinkedDispositions {
+			return cascadeApprovalRequired("CASCADE_APPROVAL_REQUIRED: --allow-cascade and --operator-reason are required")
 		}
 		selection.SelectedClosePath = gates.ClosePathSafeClose
 		if selection.ReasonCode == "" {
@@ -180,6 +262,9 @@ func RunCloseBundle(ctx context.Context, opts CloseBundleOptions) CascadeCloseOu
 		}
 	}
 	if opts.DryRun {
+		if selection.SelectedClosePath == gates.ClosePathSafeClose && opts.ApplyLinkedDispositions {
+			return unsupportedNativeSafeClose()
+		}
 		if selection.SelectedClosePath == gates.ClosePathSafeClose && opts.Classification == nil {
 			if err := verifySafeCloseEligibility(gates.ResolveBacklogStorageRoot(opts.Workspace, nil), opts.ShipmentID, classification.ManifestItemIDs); err != nil {
 				return closeBundleFailure(ExitInput, err)
@@ -193,30 +278,68 @@ func RunCloseBundle(ctx context.Context, opts CloseBundleOptions) CascadeCloseOu
 	}
 	if selection.SelectedClosePath == gates.ClosePathCascade {
 		if strings.TrimSpace(opts.OperatorReason) == "" {
-			return closeBundleFailureAt(ExitInput, "CASCADE_APPROVAL_REQUIRED: --operator-reason is required with --allow-cascade", "pre_close")
+			return cascadeApprovalRequired("CASCADE_APPROVAL_REQUIRED: --operator-reason is required with --allow-cascade")
 		}
 		if err := appendCloseBundleAudit(opts, "cascade"); err != nil {
 			return closeBundleFailure(ExitInput, err)
 		}
 		return RunCascadeClose(RunCascadeCloseOptions{
-			Workspace:             opts.Workspace,
-			ShipmentID:            opts.ShipmentID,
-			FeatureID:             opts.FeatureID,
-			MergeSHA:              opts.MergeSHA,
-			ClosureMode:           opts.ClosureMode,
-			LastCodeAffectingHead: opts.LastCodeAffectingHead,
-			Message:               opts.Message,
-			Author:                opts.Author,
-			Resolved:              opts.Resolved,
-			Timeout:               opts.Timeout,
-			CallerWaitSeconds:     opts.CallerWaitSeconds,
-			Detach:                opts.Detach,
-			SessionTransitionFunc: opts.SessionTransitionFunc,
-			RunID:                 opts.RunID,
+			Workspace:               opts.Workspace,
+			ShipmentID:              opts.ShipmentID,
+			FeatureID:               opts.FeatureID,
+			MergeSHA:                opts.MergeSHA,
+			ClosureMode:             opts.ClosureMode,
+			LastCodeAffectingHead:   opts.LastCodeAffectingHead,
+			Message:                 opts.Message,
+			Author:                  opts.Author,
+			Resolved:                opts.Resolved,
+			Timeout:                 opts.Timeout,
+			CallerWaitSeconds:       opts.CallerWaitSeconds,
+			Detach:                  opts.Detach,
+			ApplyLinkedDispositions: opts.ApplyLinkedDispositions,
+			SessionTransitionFunc:   opts.SessionTransitionFunc,
+			RunID:                   opts.RunID,
 		})
 	}
 
+	// The supported Backlogit engine requires shipment ship to transition to
+	// shipped. The old sequence of individual archives followed by a generic
+	// move could partially mutate the shipment before that move is rejected.
+	if opts.ApplyLinkedDispositions {
+		return unsupportedNativeSafeClose()
+	}
 	return runSafeCloseBundle(ctx, opts, classification, selection)
+}
+
+// linkedCloseUnprovableGuidance is the operator guidance for a native close whose evidence is still in phase
+// invoking. Recovery refuses these records, so it must not be offered.
+const linkedCloseUnprovableGuidance = "GSD cannot recover this close automatically; inspect the shipment and its linked deliberations with " +
+	"the workspace-local backlogit CLI (.bin/backlogit) and resolve it there; do not retry the close blindly"
+
+// operatorRecoveryRequired refuses a close whose evidence is still in phase invoking: the archival may or may not
+// have run, so completion is never inferred and the shipment command is never replayed blindly.
+func operatorRecoveryRequired(evPath string) CascadeCloseOutcome {
+	message := "OPERATOR_RECOVERY_REQUIRED: existing evidence record is in phase invoking; the close outcome is not provable, " +
+		"so completion was not inferred and the shipment was not replayed; " + linkedCloseUnprovableGuidance
+	return CascadeCloseOutcome{
+		ExitCode: ExitLocked, Message: message, EvidencePath: strPtr(evPath), PhaseWritten: strPtr("invoking"),
+		RecoveryAvailable: boolPtr(false), Failures: []string{message},
+	}
+}
+
+// cascadeApprovalRequired is the nonmutating result for an eligible cascade that lacks explicit approval.
+func cascadeApprovalRequired(message string) CascadeCloseOutcome {
+	return CascadeCloseOutcome{
+		ExitCode:          ExitInput,
+		Message:           message,
+		PhaseWritten:      strPtr("pre_close"),
+		SelectedClosePath: strPtr(gates.ClosePathCascade),
+		Failures:          []string{message},
+	}
+}
+
+func unsupportedNativeSafeClose() CascadeCloseOutcome {
+	return closeBundleFailureAt(ExitInput, "Backlogit cannot safely execute SAFE_CLOSE with a generic shipment move; no changes applied and no cascade was authorized or substituted", "pre_close")
 }
 
 func classifyCloseBundle(opts CloseBundleOptions) gates.CascadeEligibilityResult {
@@ -252,7 +375,7 @@ func classifyCloseSelection(ctx context.Context, opts CloseBundleOptions, classi
 	if opts.SelectClosePath != nil {
 		return opts.SelectClosePath(classification)
 	}
-	resolved, err := resolveCloseBundleBinary(opts.Workspace, opts.Resolved)
+	resolved, err := resolveCloseBundleBinary(opts.Workspace, opts.Resolved, false)
 	engine := gates.EngineSemanticsDecision{EngineVerdict: gates.EngineVerdictUnverified, ProbeSurface: "cli"}
 	if err == nil {
 		verifyBinary := opts.VerifyBinary
@@ -303,7 +426,7 @@ func probeCloseBundleEngine(ctx context.Context, opts CloseBundleOptions, resolv
 }
 
 func runSafeCloseBundle(ctx context.Context, opts CloseBundleOptions, classification gates.CascadeEligibilityResult, selection gates.ClosePathSelection) CascadeCloseOutcome {
-	resolved, err := resolveCloseBundleBinary(opts.Workspace, opts.Resolved)
+	resolved, err := resolveCloseBundleBinary(opts.Workspace, opts.Resolved, false)
 	if err != nil {
 		return closeBundleFailure(ExitInput, err)
 	}
@@ -396,7 +519,7 @@ func runSafeCloseBundle(ctx context.Context, opts CloseBundleOptions, classifica
 	}
 	for _, memberID := range members {
 		operation++
-		argv := []string{resolved.Path, "archive", memberID}
+		argv := []string{resolved.Path, "archive", memberID, "--no-update-check"}
 		result, execErr := runCloseBundleExec(ctx, execFn, opts.Workspace, resolved.Path, argv)
 		if execErr != nil || result.ExitCode != 0 {
 			return fail(formatExecFailure("archive member", argv, result, execErr))
@@ -406,8 +529,8 @@ func runSafeCloseBundle(ctx context.Context, opts CloseBundleOptions, classifica
 		}
 	}
 	for _, argv := range [][]string{
-		{resolved.Path, "move", opts.ShipmentID, "--status", "shipped"},
-		{resolved.Path, "archive", opts.ShipmentID},
+		{resolved.Path, "move", opts.ShipmentID, "--no-update-check", "--status", "shipped"},
+		{resolved.Path, "archive", opts.ShipmentID, "--no-update-check"},
 	} {
 		operation++
 		result, execErr := runCloseBundleExec(ctx, execFn, opts.Workspace, resolved.Path, argv)
@@ -844,8 +967,11 @@ func suffixDiagnostic(diag string) string {
 	return ": " + diag
 }
 
-func resolveCloseBundleBinary(workspace string, resolved ResolvedBinary) (ResolvedBinary, error) {
+func resolveCloseBundleBinary(workspace string, resolved ResolvedBinary, requireWorkspace bool) (ResolvedBinary, error) {
 	if resolved.Path == "" {
+		if requireWorkspace {
+			return ResolveConfiguredWorkspaceBacklogit(workspace)
+		}
 		return ResolveBacklogitBinaryFunc(workspace)
 	}
 	abs, err := filepath.Abs(resolved.Path)

@@ -1899,6 +1899,10 @@ func reviewGovIdentifierChar(value byte) bool {
 }
 
 func isControlPlaneBacklogPath(roots ReviewProseRootConfig, target string) bool {
+	if reviewGovPathInRoot(target, ".gsd/runtime/reconcile") ||
+		reviewGovPathInRoot(target, ".gsd/checkpoints/amendments") {
+		return true
+	}
 	for _, backlogRoot := range roots.BacklogRoots {
 		controls := []string{
 			path.Join(backlogRoot, "stash.jsonl"),
