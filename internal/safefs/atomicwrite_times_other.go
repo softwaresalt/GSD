@@ -1,6 +1,6 @@
 //go:build !windows && !linux
 
-package ops
+package safefs
 
 import (
 	"fmt"

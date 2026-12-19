@@ -231,7 +231,7 @@ func recordProcessLifecycleEventWithReadback(workspace string, ev ProcessLifecyc
 		if err != nil {
 			return nil, fmt.Errorf("lifecycle telemetry: open log for rotation: %w", err)
 		}
-		if err := inspectRegularSingleLinkFile(srcFile); err != nil {
+		if err := InspectRegularSingleLinkFile(srcFile); err != nil {
 			_ = srcFile.Close()
 			return nil, err
 		}
@@ -244,7 +244,7 @@ func recordProcessLifecycleEventWithReadback(workspace string, ev ProcessLifecyc
 		if err != nil {
 			return nil, fmt.Errorf("%w: open rotated lifecycle log: %v", ErrPathEscape, err)
 		}
-		if err := inspectRegularSingleLinkFile(rotFile); err != nil {
+		if err := InspectRegularSingleLinkFile(rotFile); err != nil {
 			_ = rotFile.Close()
 			return nil, err
 		}
@@ -277,7 +277,7 @@ func recordProcessLifecycleEventWithReadback(workspace string, ev ProcessLifecyc
 	if err != nil {
 		return nil, fmt.Errorf("%w: open lifecycle log: %v", ErrPathEscape, err)
 	}
-	if err := inspectRegularSingleLinkFile(f); err != nil {
+	if err := InspectRegularSingleLinkFile(f); err != nil {
 		_ = f.Close()
 		return nil, err
 	}
@@ -318,7 +318,7 @@ func recordProcessLifecycleEventWithReadback(workspace string, ev ProcessLifecyc
 	if err != nil {
 		return nil, fmt.Errorf("%w: open lifecycle log for readback: %v", ErrPathEscape, err)
 	}
-	if err := inspectRegularSingleLinkFile(rf); err != nil {
+	if err := InspectRegularSingleLinkFile(rf); err != nil {
 		_ = rf.Close()
 		return nil, err
 	}

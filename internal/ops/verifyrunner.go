@@ -20,6 +20,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/softwaresalt/GSD/internal/safefs"
 )
 
 const (
@@ -315,7 +317,7 @@ func readContainedWorktreeLeaf(wsRoot *os.Root, relPath string, maxBytes int64) 
 	if fi.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || isWindowsReparsePointFunc(fi) || !fi.Mode().IsRegular() {
 		return nil, false, fmt.Errorf("%w: non-regular or symlinked worktree leaf %q", ErrPathEscape, relPath)
 	}
-	f, err := openContainedLeafReadOnly(curRoot, leaf)
+	f, err := safefs.OpenContainedLeafReadOnly(curRoot, leaf)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil, false, nil

@@ -1,4 +1,4 @@
-package ops
+package safefs
 
 import (
 	"context"
@@ -36,6 +36,12 @@ func AcquireOSLockFileInRoot(ctx context.Context, dirRoot *os.Root, lockLeaf str
 }
 
 const defaultContainedFileLimit = 1 << 20
+
+// OpenContainedLeafReadOnly opens leaf, a single path component directly under
+// root, read-only using the platform's non-following open semantics.
+func OpenContainedLeafReadOnly(root *os.Root, leaf string) (*os.File, error) {
+	return openContainedLeafReadOnly(root, leaf)
+}
 
 // stampLockOwner replaces the lock file content with fresh diagnostic owner
 // metadata, calling release when that fails so the lock is not leaked.
