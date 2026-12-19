@@ -1,4 +1,4 @@
-package ops
+package procexec
 
 import (
 	"bytes"
@@ -18,6 +18,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/softwaresalt/GSD/internal/safefs"
 )
 
 // TestMain doubles as the helper process: when GSD_OPS_EXEC_HELPER is set the
@@ -328,7 +330,7 @@ func TestExecFixedArgv_UnixPGIDCleanWaitLeavesDescendantUntouched(t *testing.T) 
 		}
 		_ = waitProcessDead(pid, 3*time.Second)
 	})
-	if !IsProcessAlive(pid) {
+	if !safefs.IsProcessAlive(pid) {
 		t.Fatalf("clean-Wait descendant %d was killed despite no cancellation", pid)
 	}
 }
@@ -482,12 +484,12 @@ func readHelperPID(t *testing.T, path string) int {
 func waitProcessDead(pid int, timeout time.Duration) bool {
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
-		if !IsProcessAlive(pid) {
+		if !safefs.IsProcessAlive(pid) {
 			return true
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
-	return !IsProcessAlive(pid)
+	return !safefs.IsProcessAlive(pid)
 }
 
 func TestExecFixedArgv_RejectsExecutableNotOnAllowlist(t *testing.T) {
@@ -714,8 +716,8 @@ func TestExecFixedArgv_RejectsDotDotInDirAfterSymlink(t *testing.T) {
 	dir := work + string(filepath.Separator) + "link" + string(filepath.Separator) + ".."
 	exe := "./tool"
 	_, err := ExecFixedArgv(context.Background(), ExecSpec{Dir: dir, Allowlist: []string{exe}, Argv: []string{exe}})
-	if !errors.Is(err, ErrPathEscape) || errors.Is(err, ErrExecShellForbidden) {
-		t.Fatalf("err = %v, want ErrPathEscape and not ErrExecShellForbidden", err)
+	if !errors.Is(err, safefs.ErrPathEscape) || errors.Is(err, ErrExecShellForbidden) {
+		t.Fatalf("err = %v, want safefs.ErrPathEscape and not ErrExecShellForbidden", err)
 	}
 }
 
@@ -851,8 +853,8 @@ func TestExecFixedArgv_RejectsInvalidOrEscapingWorkingDirectory(t *testing.T) {
 			if err == nil {
 				t.Fatalf("working directory %q accepted (stdout %q)", spec.Dir, res.Stdout)
 			}
-			if tc.wantEscape && !errors.Is(err, ErrPathEscape) {
-				t.Fatalf("err = %v, want ErrPathEscape", err)
+			if tc.wantEscape && !errors.Is(err, safefs.ErrPathEscape) {
+				t.Fatalf("err = %v, want safefs.ErrPathEscape", err)
 			}
 			if len(res.Stdout) != 0 {
 				t.Fatalf("child ran despite invalid working directory: %q", res.Stdout)
@@ -877,8 +879,8 @@ func TestExecFixedArgv_RejectsDotDotAfterSymlinkInWorkingDirectory(t *testing.T)
 	res, err := ExecFixedArgv(context.Background(), ExecSpec{
 		Dir: work + string(filepath.Separator) + "link" + string(filepath.Separator) + "..", Allowlist: []string{exe}, Argv: []string{exe, "ran"}, Env: helperEnv(),
 	})
-	if !errors.Is(err, ErrPathEscape) || len(res.Stdout) != 0 {
-		t.Fatalf("err = %v stdout = %q, want ErrPathEscape and no child", err, res.Stdout)
+	if !errors.Is(err, safefs.ErrPathEscape) || len(res.Stdout) != 0 {
+		t.Fatalf("err = %v stdout = %q, want safefs.ErrPathEscape and no child", err, res.Stdout)
 	}
 }
 
@@ -910,36 +912,12 @@ func TestOpsBoundedReaderAndExecReleaseFileHandles(t *testing.T) {
 	const marker = "234.012-T:TestOpsBoundedReaderAndExecReleaseFileHandles"
 	tmp := t.TempDir()
 
-	validJSON := filepath.Join(tmp, "valid.json")
-	if err := os.WriteFile(validJSON, []byte(`{"ok":true}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	res, err := ReadBoundedJSONAndVerifyClosed(validJSON, BoundedLimits{MaxBytes: 1024, MaxDepth: 16})
-	if err != nil || res.Quarantine != nil {
-		t.Fatalf("%s: ReadBoundedJSONAndVerifyClosed = %+v, %v", marker, res, err)
-	}
-	if err := os.Remove(validJSON); err != nil {
-		t.Fatalf("%s: os.Remove(validJSON) failed: %v", marker, err)
-	}
-
-	oversizedJSON := filepath.Join(tmp, "oversized.json")
-	if err := os.WriteFile(oversizedJSON, []byte(`{"data":"`+strings.Repeat("x", 2048)+`"}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	overRes := ReadBoundedJSON(oversizedJSON, BoundedLimits{MaxBytes: 128, MaxDepth: 16})
-	if overRes.Quarantine == nil || overRes.Quarantine.Reason != QuarantineOversized {
-		t.Fatalf("%s: expected QuarantineOversized, got %+v", marker, overRes)
-	}
-	if err := os.Remove(oversizedJSON); err != nil {
-		t.Fatalf("%s: os.Remove(oversizedJSON) failed (handle leaked): %v", marker, err)
-	}
-
 	shebang := filepath.Join(tmp, "tool-script")
 	if err := os.WriteFile(shebang, []byte("#!/bin/sh\necho hi\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if rerr := rejectScriptExecutable(shebang, shebang); !errors.Is(rerr, ErrExecShellForbidden) {
-		t.Fatalf("%s: rejectScriptExecutable = %v, want ErrExecShellForbidden", marker, rerr)
+	if rerr := RejectScriptExecutable(shebang, shebang); !errors.Is(rerr, ErrExecShellForbidden) {
+		t.Fatalf("%s: RejectScriptExecutable = %v, want ErrExecShellForbidden", marker, rerr)
 	}
 	if err := os.Remove(shebang); err != nil {
 		t.Fatalf("%s: os.Remove(shebang) failed (handle leaked): %v", marker, err)

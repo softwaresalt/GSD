@@ -87,21 +87,27 @@ package.
 | Package | Owns | Does not own |
 |---|---|---|
 | `internal/safefs` | Workspace path containment (`ResolveContainedPath`, `ErrPathEscape`); bounded JSON reads and quarantine records; OS and shared file locks, rooted/pinned leaf opens, stale-lock recovery, and process-liveness checks used by lock recovery; managed-text atomic writes (Go, PowerShell, Node, and Python adapters) and durable rename/sync helpers; CAS single- and batch-writes with `ReadOnlyGuards`, `PublishOrder`, backoff, and rollback. Platform files (`*_unix.go`, `*_windows.go`, `atomicwrite_times_*.go`) and their tests live here. | Operation contracts, the registry, MCP/CLI projection, subprocess execution. |
-| `internal/ops` | Operation contracts and parameter validation (`types.go`), registry and projection (`registry.go`), MCP and git-read transport adapters (`mcp.go`, `gitops_mcp.go`), the process lifecycle log, the capability-health cache, and subprocess execution (`exec*.go`, `verifyrunner*.go`, `sleepinhibit*.go`). | The file, path, lock, atomic-write, and CAS algorithms. |
+| `internal/procexec` | The fixed-argv executor, executable allowlisting, shell-interpreter refusal, working-directory containment, environment and cancellation behavior, bounded output, and platform process-tree supervision for `ExecFixedArgv`, including its Windows job-object helpers. | Operation contracts, verification receipts and vacuous-run policy, the verification runner, sleep inhibition, and storage algorithms. |
+| `internal/ops` | Operation contracts and parameter validation (`types.go`), registry and projection (`registry.go`), MCP and git-read transport adapters (`mcp.go`, `gitops_mcp.go`), the process lifecycle log, the capability-health cache, the verification runner and receipts (`verifyrunner*.go`), and sleep inhibition (`sleepinhibit*.go`). | The file, path, lock, atomic-write, and CAS algorithms; the fixed-argv process executor. |
 
 Dependency direction:
 
 ```text
 cli, gates, workflow, review, shipmentclose, checkpoint, ...
-        |                  \
-        v                   v
-  internal/ops  ------>  internal/safefs  ------>  internal/backlogroot (leaf)
- (registry, transport,   (containment, locks,        standard library, x/sys
-  exec/verify runner)     atomic write, CAS)
+                         |
+                         v
+                   internal/ops
+                    /         \
+                   v           v
+         internal/procexec -> internal/safefs -> internal/backlogroot (leaf)
+         (fixed-argv exec)    (containment, locks, standard library, x/sys
+                               atomic write, CAS)
 ```
 
 `internal/safefs` imports only the standard library, `golang.org/x/sys`, and the
-leaf `internal/backlogroot`; `TestImportsStayBelowDomainPackages` enforces this.
+leaf `internal/backlogroot`; `internal/procexec` imports only the standard library,
+`golang.org/x/sys`, and `internal/safefs`. Their layering tests enforce these
+boundaries.
 Domain packages may import `internal/safefs` directly. The existing
 `ops.X` call sites keep compiling through `internal/ops/safefs_compat.go`, a
 thin facade of type aliases and delegating wrappers. Its sentinel errors are
@@ -109,11 +115,14 @@ the same values as in `internal/safefs`, so `errors.Is` and `errors.As` behave
 identically through either import path. New code should import `internal/safefs`
 directly; the facade is a compatibility surface, not a second implementation.
 
-Subprocess execution and the verification runner remain in `internal/ops` and
-are the next separable slice. `internal/safefs` still carries two process
-primitives that shipped inside the lock files: `IsProcessAlive`, which stale-lock
-recovery needs, and `FindDescendantPIDs`, which is only used by tests. The
-process-runner extraction should decide their final owner.
+The fixed-argv subprocess executor now lives in `internal/procexec`; the
+verification runner and sleep-inhibition implementation remain in `internal/ops`.
+Existing callers keep compiling through the thin `internal/ops/exec_compat.go`
+facade, which aliases types and the shared output-limit constant, preserves the
+same sentinel values, and delegates `ExecFixedArgv`. Like `safefs_compat.go`, this
+facade is a compatibility surface to remove incrementally as callers migrate.
+`internal/safefs` still carries `IsProcessAlive` and `FindDescendantPIDs` for
+lock recovery and the question of their final owner remains open.
 
 ## Boundaries and Deferrals
 

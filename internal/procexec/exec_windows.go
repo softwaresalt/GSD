@@ -1,6 +1,6 @@
 //go:build windows
 
-package ops
+package procexec
 
 import (
 	"context"
@@ -97,7 +97,7 @@ func runFixedArgvWindowsJob(runCtx context.Context, cmd *exec.Cmd) error {
 	if err := runCtx.Err(); err != nil {
 		return errors.Join(err, terminateAndReapExecJob(job, cmd), closeProcess())
 	}
-	if err := resumeSuspendedProcess(procHandle); err != nil {
+	if err := ResumeSuspendedProcess(procHandle); err != nil {
 		resumeErr := fmt.Errorf("resume child: %w", err)
 		return errors.Join(resumeErr, terminateAndReapExecJob(job, cmd), closeProcess())
 	}
@@ -142,7 +142,7 @@ func waitExecJobQuiescent(job windows.Handle, timeout time.Duration) error {
 	var lastActive uint32
 	var lastErr error
 	for time.Now().Before(deadline) {
-		var acct jobObjectBasicAccountingInformation
+		var acct JobObjectBasicAccountingInformation
 		var returnLength uint32
 		lastErr = windows.QueryInformationJobObject(
 			job,

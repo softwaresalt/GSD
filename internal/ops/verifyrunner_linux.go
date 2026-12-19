@@ -20,6 +20,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/softwaresalt/GSD/internal/procexec"
 	"golang.org/x/sys/unix"
 )
 
@@ -331,7 +332,7 @@ func runVerifySubreaperHelperMain() int {
 
 	limit := req.MaxOutputBytes
 	if limit <= 0 {
-		limit = DefaultMaxExecOutputBytes
+		limit = procexec.DefaultMaxExecOutputBytes
 	}
 	pCtx, pCancel := context.WithCancel(context.Background())
 	defer pCancel()
@@ -538,9 +539,9 @@ func runLinuxSubreaperSupervisedFixedArgv(runCtx context.Context, spec Verificat
 	if resp.Overflow {
 		limit := spec.MaxOutputBytes
 		if limit <= 0 {
-			limit = DefaultMaxExecOutputBytes
+			limit = procexec.DefaultMaxExecOutputBytes
 		}
-		return res, fmt.Errorf("%w: limit %d bytes", ErrExecOutputTooLarge, limit)
+		return res, fmt.Errorf("%w: limit %d bytes", procexec.ErrExecOutputTooLarge, limit)
 	}
 	if runCtx.Err() != nil {
 		return res, runCtx.Err()
