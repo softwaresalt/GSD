@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -14,6 +15,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/softwaresalt/GSD/internal/backlogexec"
 	"github.com/softwaresalt/GSD/internal/backlogroot"
 	"github.com/softwaresalt/GSD/internal/gates"
 )
@@ -124,7 +126,8 @@ func nativeEffectIDs(plan gates.DispositionPlanResult, members []string) []strin
 // shared-memory sidecars, the hook queue, and its lock directory. The per-item history logs/<id>.jsonl of the
 // shipment, its members and the linked deliberations are also engine-written, so they are skipped for those
 // IDs only. Every other file under the backlog root is a protected record and is bound by the baseline; the
-// stash stores are bound by the stash observation instead.
+// stash stores are bound by the stash observation instead. The bootstrap engine copy at the root is skipped by
+// isEngineBootstrapBinary.
 var (
 	backlogEngineRuntimeFiles = map[string]bool{
 		"backlogit.db": true, "backlogit.db-wal": true, "backlogit.db-shm": true, "hooks_queue.jsonl": true,
@@ -184,6 +187,15 @@ func captureDispositionBaseline(ctx context.Context, root string, effects []stri
 		if err != nil {
 			return err
 		}
+		if info.Mode().IsRegular() {
+			bootstrap, err := isEngineBootstrapBinary(path, rel)
+			if err != nil {
+				return err
+			}
+			if bootstrap {
+				return nil
+			}
+		}
 		if info.Size() > maxBaselineFileBytes {
 			return backlogSizeUnsupported("%s holds %d bytes; the supported maximum for one protected file is %d", rel, info.Size(), maxBaselineFileBytes)
 		}
@@ -215,6 +227,40 @@ func captureDispositionBaseline(ctx context.Context, root string, effects []stri
 		files[file.rel] = digest
 	}
 	return files, nil
+}
+
+// isEngineBootstrapBinary recognizes the copy of the engine that the published Backlogit build installs
+// beside its data at init: the certified Windows build by digest, the Linux build by its ELF header. It is an
+// executable, not a protected record, and exceeds the per-record size bound.
+func isEngineBootstrapBinary(path, rel string) (bool, error) {
+	switch rel {
+	case "backlogit.exe":
+		f, err := os.Open(path)
+		if err != nil {
+			return false, err
+		}
+		defer f.Close()
+		h := sha256.New()
+		if _, err := io.Copy(h, f); err != nil {
+			return false, err
+		}
+		return hex.EncodeToString(h.Sum(nil)) == backlogexec.PublishedWindowsAMD64SHA256, nil
+	case "backlogit":
+		f, err := os.Open(path)
+		if err != nil {
+			return false, err
+		}
+		defer f.Close()
+		var magic [4]byte
+		if _, err := io.ReadFull(f, magic[:]); err != nil {
+			if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+				return false, nil
+			}
+			return false, err
+		}
+		return string(magic[:]) == "\x7fELF", nil
+	}
+	return false, nil
 }
 
 func hashContainedFile(root *os.Root, rel string) (string, error) {

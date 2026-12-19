@@ -212,8 +212,10 @@ and every protected file under the backlog root (config, templates,
 checkpoints, reconcile and history records) to digests, and after it accepts
 only the manifest-linked effects. The only writes tolerated are the engine's
 own runtime state: `backlogit.db` with its `-wal`/`-shm` sidecars,
-`hooks_queue.jsonl`, the `.locks/` directory, and `logs/<id>.jsonl` for the
-shipment, its members, and the linked deliberations. Verification cost is
+`hooks_queue.jsonl`, the `.locks/` directory, `logs/<id>.jsonl` for the
+shipment, its members, and the linked deliberations, and the bootstrap copy of
+the published engine (`backlogit` on Linux, `backlogit.exe` on Windows) that
+Backlogit installs beside its data. Verification cost is
 bounded: a backlog of more than 2500 protected files or 64 MiB, or more than 18
 linked dispositions, is refused at preflight, before any mutation, with
 `BACKLOG_SIZE_UNSUPPORTED` naming the measured and allowed values; no timeout is
@@ -229,6 +231,15 @@ preview recovery and confirm the old Backlogit child has exited before
 releasing that lock. Evidence still in phase `invoking` cannot prove whether
 archival ran, so a rerun is refused with `OPERATOR_RECOVERY_REQUIRED`; use
 `gsd shipment cascade-close --recover`.
+
+To run the real-engine close tests (both commands, end to end) locally, point
+`GSD_TEST_BACKLOGIT` at the published `v1.13.0` executable for your platform,
+as an absolute path or a path relative to the checkout (for example
+`$env:GSD_TEST_BACKLOGIT='.gsd/runtime/fixtures/backlogit.exe'`), then run
+`go test ./internal/cli -run 'TestShipRealBacklogit' -count=1 -v`. The file's
+SHA-256 must match the published build or the tests fail. Without the variable
+they use the checkout's `.bin/backlogit` and skip only when it is absent; CI
+sets `GSD_REQUIRE_PUBLISHED_BACKLOGIT=true`, so a missing fixture fails there.
 
 ## Documentation
 

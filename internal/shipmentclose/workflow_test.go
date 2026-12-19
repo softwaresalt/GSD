@@ -1240,6 +1240,41 @@ func TestNativeCloseRejectsUncertifiedEngineOrUnreadableBaselineBeforeArchival(t
 	}
 }
 
+func TestNativeCloseRefusesAnUncertifiedExecutableBeforeAnyMutation(t *testing.T) {
+	if !backlogexec.CloseBaselineSupported() {
+		t.Skip("this platform has no certified Backlogit close build")
+	}
+	blob := filepath.Join(t.TempDir(), "backlogit")
+	if err := os.WriteFile(blob, []byte("fake bytes, not a Backlogit build"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		name, want string
+		probe      func(string, time.Duration) (string, string, time.Duration, error)
+	}{
+		{"unidentifiable byte blob", "probe workspace Backlogit for close", gates.ProbeBacklogitVersionCLI},
+		{"certified version with an uncertified commit", "requires workspace Backlogit", func(string, time.Duration) (string, string, time.Duration, error) {
+			return backlogexec.CloseVersion, "deadbee", time.Millisecond, nil
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ws, queue, archive := linkedDeliberationWorkspace(t)
+			execs := stubShip(t, queue, archive)
+			orig := gates.ProbeBacklogitVersionFunc
+			t.Cleanup(func() { gates.ProbeBacklogitVersionFunc = orig })
+			gates.ProbeBacklogitVersionFunc = tt.probe
+			resolved := ResolvedBinary{Path: blob, SHA256: strings.Repeat("c", 64)}
+			out := RunCascadeClose(RunCascadeCloseOptions{
+				Workspace: ws, ShipmentID: "050-S", FeatureID: "050-F", MergeSHA: strings.Repeat("b", 40),
+				Message: "Ship", Author: "ship", Resolved: resolved, Timeout: 60, ApplyLinkedDispositions: true,
+			})
+			if out.ExitCode != ExitInput || !strings.Contains(out.Message, tt.want) || *execs != 0 {
+				t.Fatalf("close = %+v, engine invocations = %d", out, *execs)
+			}
+		})
+	}
+}
+
 func TestNativeCloseBundleRefusesOlderPendingEvidenceWithoutReplaying(t *testing.T) {
 	tmp, qDir, aDir := engineProbeWorkspace(t)
 	execs := stubShip(t, qDir, aDir)

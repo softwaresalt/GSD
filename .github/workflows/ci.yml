@@ -132,13 +132,26 @@ jobs:
           chmod +x backlogit
           echo "$PWD" >> "$GITHUB_PATH"
       - name: Run Go vet and test suite
+        shell: bash
         env:
           GSD_TEST_BACKLOGIT: .gsd/runtime/tmp/published-backlogit/backlogit
           GSD_TEST_BACKLOGIT_LEGACY: .gsd/runtime/tmp/published-backlogit/backlogit-legacy
           GSD_REQUIRE_PUBLISHED_BACKLOGIT: 'true'
         run: |
+          set -euo pipefail
           go vet ./...
-          go test -v -count=1 ./...
+          go test -v -count=1 ./... | tee "$RUNNER_TEMP/go-test.log"
+          # The published-engine tests must have run and passed; a skip is a failure.
+          for name in \
+            TestShipRealBacklogitFixture/init \
+            TestShipRealBacklogitFixture/published_upgrade \
+            TestShipRealBacklogitLifecycle/coarse_close \
+            TestShipRealBacklogitLifecycle/close_bundle; do
+            grep -Eq "^[[:space:]]*--- PASS: ${name} \(" "$RUNNER_TEMP/go-test.log" || {
+              echo "::error::${name} did not pass against the published Backlogit fixture"
+              exit 1
+            }
+          done
 
   markdownlint:
     name: markdownlint

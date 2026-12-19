@@ -946,6 +946,61 @@ func TestUnapprovedEligibleCascadeReturnsNonmutatingApprovalRequired(t *testing.
 	}
 }
 
+func TestCloseBundleRefusesAnUncertifiedExecutableBeforeAnyMutation(t *testing.T) {
+	if !backlogexec.CloseBaselineSupported() {
+		t.Skip("this platform has no certified Backlogit close build")
+	}
+	blob := filepath.Join(t.TempDir(), "backlogit")
+	if err := os.WriteFile(blob, []byte("fake bytes, not a Backlogit build"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		name    string
+		version func() ([]byte, error)
+	}{
+		{"unidentifiable byte blob", func() ([]byte, error) { return nil, errors.New("not a Backlogit executable") }},
+		{"certified version with an uncertified commit", func() ([]byte, error) {
+			return []byte(fmt.Sprintf(`{"version":%q,"commit":"deadbee"}`, backlogexec.CloseVersion)), nil
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			workspace := t.TempDir()
+			prepareCloseAdmissionWorkspace(t, workspace, []string{"242.001-T"})
+			var mutations []string
+			exec := func(_ context.Context, spec ops.ExecSpec) (ops.ExecResult, error) {
+				if len(spec.Argv) > 1 && spec.Argv[1] == "version" {
+					stdout, err := tt.version()
+					return ops.ExecResult{Stdout: stdout}, err
+				}
+				mutations = append(mutations, strings.Join(spec.Argv, " "))
+				return ops.ExecResult{ExitCode: 2}, errors.New("uncertified engine reached")
+			}
+			out := RunCloseBundle(context.Background(), CloseBundleOptions{
+				Workspace: workspace, ShipmentID: "242-S", FeatureID: "242-F", MergeSHA: strings.Repeat("a", 40),
+				ApplyLinkedDispositions: true, AllowCascade: true, OperatorReason: "test",
+				Resolved: ResolvedBinary{Path: blob, SHA256: strings.Repeat("a", 64)},
+				Classification: &gates.CascadeEligibilityResult{
+					ShipmentID: "242-S", ManifestItemIDs: []string{"242.001-T"}, EligibleForCascadeShip: true, ReasonCode: "ELIGIBLE",
+				},
+				Exec:         exec,
+				VerifyBinary: func(string, string) error { return nil },
+				SessionTransitionFunc: func(context.Context) error {
+					t.Error("uncertified close transitioned the session")
+					return nil
+				},
+			})
+			if out.ExitCode != ExitInput || len(mutations) != 0 || out.PostconditionVerdict != nil || !strings.Contains(out.Message, "Backlogit") {
+				t.Fatalf("uncertified executable close = %+v, engine mutations = %v", out, mutations)
+			}
+			if evidence, err := BuildEvidencePath(workspace, "242-S", "242-F"); err != nil {
+				t.Fatal(err)
+			} else if _, err := os.Stat(evidence); !os.IsNotExist(err) {
+				t.Fatalf("refused close wrote close evidence: %v", err)
+			}
+		})
+	}
+}
+
 func readCloseTestRecord(t *testing.T, path string) map[string]any {
 	t.Helper()
 	raw, err := os.ReadFile(path)
