@@ -1418,9 +1418,13 @@ func (s *sharedReferenceScanner) readSources(ctx context.Context) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		entries, err := os.ReadDir(filepath.Join(s.root, dir))
-		if err != nil && !os.IsNotExist(err) {
-			s.incomplete = true
+		dirPath := filepath.Join(s.root, dir)
+		entries, err := os.ReadDir(dirPath)
+		if err != nil {
+			_, statErr := os.Stat(dirPath)
+			if statErr == nil || !os.IsNotExist(statErr) {
+				s.incomplete = true
+			}
 		}
 		for _, e := range entries {
 			name := e.Name()
@@ -1469,7 +1473,9 @@ func (s *sharedReferenceScanner) readSources(ctx context.Context) error {
 		}
 		var rec map[string]any
 		ref := fmt.Sprintf("stash-line-%d", i+1)
-		if json.Unmarshal([]byte(line), &rec) == nil {
+		if err := json.Unmarshal([]byte(line), &rec); err != nil {
+			s.incomplete = true
+		} else {
 			if state, ok := rec["state"].(string); ok && state != "" && state != "active" {
 				continue
 			}
@@ -1569,9 +1575,14 @@ func (x *DeliberationReferrerIndex) Referrers(dlID string) ([]string, bool) {
 // LiveDeliberationReferrers returns the sorted IDs of the live items and active stash entries outside
 // closure_scope(shipmentID) that mention dlID, and whether the scan read every source.
 func LiveDeliberationReferrers(root, shipmentID, dlID string) ([]string, bool) {
-	index, _ := NewDeliberationReferrerIndex(context.Background(), root, shipmentID)
+	index, err := newLiveDeliberationReferrerIndex(context.Background(), root, shipmentID)
+	if err != nil || index == nil {
+		return []string{}, false
+	}
 	return index.Referrers(dlID)
 }
+
+var newLiveDeliberationReferrerIndex = NewDeliberationReferrerIndex
 
 // Filesystem seams for ApplyLinkedDeliberationDispositions so tests can inject os.Stat/os.Remove failures
 // platform-neutrally.

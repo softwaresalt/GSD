@@ -509,6 +509,46 @@ func TestNativeCloseArchivalBoundaryIsDurableBeforeAnyFallibleRead(t *testing.T)
 	})
 }
 
+func TestNativeCloseDoesNotFinalizeIncompleteReferrerAudit(t *testing.T) {
+	f := newNativeCloseFixture(t)
+	original := newReferrerIndex
+	t.Cleanup(func() { newReferrerIndex = original })
+	injectIncomplete := false
+	newReferrerIndex = func(ctx context.Context, root, shipment string) (*gates.DeliberationReferrerIndex, error) {
+		if !injectIncomplete {
+			return original(ctx, root, shipment)
+		}
+		bad := filepath.Join(f.queue, "unreadable.md")
+		if err := os.Mkdir(bad, 0o700); err != nil {
+			return nil, err
+		}
+		index, err := original(ctx, root, shipment)
+		removeErr := os.Remove(bad)
+		return index, errors.Join(err, removeErr)
+	}
+	f.afterShip = func() { injectIncomplete = true }
+
+	first := f.closeRun()
+	if first.ExitCode != ExitPostconditionFailed || !strings.Contains(first.Message, "referrer scan") ||
+		!strings.Contains(first.Message, "is incomplete") ||
+		*f.ship != 1 || f.transitions != 0 {
+		t.Fatalf("incomplete audit finalized: %+v, archival calls=%d, transitions=%d", first, *f.ship, f.transitions)
+	}
+	record := loadEvidenceRecordMap(f.evidencePath())
+	audit, _ := record["post_close"].(map[string]any)[nativeDispositionAuditKey].(map[string]any)
+	entries, _ := audit["entries"].([]any)
+	entry, _ := entries[0].(map[string]any)
+	if !hasPendingNativeDispositions(record) || entry["referrer_scan_complete"] != false {
+		t.Fatalf("incomplete audit was not retained as resumable: %+v", record)
+	}
+
+	injectIncomplete = false
+	resumed := f.retry()
+	if resumed.ExitCode != ExitOK || *f.ship != 1 || !reflect.DeepEqual(f.commands, []string{"done", "archive"}) || f.transitions != 1 {
+		t.Fatalf("repaired retry = %+v, archival calls=%d, commands=%v, transitions=%d", resumed, *f.ship, f.commands, f.transitions)
+	}
+}
+
 func TestNativeCloseRetainsPerEntryAuditEvidenceOutsideBacklog(t *testing.T) {
 	for _, tt := range []struct {
 		name      string

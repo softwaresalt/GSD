@@ -272,6 +272,44 @@ func TestLiveDeliberationReferrersNamesEveryLiveReferrer(t *testing.T) {
 	}
 }
 
+func TestLiveDeliberationReferrersReportsIndexFailureAsIncomplete(t *testing.T) {
+	original := newLiveDeliberationReferrerIndex
+	t.Cleanup(func() { newLiveDeliberationReferrerIndex = original })
+	newLiveDeliberationReferrerIndex = func(context.Context, string, string) (*DeliberationReferrerIndex, error) {
+		return nil, errors.New("read malformed backlog source")
+	}
+
+	got, complete := LiveDeliberationReferrers(t.TempDir(), "090-S", "100-DL")
+	if complete || got == nil || len(got) != 0 {
+		t.Fatalf("index failure = %v (complete=%v), want a non-nil incomplete result", got, complete)
+	}
+}
+
+func TestLiveDeliberationReferrersReportsMalformedSourcesIncomplete(t *testing.T) {
+	for _, source := range []string{"queue", "archive", "stash"} {
+		t.Run(source, func(t *testing.T) {
+			f := linkedScenario(t, strongLink, "Body\n")
+			switch source {
+			case "queue", "archive":
+				path := filepath.Join(f.root, source)
+				if err := os.RemoveAll(path); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte("not a directory"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			case "stash":
+				f.stash(`{"id":`)
+			}
+
+			got, complete := LiveDeliberationReferrers(f.root, "090-S", "100-DL")
+			if complete || got == nil {
+				t.Fatalf("%s source = %v (complete=%v), want a non-nil incomplete result", source, got, complete)
+			}
+		})
+	}
+}
+
 func TestSharedReferenceRecheckTreatsArchiveReferrersByDeclaredStatus(t *testing.T) {
 	setup := func() *dlFixture {
 		f := linkedScenario(t, strongLink, "Body\n")

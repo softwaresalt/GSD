@@ -108,7 +108,7 @@ func runCloseBundleCommand(args []string, local bool, stdout, stderr io.Writer) 
 			return 2
 		}
 	}
-	resolved, err := resolveCloseCommandBacklogit(workspace, local)
+	resolved, err := resolveCloseCommandBacklogit(workspace, true)
 	if err != nil {
 		writef(stderr, "resolve backlogit: %v\n", err)
 		return 2
@@ -271,7 +271,7 @@ func runCloseBundleCommand(args []string, local bool, stdout, stderr io.Writer) 
 
 func resolveCloseCommandBacklogit(workspace string, requireLocal bool) (shipmentclose.ResolvedBinary, error) {
 	if requireLocal {
-		return shipmentclose.ResolveWorkspaceBacklogit(workspace)
+		return shipmentclose.ResolveConfiguredWorkspaceBacklogit(workspace)
 	}
 	_, _, err := ops.ReadContainedReviewFile(workspace, filepath.Join(".gsd", "backlog-registry.yaml"), 1<<20)
 	if err == nil {

@@ -208,7 +208,7 @@ func RunCloseBundle(ctx context.Context, opts CloseBundleOptions) CascadeCloseOu
 	classification := classifyCloseBundle(opts)
 	var selection gates.ClosePathSelection
 	if opts.ApplyLinkedDispositions {
-		resolved, err := resolveCloseBundleBinary(opts.Workspace, opts.Resolved)
+		resolved, err := resolveCloseBundleBinary(opts.Workspace, opts.Resolved, true)
 		if err != nil {
 			return closeBundleFailure(ExitInput, err)
 		}
@@ -375,7 +375,7 @@ func classifyCloseSelection(ctx context.Context, opts CloseBundleOptions, classi
 	if opts.SelectClosePath != nil {
 		return opts.SelectClosePath(classification)
 	}
-	resolved, err := resolveCloseBundleBinary(opts.Workspace, opts.Resolved)
+	resolved, err := resolveCloseBundleBinary(opts.Workspace, opts.Resolved, false)
 	engine := gates.EngineSemanticsDecision{EngineVerdict: gates.EngineVerdictUnverified, ProbeSurface: "cli"}
 	if err == nil {
 		verifyBinary := opts.VerifyBinary
@@ -426,7 +426,7 @@ func probeCloseBundleEngine(ctx context.Context, opts CloseBundleOptions, resolv
 }
 
 func runSafeCloseBundle(ctx context.Context, opts CloseBundleOptions, classification gates.CascadeEligibilityResult, selection gates.ClosePathSelection) CascadeCloseOutcome {
-	resolved, err := resolveCloseBundleBinary(opts.Workspace, opts.Resolved)
+	resolved, err := resolveCloseBundleBinary(opts.Workspace, opts.Resolved, false)
 	if err != nil {
 		return closeBundleFailure(ExitInput, err)
 	}
@@ -967,8 +967,11 @@ func suffixDiagnostic(diag string) string {
 	return ": " + diag
 }
 
-func resolveCloseBundleBinary(workspace string, resolved ResolvedBinary) (ResolvedBinary, error) {
+func resolveCloseBundleBinary(workspace string, resolved ResolvedBinary, requireWorkspace bool) (ResolvedBinary, error) {
 	if resolved.Path == "" {
+		if requireWorkspace {
+			return ResolveConfiguredWorkspaceBacklogit(workspace)
+		}
 		return ResolveBacklogitBinaryFunc(workspace)
 	}
 	abs, err := filepath.Abs(resolved.Path)

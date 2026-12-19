@@ -470,10 +470,11 @@ func checkNativeAudit(post map[string]any, p *nativeDispositionProgress) error {
 	}
 	var audit struct {
 		Entries []struct {
-			ID      string   `json:"deliberation_id"`
-			Pre     string   `json:"pre_record_sha256"`
-			Post    string   `json:"post_record_sha256"`
-			Related []string `json:"live_referrer_ids"`
+			ID       string   `json:"deliberation_id"`
+			Pre      string   `json:"pre_record_sha256"`
+			Post     string   `json:"post_record_sha256"`
+			Related  []string `json:"live_referrer_ids"`
+			Complete bool     `json:"referrer_scan_complete"`
 		} `json:"entries"`
 	}
 	if err := json.Unmarshal(raw, &audit); err != nil || len(audit.Entries) != len(p.Plan.Entries) {
@@ -481,6 +482,9 @@ func checkNativeAudit(post map[string]any, p *nativeDispositionProgress) error {
 	}
 	for i, entry := range p.Plan.Entries {
 		got := audit.Entries[i]
+		if !got.Complete {
+			return fmt.Errorf("linked deliberation audit referrer scan for %s is incomplete", entry.DeliberationID)
+		}
 		if got.ID != entry.DeliberationID || got.Related == nil || got.Pre != p.PreDigests[entry.DeliberationID] ||
 			(p.Snapshots[i].RecordSHA256 != "" && got.Post != p.Snapshots[i].RecordSHA256) {
 			return fmt.Errorf("linked deliberation audit evidence for %s does not match the verified disposition", entry.DeliberationID)

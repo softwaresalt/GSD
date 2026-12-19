@@ -23,6 +23,37 @@ type ResolvedBinary struct {
 	SHA256 string `json:"sha256"`
 }
 
+// ResolveConfiguredWorkspaceBacklogit requires explicit workspace Backlogit
+// configuration, then resolves and pins the workspace-owned executable.
+func ResolveConfiguredWorkspaceBacklogit(workspace string) (ResolvedBinary, error) {
+	_, _, err := ops.ReadContainedReviewFile(workspace, filepath.Join(".gsd", "backlog-registry.yaml"), 1<<20)
+	if err == nil {
+		return ResolveWorkspaceBacklogit(workspace)
+	}
+	if !os.IsNotExist(err) {
+		return ResolvedBinary{}, fmt.Errorf("read close backlog registry: %w", err)
+	}
+	raw, _, err := ops.ReadContainedReviewFile(workspace, filepath.Join(".gsd", "config.yaml"), 1<<20)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return ResolvedBinary{}, errors.New("native close requires an explicit workspace Backlogit registry or config")
+		}
+		return ResolvedBinary{}, fmt.Errorf("read close backlog configuration: %w", err)
+	}
+	var config struct {
+		Backlog struct {
+			Tool string `yaml:"tool"`
+		} `yaml:"backlog"`
+	}
+	if err := yaml.Unmarshal(raw, &config); err != nil {
+		return ResolvedBinary{}, fmt.Errorf("parse close backlog configuration: %w", err)
+	}
+	if config.Backlog.Tool != "backlogit" {
+		return ResolvedBinary{}, errors.New("native close requires the workspace Backlogit adapter")
+	}
+	return ResolveWorkspaceBacklogit(workspace)
+}
+
 // ResolveWorkspaceBacklogit finds the configured backlogit binary without a
 // PATH fallback and pins its digest for the delegated operation.
 func ResolveWorkspaceBacklogit(workspace string) (ResolvedBinary, error) {

@@ -49,6 +49,29 @@ func TestResolveWorkspaceBacklogitHasNoGlobalFallback(t *testing.T) {
 	}
 }
 
+func TestResolveConfiguredWorkspaceBacklogitRequiresExplicitAdapter(t *testing.T) {
+	workspace := t.TempDir()
+	writeFile(t, filepath.Join(workspace, ".bin", defaultBinaryName()), "engine")
+	t.Setenv("GSD_BACKLOGIT_BIN", filepath.Join(t.TempDir(), defaultBinaryName()))
+
+	if got, err := ResolveConfiguredWorkspaceBacklogit(workspace); err == nil {
+		t.Fatalf("resolved without workspace configuration: %+v", got)
+	}
+	config := filepath.Join(workspace, ".gsd", "config.yaml")
+	writeFile(t, config, "backlog:\n  tool: backlog-md\n")
+	if got, err := ResolveConfiguredWorkspaceBacklogit(workspace); err == nil {
+		t.Fatalf("resolved non-Backlogit configuration: %+v", got)
+	}
+	writeFile(t, config, "backlog:\n  tool: backlogit\n")
+	got, err := ResolveConfiguredWorkspaceBacklogit(workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if filepath.Base(got.Path) != defaultBinaryName() {
+		t.Fatalf("configured resolution used a non-workspace binary: %+v", got)
+	}
+}
+
 func TestResolveWorkspaceBacklogitRejectsNonBacklogitRegistryAndEscapes(t *testing.T) {
 	workspace := t.TempDir()
 	writeFile(t, filepath.Join(workspace, ".bin", defaultBinaryName()), "engine")

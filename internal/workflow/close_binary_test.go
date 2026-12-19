@@ -35,3 +35,30 @@ func TestCloseUsesRegistryPinnedBacklogitWithoutGlobalFallback(t *testing.T) {
 		t.Fatalf("legacy workspace resolution = %+v, calls=%d, err=%v", got, legacyCalls, err)
 	}
 }
+
+func TestCloseBundleRefusesGlobalBacklogitWithoutWorkspaceConfig(t *testing.T) {
+	ws := t.TempDir()
+	original := shipmentclose.ResolveBacklogitBinaryFunc
+	t.Cleanup(func() { shipmentclose.ResolveBacklogitBinaryFunc = original })
+	fake := filepath.Join(ws, "global", "backlogit.exe")
+	marker := filepath.Join(ws, "global-backlogit-invoked")
+	writeWorkflowHarnessFile(t, ws, filepath.ToSlash(filepath.Join("global", "backlogit.exe")), "fake engine")
+	shipmentclose.ResolveBacklogitBinaryFunc = func(string) (shipmentclose.ResolvedBinary, error) {
+		if err := os.WriteFile(marker, []byte("invoked"), 0o600); err != nil {
+			return shipmentclose.ResolvedBinary{}, err
+		}
+		return shipmentclose.ResolvedBinary{Path: fake, SHA256: strings.Repeat("a", 64)}, nil
+	}
+
+	var stdout, stderr strings.Builder
+	rc := Run([]string{
+		"shipment", "close-bundle", "--workspace", ws,
+		"--shipment", "050-S", "--feature", "050-F", "--dry-run",
+	}, &stdout, &stderr)
+	if rc == 0 || !strings.Contains(stderr.String(), "workspace Backlogit") {
+		t.Fatalf("unconfigured close = rc %d, stdout=%q stderr=%q", rc, stdout.String(), stderr.String())
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("global Backlogit resolver was invoked: %v", err)
+	}
+}

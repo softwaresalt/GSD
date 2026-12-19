@@ -9,3 +9,9 @@ type ResolvedBinary = backlogexec.ResolvedBinary
 func ResolveWorkspaceBacklogit(workspace string) (ResolvedBinary, error) {
 	return backlogexec.ResolveWorkspaceBacklogit(workspace)
 }
+
+// ResolveConfiguredWorkspaceBacklogit requires an explicit workspace
+// Backlogit declaration before resolving the pinned executable.
+func ResolveConfiguredWorkspaceBacklogit(workspace string) (ResolvedBinary, error) {
+	return backlogexec.ResolveConfiguredWorkspaceBacklogit(workspace)
+}
