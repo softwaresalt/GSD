@@ -174,6 +174,9 @@ func RunCloseBundle(ctx context.Context, opts CloseBundleOptions) CascadeCloseOu
 			if exists && err != nil {
 				return closeBundleFailure(ExitLocked, err)
 			}
+			if exists && record["phase"] == "invoking" {
+				return operatorRecoveryRequired(path)
+			}
 			if exists && (hasRecoverableCascadeTransition(record) || hasPendingNativeDispositions(record) ||
 				record["phase"] == "post_close" && record["selected_close_path"] == gates.ClosePathSafeClose) {
 				runID, _ := record["run_id"].(string)
@@ -239,7 +242,7 @@ func RunCloseBundle(ctx context.Context, opts CloseBundleOptions) CascadeCloseOu
 				return closeBundleFailure(ExitInput, err)
 			}
 			preflightCtx, cancel := context.WithTimeout(ctx, engineProbeTimeout)
-			_, _, err = preflightNativeDispositions(preflightCtx, root, plan, classification.ManifestItemIDs)
+			_, err = preflightNativeDispositions(preflightCtx, root, plan, classification.ManifestItemIDs)
 			cancel()
 			if err != nil {
 				return closeBundleFailure(ExitInput, fmt.Errorf("preflight backlog evidence before archival: %w", err))
@@ -250,14 +253,8 @@ func RunCloseBundle(ctx context.Context, opts CloseBundleOptions) CascadeCloseOu
 	}
 
 	if selection.SelectedClosePath == gates.ClosePathCascade && !opts.AllowCascade && (!opts.ApplyLinkedDispositions || !opts.DryRun) {
-		if opts.NativeShipOnly || opts.RequireCascadeApproval {
-			return CascadeCloseOutcome{
-				ExitCode:          ExitInput,
-				Message:           "CASCADE_APPROVAL_REQUIRED: --allow-cascade and --operator-reason are required",
-				PhaseWritten:      strPtr("pre_close"),
-				SelectedClosePath: strPtr(gates.ClosePathCascade),
-				Failures:          []string{"CASCADE_APPROVAL_REQUIRED: --allow-cascade and --operator-reason are required"},
-			}
+		if opts.NativeShipOnly || opts.RequireCascadeApproval || opts.ApplyLinkedDispositions {
+			return cascadeApprovalRequired("CASCADE_APPROVAL_REQUIRED: --allow-cascade and --operator-reason are required")
 		}
 		selection.SelectedClosePath = gates.ClosePathSafeClose
 		if selection.ReasonCode == "" {
@@ -281,7 +278,7 @@ func RunCloseBundle(ctx context.Context, opts CloseBundleOptions) CascadeCloseOu
 	}
 	if selection.SelectedClosePath == gates.ClosePathCascade {
 		if strings.TrimSpace(opts.OperatorReason) == "" {
-			return closeBundleFailureAt(ExitInput, "CASCADE_APPROVAL_REQUIRED: --operator-reason is required with --allow-cascade", "pre_close")
+			return cascadeApprovalRequired("CASCADE_APPROVAL_REQUIRED: --operator-reason is required with --allow-cascade")
 		}
 		if err := appendCloseBundleAudit(opts, "cascade"); err != nil {
 			return closeBundleFailure(ExitInput, err)
@@ -312,6 +309,28 @@ func RunCloseBundle(ctx context.Context, opts CloseBundleOptions) CascadeCloseOu
 		return unsupportedNativeSafeClose()
 	}
 	return runSafeCloseBundle(ctx, opts, classification, selection)
+}
+
+// operatorRecoveryRequired refuses a close whose evidence is still in phase invoking: the archival may or may not
+// have run, so completion is never inferred and the shipment command is never replayed blindly.
+func operatorRecoveryRequired(evPath string) CascadeCloseOutcome {
+	message := "OPERATOR_RECOVERY_REQUIRED: existing evidence record is in phase invoking; whether the shipment archival ran cannot be proven, " +
+		"so completion was not inferred and the shipment was not replayed; run gsd shipment cascade-close --recover"
+	return CascadeCloseOutcome{
+		ExitCode: ExitLocked, Message: message, EvidencePath: strPtr(evPath), PhaseWritten: strPtr("invoking"),
+		RecoveryAvailable: boolPtr(true), Failures: []string{message},
+	}
+}
+
+// cascadeApprovalRequired is the nonmutating result for an eligible cascade that lacks explicit approval.
+func cascadeApprovalRequired(message string) CascadeCloseOutcome {
+	return CascadeCloseOutcome{
+		ExitCode:          ExitInput,
+		Message:           message,
+		PhaseWritten:      strPtr("pre_close"),
+		SelectedClosePath: strPtr(gates.ClosePathCascade),
+		Failures:          []string{message},
+	}
 }
 
 func unsupportedNativeSafeClose() CascadeCloseOutcome {

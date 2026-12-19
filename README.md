@@ -190,7 +190,8 @@ These are workflow aliases, not separate pipelines, over the existing Orchestrat
 `gsd ship close <shipment> --dry-run` previews, without mutation, whether the
 installed engine can close the shipment with a verified cascade. To authorize
 it, rerun with `--allow-cascade --operator-reason "<reason>"`; an eligible
-cascade without that approval is refused with `CASCADE_APPROVAL_REQUIRED`. If
+cascade without that approval is refused, on both commands and without any
+mutation, with the result code `CASCADE_APPROVAL_REQUIRED`. If
 the classifier or engine check cannot prove the path safe, the command refuses
 before changing shipment members. GSD never substitutes a filesystem edit or a
 generic move to `shipped`, and neither command silently converts a safe-close
@@ -206,13 +207,28 @@ plus 15 seconds per candidate, capped at 300 seconds, within the wrapper's
 supervision window. Archival is verified, then linked deliberations are
 dispositioned, and only then is the session finalized.
 
+Before the irreversible call, GSD binds the shipment manifest, the stash links,
+and every protected file under the backlog root (config, templates,
+checkpoints, reconcile and history records) to digests, and after it accepts
+only the manifest-linked effects. The only writes tolerated are the engine's
+own runtime state: `backlogit.db` with its `-wal`/`-shm` sidecars,
+`hooks_queue.jsonl`, the `.locks/` directory, and `logs/<id>.jsonl` for the
+shipment, its members, and the linked deliberations. Verification cost is
+bounded: a backlog of more than 2500 protected files or 64 MiB, or more than 18
+linked dispositions, is refused at preflight, before any mutation, with
+`BACKLOG_SIZE_UNSUPPORTED` naming the measured and allowed values; no timeout is
+raised and no verification is skipped. The per-entry audit record (digests
+before and after each linked deliberation, and its live referrers) is kept in
+the close evidence file under `docs/closure/evidence/`, never in the backlog.
+
 If native close verified shipment archival but stopped during linked
 deliberation work, rerun `gsd ship close` with the same close commit, session,
 and explicit cascade approval. The durable checkpoint resumes only unfinished
 deliberations, never shipment archival. If a crash left a pair lock, first
 preview recovery and confirm the old Backlogit child has exited before
-releasing that lock. A run that stopped before the archival proof was written
-cannot be resumed automatically.
+releasing that lock. Evidence still in phase `invoking` cannot prove whether
+archival ran, so a rerun is refused with `OPERATOR_RECOVERY_REQUIRED`; use
+`gsd shipment cascade-close --recover`.
 
 ## Documentation
 

@@ -1389,6 +1389,7 @@ type sharedReferenceScanner struct {
 type sharedReferenceSource struct {
 	label string
 	id    string
+	ref   string
 	text  string
 }
 
@@ -1424,7 +1425,7 @@ func (s *sharedReferenceScanner) load() {
 		if fm, _, _ := ParseMarkdownFrontmatter(path); fm["artifact_type"] == "shipment" && fm["status"] == "shipped" {
 			continue
 		}
-		s.sources = append(s.sources, sharedReferenceSource{label: "live item " + id, id: id, text: text})
+		s.sources = append(s.sources, sharedReferenceSource{label: "live item " + id, id: id, ref: id, text: text})
 	}
 	raw, err := os.ReadFile(filepath.Join(s.root, "stash.jsonl"))
 	if err != nil {
@@ -1439,12 +1440,19 @@ func (s *sharedReferenceScanner) load() {
 			continue
 		}
 		var rec map[string]any
+		ref := fmt.Sprintf("stash-line-%d", i+1)
 		if json.Unmarshal([]byte(line), &rec) == nil {
 			if state, ok := rec["state"].(string); ok && state != "" && state != "active" {
 				continue
 			}
+			for _, key := range []string{"id", "stash_id"} {
+				if id, ok := rec[key].(string); ok && id != "" {
+					ref = "stash:" + id
+					break
+				}
+			}
 		}
-		s.sources = append(s.sources, sharedReferenceSource{label: fmt.Sprintf("active stash entry (line %d)", i+1), text: line})
+		s.sources = append(s.sources, sharedReferenceSource{label: fmt.Sprintf("active stash entry (line %d)", i+1), ref: ref, text: line})
 	}
 }
 
@@ -1467,6 +1475,27 @@ func (s *sharedReferenceScanner) referencedBy(dlID string) string {
 		}
 	}
 	return ""
+}
+
+// LiveDeliberationReferrers returns the sorted IDs of the live items and active stash entries outside
+// closure_scope(shipmentID) that mention dlID, and whether the scan read every source.
+func LiveDeliberationReferrers(root, shipmentID, dlID string) ([]string, bool) {
+	_, _, shipment := LocateItemFile(root, shipmentID)
+	manifestSet := map[string]bool{}
+	for _, id := range extractShipmentManifestIDs(shipment) {
+		manifestSet[id] = true
+	}
+	refs := &sharedReferenceScanner{root: root, scope: closureScopeSet(shipmentID, manifestSet)}
+	refs.load()
+	re := regexp.MustCompile(`(?:^|[^\w.-])` + regexp.QuoteMeta(dlID) + `(?:$|[^\w-])`)
+	ids := []string{}
+	for _, src := range refs.sources {
+		if src.id != dlID && re.MatchString(src.text) {
+			ids = append(ids, src.ref)
+		}
+	}
+	sort.Strings(ids)
+	return ids, !refs.incomplete
 }
 
 // Filesystem seams for ApplyLinkedDeliberationDispositions so tests can inject os.Stat/os.Remove failures

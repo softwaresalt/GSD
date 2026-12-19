@@ -256,6 +256,44 @@ func TestComputeLinkedDeliberationDispositionSharedReference(t *testing.T) {
 	assertDisposition(t, f.entries("")["100-DL"], LinkedOutcomeArchived, "archived", "transition_and_archive")
 }
 
+func TestLiveDeliberationReferrersNamesEveryLiveReferrer(t *testing.T) {
+	f := linkedScenario(t, strongLink, "Body\n")
+	f.item("queue", "100-DL", "deliberation", "queued", "", "DL\n")
+	f.item("queue", "777-T", "task", "pending", "", "Depends on deliberation 100-DL.\n")
+	f.item("queue", "778-T", "task", "pending", "", "Mentions 1100-DL only.\n")
+	f.stash(`{"id":"AAAA1111","state":"active","text":"revisit 100-DL"}`, `{"id":"BBBB2222","state":"harvested","text":"100-DL"}`)
+
+	got, complete := LiveDeliberationReferrers(f.root, "090-S", "100-DL")
+	if want := []string{"777-T", "stash:AAAA1111"}; !complete || !reflect.DeepEqual(got, want) {
+		t.Fatalf("referrers = %v (complete=%v), want %v", got, complete, want)
+	}
+	if got, _ := LiveDeliberationReferrers(f.root, "090-S", "101-DL"); got == nil || len(got) != 0 {
+		t.Fatalf("an unreferenced deliberation must report an empty, non-nil referrer list: %#v", got)
+	}
+}
+
+func TestObserveNativeStashRecordsManifestLinksAndDigest(t *testing.T) {
+	f := linkedScenario(t, strongLink, "Body\n")
+	f.stash(`{"id":"AAAA1111","state":"active","text":"for 090.001-T"}`, `{"id":"BBBB2222","state":"archived","text":"090.001-T"}`, `{"id":"CCCC3333","text":"unrelated"}`)
+	ids := []string{"090-S", "090.001-T", "100-DL"}
+
+	first, err := ObserveNativeStash(f.root, ids)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"AAAA1111->090.001-T", "BBBB2222->090.001-T@archived"}; !reflect.DeepEqual(first.Links, want) || first.SHA256 == "" {
+		t.Fatalf("observation = %+v, want links %v", first, want)
+	}
+	f.stash(`{"id":"AAAA1111","state":"archived","text":"for 090.001-T"}`, `{"id":"BBBB2222","state":"archived","text":"090.001-T"}`, `{"id":"CCCC3333","text":"unrelated"}`)
+	second, err := ObserveNativeStash(f.root, ids)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.SHA256 == first.SHA256 || !strings.Contains(StashLinkChange(first.Links, second.Links), "AAAA1111->090.001-T@archived") {
+		t.Fatalf("a changed link was not visible: %+v then %+v (%s)", first, second, StashLinkChange(first.Links, second.Links))
+	}
+}
+
 func TestComputeLinkedDeliberationDispositionIncompleteSharedReferenceScanRetains(t *testing.T) {
 	setup := func() *dlFixture {
 		f := linkedScenario(t, strongLink, "Body\n")

@@ -16,9 +16,17 @@ import (
 const (
 	nativeDispositionKey      = "native_dispositions_pending"
 	nativeDispositionFinalKey = "native_dispositions_final"
+	nativeDispositionAuditKey = "linked_deliberation_audit"
+
+	// nativeStateArchivalVerified marks the durable checkpoint written once the shipment archival is verified,
+	// before any later read or recheck can fail.
+	nativeStateArchivalVerified = "archival_verified_dispositions_pending"
+
+	maxAuditReferrerIDs = 32
 )
 
 type nativeDispositionProgress struct {
+	State       string                         `json:"state,omitempty"`
 	Backlog     string                         `json:"backlog"`
 	StashSHA    string                         `json:"stash_sha256"`
 	Next        int                            `json:"next"`
@@ -26,6 +34,8 @@ type nativeDispositionProgress struct {
 	Plan        gates.DispositionPlanResult    `json:"plan"`
 	Snapshots   []gates.NativeDispositionState `json:"snapshots"`
 	BaselineSHA string                         `json:"baseline_sha256"`
+	Effects     []string                       `json:"effects,omitempty"`
+	PreDigests  map[string]string              `json:"pre_digests,omitempty"`
 }
 
 func hasPendingNativeDispositions(record map[string]any) bool {
@@ -38,7 +48,7 @@ func nativeDispositionCandidate(entry gates.DeliberationDispositionEntry) bool {
 	return entry.Action == "transition_and_archive" || entry.Action == "repair_archived_metadata"
 }
 
-func initializeNativeDispositionProgress(ctx context.Context, root string, p *nativeDispositionProgress, record map[string]any) error {
+func initializeNativeDispositionProgress(ctx context.Context, root string, p *nativeDispositionProgress, record map[string]any, cache *baselineCache) error {
 	post, _ := record["post_close"].(map[string]any)
 	bundle, _ := post["bundle"].(map[string]any)
 	raw, err := json.Marshal(bundle["pre_deliberation_snapshots"])
@@ -53,30 +63,41 @@ func initializeNativeDispositionProgress(ctx context.Context, root string, p *na
 	for _, snapshot := range original {
 		expected[snapshot.ItemID] = snapshot.SHA256
 	}
-	stash, err := gates.NativeDispositionStashSHA(root)
+	rawMembers, err := json.Marshal(bundle["pre_member_snapshots"])
 	if err != nil {
 		return err
 	}
-	baseline, err := captureDispositionBaseline(ctx, root)
+	var members []gates.MemberEvidenceSnapshot
+	if err := json.Unmarshal(rawMembers, &members); err != nil {
+		return err
+	}
+	memberIDs := make([]string, 0, len(members))
+	for _, member := range members {
+		memberIDs = append(memberIDs, member.ItemID)
+	}
+	effects := nativeEffectIDs(p.Plan, memberIDs)
+	pre, _ := record["pre_close"].(map[string]any)
+	// The cascade is expected to leave the stash untouched, so the post-cascade stash is verified against the
+	// observation recorded before the irreversible call rather than adopted as a new baseline.
+	want, _ := pre["stash_observation"].(map[string]any)
+	wantSHA, _ := want["sha256"].(string)
+	if wantSHA == "" {
+		return errors.New("the pre-cascade stash observation is missing from the close evidence")
+	}
+	stash, err := gates.ObserveNativeStash(root, effects)
 	if err != nil {
 		return err
 	}
-	if pre, _ := record["pre_close"].(map[string]any); pre["outside_shipment_sha256"] != nil {
-		rawMembers, err := json.Marshal(bundle["pre_member_snapshots"])
-		if err != nil {
-			return err
-		}
-		var members []gates.MemberEvidenceSnapshot
-		if err := json.Unmarshal(rawMembers, &members); err != nil {
-			return err
-		}
-		ids := make([]string, 0, len(members))
-		for _, member := range members {
-			ids = append(ids, member.ItemID)
-		}
-		if dispositionOutsideShipmentSHA(baseline, p.Plan.ShipmentID, ids) != pre["outside_shipment_sha256"] {
-			return errors.New("backlog artifacts outside the shipment changed before disposition")
-		}
+	if stash.SHA256 != wantSHA {
+		return fmt.Errorf("stash changed during the cascade (%s)", gates.StashLinkChange(anyStrings(want["links"]), stash.Links))
+	}
+	baseline, err := captureDispositionBaseline(ctx, root, effects)
+	if err != nil {
+		return err
+	}
+	if pre["outside_shipment_sha256"] != nil &&
+		dispositionOutsideShipmentSHA(baseline, p.Plan.ShipmentID, memberIDs) != pre["outside_shipment_sha256"] {
+		return errors.New("backlog artifacts outside the shipment changed before disposition")
 	}
 	snapshots := make([]gates.NativeDispositionState, len(p.Plan.Entries))
 	for i, entry := range p.Plan.Entries {
@@ -93,7 +114,25 @@ func initializeNativeDispositionProgress(ctx context.Context, root string, p *na
 			}
 		}
 	}
-	p.StashSHA, p.Snapshots, p.BaselineSHA = stash, snapshots, dispositionBaselineSHA(baseline)
+	p.StashSHA, p.Snapshots, p.BaselineSHA = stash.SHA256, snapshots, dispositionBaselineSHA(baseline)
+	cache.store(baseline)
+	p.Effects, p.PreDigests = effects, expected
+	return nil
+}
+
+func anyStrings(value any) []string {
+	switch typed := value.(type) {
+	case []string:
+		return typed
+	case []any:
+		out := make([]string, 0, len(typed))
+		for _, item := range typed {
+			if s, ok := item.(string); ok {
+				out = append(out, s)
+			}
+		}
+		return out
+	}
 	return nil
 }
 
@@ -110,10 +149,6 @@ func finishNativeDispositions(ctx context.Context, opts RunCascadeCloseOptions, 
 		}
 	}
 	runID, _ := record["run_id"].(string)
-	journal, err := LoadJournal(jDir)
-	if err != nil || journal.RunID != runID || journal.State != "spawned" {
-		return failed(errors.New("native disposition journal does not match the verified shipment invocation"))
-	}
 	uninitialized := p.StashSHA == "" && p.BaselineSHA == "" && len(p.Snapshots) == 0 && p.Next == 0 && !p.InFlight
 	if p.Plan.ShipmentID != opts.ShipmentID || p.Backlog != filepath.Base(root) ||
 		p.Next < 0 || p.Next > len(p.Plan.Entries) ||
@@ -122,8 +157,9 @@ func finishNativeDispositions(ctx context.Context, opts RunCascadeCloseOptions, 
 		return failed(errors.New("invalid native disposition checkpoint identity or cursor"))
 	}
 	post, _ := record["post_close"].(map[string]any)
-	if err := verifyNativeArchive(root, opts.ShipmentID, record); err != nil {
-		return failed(err)
+	cache := &baselineCache{}
+	if bundle, _ := post["bundle"].(map[string]any); bundle["passed"] != true {
+		return failed(errors.New("shipment archival is not verified; linked dispositions cannot start"))
 	}
 	checkStash := func() error {
 		if sum, err := gates.NativeDispositionStashSHA(root); err != nil || sum != p.StashSHA {
@@ -136,11 +172,23 @@ func finishNativeDispositions(ctx context.Context, opts RunCascadeCloseOptions, 
 		_, err := WriteEvidenceRecord(opts.Workspace, opts.ShipmentID, opts.FeatureID, record)
 		return err
 	}
+	// Archival is verified, so make that fact durable with the dispositions pending before any later read or
+	// recheck can fail; a retry then resumes the dispositions and never replays the archival.
+	if p.State == "" {
+		p.State = nativeStateArchivalVerified
+	}
 	if err := persist(); err != nil {
 		return failed(err)
 	}
+	journal, err := LoadJournal(jDir)
+	if err != nil || journal.RunID != runID || journal.State != "spawned" {
+		return failed(errors.New("native disposition journal does not match the verified shipment invocation"))
+	}
+	if err := verifyNativeArchive(root, opts.ShipmentID, record); err != nil {
+		return failed(err)
+	}
 	if uninitialized {
-		if err := initializeNativeDispositionProgress(ctx, root, p, record); err != nil {
+		if err := initializeNativeDispositionProgress(ctx, root, p, record, cache); err != nil {
 			return failed(fmt.Errorf("initialize linked disposition snapshots: %w", err))
 		}
 		if err := persist(); err != nil {
@@ -152,7 +200,7 @@ func finishNativeDispositions(ctx context.Context, opts RunCascadeCloseOptions, 
 	if p.InFlight {
 		inFlightID, inFlightState = p.Plan.Entries[p.Next].DeliberationID, p.Snapshots[p.Next]
 	}
-	if _, err := verifyDispositionBaseline(ctx, root, p.BaselineSHA, inFlightID, inFlightState); err != nil {
+	if _, err := verifyDispositionBaseline(ctx, root, p.Effects, p.BaselineSHA, inFlightID, inFlightState, cache); err != nil {
 		return failed(err)
 	}
 	for i := 0; i < p.Next; i++ {
@@ -194,14 +242,15 @@ func finishNativeDispositions(ctx context.Context, opts RunCascadeCloseOptions, 
 			}
 			single := gates.DispositionPlanResult{ShipmentID: opts.ShipmentID, Entries: []gates.DeliberationDispositionEntry{entry}}
 			checkedRun := func(ctx context.Context, spec ops.ExecSpec) (ops.ExecResult, error) {
-				if _, err := verifyDispositionBaseline(ctx, root, p.BaselineSHA, entry.DeliberationID, before); err != nil {
+				if _, err := verifyDispositionBaseline(ctx, root, p.Effects, p.BaselineSHA, entry.DeliberationID, before, cache); err != nil {
 					return ops.ExecResult{}, err
 				}
 				if err := checkStash(); err != nil {
 					return ops.ExecResult{}, err
 				}
+				cache.invalidate()
 				result, runErr := run(ctx, spec)
-				if _, err := verifyDispositionBaseline(ctx, root, p.BaselineSHA, entry.DeliberationID, before); err != nil {
+				if _, err := verifyDispositionBaseline(ctx, root, p.Effects, p.BaselineSHA, entry.DeliberationID, before, cache); err != nil {
 					return result, errors.Join(runErr, err)
 				}
 				if runErr == nil && result.ExitCode == 0 && len(spec.Argv) > 4 && spec.Argv[4] == "move" {
@@ -229,7 +278,7 @@ func finishNativeDispositions(ctx context.Context, opts RunCascadeCloseOptions, 
 		if err := checkStash(); err != nil {
 			return failed(err)
 		}
-		after, err := verifyDispositionBaseline(ctx, root, p.BaselineSHA, entry.DeliberationID, before)
+		after, err := verifyDispositionBaseline(ctx, root, p.Effects, p.BaselineSHA, entry.DeliberationID, before, cache)
 		if err != nil {
 			return failed(err)
 		}
@@ -255,7 +304,20 @@ func finishNativeDispositions(ctx context.Context, opts RunCascadeCloseOptions, 
 	if err := verifyNativeArchive(root, opts.ShipmentID, record); err != nil {
 		return failed(err)
 	}
-	if _, err := verifyDispositionBaseline(ctx, root, p.BaselineSHA, "", gates.NativeDispositionState{}); err != nil {
+	if _, err := verifyDispositionBaseline(ctx, root, p.Effects, p.BaselineSHA, "", gates.NativeDispositionState{}, cache); err != nil {
+		return failed(err)
+	}
+	// The audit record is made durable and read back while the checkpoint is still pending, so a failure to
+	// retain it leaves the close resumable instead of reporting success or finalizing the session.
+	audit, err := buildNativeDispositionAudit(root, p)
+	if err != nil {
+		return failed(err)
+	}
+	post[nativeDispositionAuditKey] = audit
+	if err := persist(); err != nil {
+		return failed(err)
+	}
+	if err := verifyDurableNativeAudit(opts.Workspace, opts.ShipmentID, opts.FeatureID, p); err != nil {
 		return failed(err)
 	}
 	p.Plan.DryRun = false
@@ -307,7 +369,7 @@ func verifyFinalNativeDispositions(ctx context.Context, workspace, shipment stri
 	if err := verifyNativeArchive(root, shipment, record); err != nil {
 		return err
 	}
-	if _, err := verifyDispositionBaseline(ctx, root, p.BaselineSHA, "", gates.NativeDispositionState{}); err != nil {
+	if _, err := verifyDispositionBaseline(ctx, root, p.Effects, p.BaselineSHA, "", gates.NativeDispositionState{}, nil); err != nil {
 		return err
 	}
 	if stash, err := gates.NativeDispositionStashSHA(root); err != nil || stash != p.StashSHA {
@@ -322,7 +384,74 @@ func verifyFinalNativeDispositions(ctx context.Context, workspace, shipment stri
 			return fmt.Errorf("completed disposition %s changed before session finalization", entry.DeliberationID)
 		}
 	}
+	post, _ := record["post_close"].(map[string]any)
+	return checkNativeAudit(post, p)
+}
+
+// buildNativeDispositionAudit records, per linked deliberation, the digest before the cascade, the digest now,
+// and the live referrers. The record is retained in the GSD evidence file, never in the backlog root.
+func buildNativeDispositionAudit(root string, p *nativeDispositionProgress) (map[string]any, error) {
+	entries := make([]map[string]any, 0, len(p.Plan.Entries))
+	for _, entry := range p.Plan.Entries {
+		postSHA := ""
+		if state, err := gates.ObserveNativeDisposition(root, entry.DeliberationID); err == nil {
+			postSHA = state.RecordSHA256
+		}
+		referrers, complete := gates.LiveDeliberationReferrers(root, p.Plan.ShipmentID, entry.DeliberationID)
+		count := len(referrers)
+		if count > maxAuditReferrerIDs {
+			referrers = referrers[:maxAuditReferrerIDs]
+		}
+		entries = append(entries, map[string]any{
+			"deliberation_id": entry.DeliberationID, "action": entry.Action, "outcome": string(entry.Outcome),
+			"pre_record_sha256": p.PreDigests[entry.DeliberationID], "post_record_sha256": postSHA,
+			"live_referrer_ids": referrers, "live_referrer_count": count, "referrer_scan_complete": complete,
+		})
+	}
+	return map[string]any{
+		"schema_version": 1, "shipment_id": p.Plan.ShipmentID, "recorded_at": UTCNow(), "entries": entries,
+	}, nil
+}
+
+// checkNativeAudit requires one audit entry per planned deliberation whose digests match the verified progress.
+func checkNativeAudit(post map[string]any, p *nativeDispositionProgress) error {
+	raw, err := json.Marshal(post[nativeDispositionAuditKey])
+	if err != nil {
+		return err
+	}
+	var audit struct {
+		Entries []struct {
+			ID      string   `json:"deliberation_id"`
+			Pre     string   `json:"pre_record_sha256"`
+			Post    string   `json:"post_record_sha256"`
+			Related []string `json:"live_referrer_ids"`
+		} `json:"entries"`
+	}
+	if err := json.Unmarshal(raw, &audit); err != nil || len(audit.Entries) != len(p.Plan.Entries) {
+		return errors.New("linked deliberation audit evidence is missing or incomplete")
+	}
+	for i, entry := range p.Plan.Entries {
+		got := audit.Entries[i]
+		if got.ID != entry.DeliberationID || got.Related == nil || got.Pre != p.PreDigests[entry.DeliberationID] ||
+			(p.Snapshots[i].RecordSHA256 != "" && got.Post != p.Snapshots[i].RecordSHA256) {
+			return fmt.Errorf("linked deliberation audit evidence for %s does not match the verified disposition", entry.DeliberationID)
+		}
+	}
 	return nil
+}
+
+// verifyDurableNativeAudit reads the evidence record back from disk before the close may be finalized.
+func verifyDurableNativeAudit(workspace, shipment, feature string, p *nativeDispositionProgress) error {
+	path, err := BuildEvidencePath(workspace, shipment, feature)
+	if err != nil {
+		return err
+	}
+	record, _, exists, err := ReadAndVerifyPairEvidenceRecord(path, shipment, feature)
+	if err != nil || !exists {
+		return fmt.Errorf("read back linked deliberation audit evidence: %v", err)
+	}
+	post, _ := record["post_close"].(map[string]any)
+	return checkNativeAudit(post, p)
 }
 
 func decodeNativeDispositionProgress(value any) (*nativeDispositionProgress, error) {

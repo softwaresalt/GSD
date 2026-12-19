@@ -1014,12 +1014,16 @@ func RunCascadeClose(opts RunCascadeCloseOptions) CascadeCloseOutcome {
 		if existing["phase"] == "invoking" || existing["phase"] == "post_close" {
 			phase, _ := existing["phase"].(string)
 			recAvail, _ := EvaluateRecoveryAvailability(phase, false, nil, LivenessReport{}, nil)
+			message := fmt.Sprintf("existing evidence record is in phase %v", existing["phase"])
+			if phase == "invoking" {
+				message = "OPERATOR_RECOVERY_REQUIRED: " + message + "; run gsd shipment cascade-close --recover"
+			}
 			return CascadeCloseOutcome{
 				ExitCode:          ExitLocked,
-				Message:           fmt.Sprintf("existing evidence record is in phase %v", existing["phase"]),
+				Message:           message,
 				EvidencePath:      strPtr(evPath),
 				RecoveryAvailable: boolPtr(recAvail),
-				Failures:          []string{fmt.Sprintf("existing evidence record is in phase %v", existing["phase"])},
+				Failures:          []string{message},
 			}
 		}
 		if len(raw) > MaxPreCloseEvidenceJSONBytes {
@@ -1136,13 +1140,14 @@ func RunCascadeClose(opts RunCascadeCloseOptions) CascadeCloseOutcome {
 			}
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), engineProbeTimeout)
-		digest, reserve, err := preflightNativeDispositions(ctx, storageRoot, delibPlan, preClass.ManifestItemIDs)
+		preflight, err := preflightNativeDispositions(ctx, storageRoot, delibPlan, preClass.ManifestItemIDs)
 		cancel()
 		if err != nil {
 			return closeBundleFailure(ExitInput, fmt.Errorf("preflight backlog evidence before archival: %w", err))
 		}
-		preClose["outside_shipment_sha256"] = digest
-		overhead += reserve
+		preClose["outside_shipment_sha256"] = preflight.OutsideSHA
+		preClose["stash_observation"] = preflight.Stash.ToMap()
+		overhead += preflight.Reserve
 	}
 
 	if _, statErr := os.Stat(filepath.Join(opts.Workspace, ".git")); statErr == nil {
@@ -1213,6 +1218,9 @@ func RunCascadeClose(opts RunCascadeCloseOptions) CascadeCloseOutcome {
 	}
 	return executeSupervisedClose(state)
 }
+
+// nativeDispositionExec runs the Backlogit commands for linked dispositions; tests substitute a fake engine.
+var nativeDispositionExec = ops.ExecFixedArgv
 
 // cascadeRunState carries everything the supervised close needs once the invoking evidence record is durable.
 type cascadeRunState struct {
@@ -1423,7 +1431,7 @@ func executeSupervisedClose(s cascadeRunState) CascadeCloseOutcome {
 		postCloseRecord["tool"] = map[string]any{"binary_sha256": opts.Resolved.SHA256}
 		ctx, cancel := context.WithTimeout(context.Background(), nativeDispositionBudget(delibPlan))
 		defer cancel()
-		return finishNativeDispositions(ctx, opts, storageRoot, evPath, postCloseRecord, p, ops.ExecFixedArgv)
+		return finishNativeDispositions(ctx, opts, storageRoot, evPath, postCloseRecord, p, nativeDispositionExec)
 	}
 	if postVerdict == "pass" && opts.SessionTransitionFunc != nil {
 		pendingPath, pendingErr := persistPendingCascadeTransition(opts, postCloseRecord, journal, jDir, nil)

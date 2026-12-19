@@ -11,6 +11,126 @@ import (
 	"github.com/softwaresalt/GSD/internal/gates"
 )
 
+func TestDispositionBaselineBindsProtectedRecordsAndAllowlistsEngineRuntimeWrites(t *testing.T) {
+	root := t.TempDir()
+	for rel, content := range map[string]string{
+		"queue/050-S.md":                          "shipment",
+		"archive/050.001-T.md":                    "member",
+		"archive/checkpoints/checkpoint-001.json": "{}",
+		"config.yaml":                             "tool: backlogit\n",
+		"templates/task.md":                       "template",
+		"reconcile/050-S-pre.md":                  "reconcile",
+		"memories.json":                           "[]",
+		"logs/777-T.jsonl":                        "other item",
+		"logs/050-S.jsonl":                        "effect item",
+		"stash.jsonl":                             "stash",
+		"archive/stash.jsonl":                     "archived stash",
+		"backlogit.db":                            "db",
+		"backlogit.db-wal":                        "wal",
+		"backlogit.db-shm":                        "shm",
+		"hooks_queue.jsonl":                       "hooks",
+		".locks/artifacts/050-S.lock":             "",
+	} {
+		path := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	files, err := captureDispositionBaseline(t.Context(), root, []string{"050-S"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rel := range []string{"queue/050-S.md", "archive/050.001-T.md", "archive/checkpoints/checkpoint-001.json",
+		"config.yaml", "templates/task.md", "reconcile/050-S-pre.md", "memories.json", "logs/777-T.jsonl"} {
+		if files[rel] == "" {
+			t.Errorf("protected record %s is not bound by the baseline", rel)
+		}
+	}
+	for _, rel := range []string{"stash.jsonl", "archive/stash.jsonl", "backlogit.db", "backlogit.db-wal", "backlogit.db-shm",
+		"hooks_queue.jsonl", ".locks/artifacts/050-S.lock", "logs/050-S.jsonl"} {
+		if _, bound := files[rel]; bound {
+			t.Errorf("engine runtime write %s must be allowlisted, not bound", rel)
+		}
+	}
+}
+
+func TestBaselineCaptureCostFitsTheSupportedBacklogMaximum(t *testing.T) {
+	measure := func(files, size int) (time.Duration, int64) {
+		root := t.TempDir()
+		payload := strings.Repeat("x", size)
+		for i := 0; i < files; i++ {
+			dir := "queue"
+			if i%2 == 1 {
+				dir = "archive"
+			}
+			path := filepath.Join(root, dir, fmt.Sprintf("%05d-T.md", i))
+			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte(payload), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		best := time.Duration(1<<63 - 1)
+		for i := 0; i < 2; i++ {
+			started := time.Now()
+			if _, err := captureDispositionBaseline(t.Context(), root, nil); err != nil {
+				t.Fatal(err)
+			}
+			if elapsed := time.Since(started); elapsed < best {
+				best = elapsed
+			}
+		}
+		return best, int64(files) * int64(size)
+	}
+
+	var perFile, perByte float64
+	for _, files := range []int{250, 1000, 2500} {
+		elapsed, _ := measure(files, 1024)
+		perFile = float64(elapsed) / float64(files)
+		t.Logf("%d files of 1 KiB: %v (%.0f ns/file)", files, elapsed, perFile)
+	}
+	elapsed, total := measure(16, 4<<20)
+	perByte = float64(elapsed) / float64(total)
+	t.Logf("%d bytes: %v (%.2f ns/byte)", total, elapsed, perByte)
+
+	// The tightest supervision window per capture: a plan of n candidates gets nativeDispositionBudget and
+	// makes nativeBaselineCaptures(n) captures.
+	allowance := time.Duration(1<<63 - 1)
+	for n := 1; n <= maxNativeDispositionCandidates; n++ {
+		plan := gates.DispositionPlanResult{Entries: make([]gates.DeliberationDispositionEntry, n)}
+		for i := range plan.Entries {
+			plan.Entries[i].Action = "transition_and_archive"
+		}
+		if each := nativeDispositionBudget(plan) / time.Duration(nativeBaselineCaptures(n)); each < allowance {
+			allowance = each
+		}
+	}
+	worst := time.Duration(perFile*MaxBaselineFiles) + time.Duration(perByte*MaxBaselineBytes)
+	t.Logf("supported maximum %d files / %d bytes: measured worst case %v per capture, allowance %v", MaxBaselineFiles, MaxBaselineBytes, worst, allowance)
+	if worst > allowance*6/10 {
+		t.Fatalf("the supported maximum costs %v per capture, more than 60%% of the %v allowance", worst, allowance)
+	}
+}
+
+func TestPreflightRefusesMoreDispositionsThanTheBudgetSupports(t *testing.T) {
+	root := t.TempDir()
+	plan := gates.DispositionPlanResult{ShipmentID: "050-S", Entries: make([]gates.DeliberationDispositionEntry, maxNativeDispositionCandidates+1)}
+	for i := range plan.Entries {
+		plan.Entries[i] = gates.DeliberationDispositionEntry{DeliberationID: fmt.Sprintf("%03d-DL", i+1), Action: "transition_and_archive"}
+	}
+	if _, err := preflightNativeDispositions(t.Context(), root, plan, nil); err == nil || !strings.Contains(err.Error(), "BACKLOG_SIZE_UNSUPPORTED") {
+		t.Fatalf("too many dispositions were admitted: %v", err)
+	}
+	plan.Entries = plan.Entries[:maxNativeDispositionCandidates]
+	if _, err := preflightNativeDispositions(t.Context(), root, plan, nil); err != nil {
+		t.Fatalf("the supported number of dispositions was refused: %v", err)
+	}
+}
+
 func TestDispositionEvidenceBudgetIsIndependentOfBacklogSize(t *testing.T) {
 	files := make(map[string]string, 50000)
 	for i := 0; i < 50000; i++ {
@@ -39,7 +159,7 @@ func TestPreflightRefusesOversizedDispositionEvidence(t *testing.T) {
 			DeliberationID: fmt.Sprintf("%03d-DL", i+1), Action: "transition_and_archive", Reason: strings.Repeat("d", 1024),
 		}
 	}
-	if _, _, err := preflightNativeDispositions(t.Context(), root, plan, nil); err == nil || !strings.Contains(err.Error(), "evidence budget") {
+	if _, err := preflightNativeDispositions(t.Context(), root, plan, nil); err == nil || !strings.Contains(err.Error(), "evidence budget") {
 		t.Fatalf("oversized disposition proof was admitted: %v", err)
 	}
 	if planBudget := nativeDispositionBudget(plan); planBudget != maxNativeDispositionSeconds*time.Second {

@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"regexp"
+	"sort"
 	"strings"
 )
 
@@ -82,6 +84,93 @@ func NativeDispositionStashSHA(root string) (string, error) {
 func nativeDispositionSHA(payload []byte) string {
 	digest := sha256.Sum256(payload)
 	return hex.EncodeToString(digest[:])
+}
+
+// NativeStashObservation is the digest and the manifest-linked entries of both stash stores.
+type NativeStashObservation struct {
+	SHA256 string   `json:"sha256"`
+	Links  []string `json:"links"`
+}
+
+// ToMap serializes the observation for the close evidence record.
+func (o NativeStashObservation) ToMap() map[string]any {
+	return map[string]any{"sha256": o.SHA256, "links": nonNilStrs(o.Links)}
+}
+
+// ObserveNativeStash records the stash digest and every "entry->item" link that names one of itemIDs.
+// A link to an entry that is not active carries its state so a state change is visible in the links.
+func ObserveNativeStash(root string, itemIDs []string) (NativeStashObservation, error) {
+	sum, err := NativeDispositionStashSHA(root)
+	if err != nil {
+		return NativeStashObservation{}, err
+	}
+	stores, err := dispositionStashBytes(root)
+	if err != nil {
+		return NativeStashObservation{}, err
+	}
+	seen := map[string]bool{}
+	for _, raw := range stores {
+		for n, line := range strings.Split(string(raw), "\n") {
+			line = strings.TrimSpace(line)
+			if line == "" {
+				continue
+			}
+			var record map[string]any
+			if json.Unmarshal([]byte(line), &record) != nil {
+				record = nil
+			}
+			entry := fmt.Sprintf("line-%d", n+1)
+			for _, key := range []string{"id", "stash_id"} {
+				if id, ok := record[key].(string); ok && id != "" {
+					entry = id
+					break
+				}
+			}
+			state := ""
+			if value, ok := record["state"].(string); ok && value != "" && value != "active" {
+				state = "@" + value
+			}
+			for _, id := range itemIDs {
+				if mentionsItem(line, id) {
+					seen[entry+"->"+id+state] = true
+				}
+			}
+		}
+	}
+	links := make([]string, 0, len(seen))
+	for link := range seen {
+		links = append(links, link)
+	}
+	sort.Strings(links)
+	return NativeStashObservation{SHA256: sum, Links: links}, nil
+}
+
+func mentionsItem(text, id string) bool {
+	return regexp.MustCompile(`(?:^|[^\w.-])` + regexp.QuoteMeta(id) + `(?:$|[^\w-])`).MatchString(text)
+}
+
+// StashLinkChange names the links added and removed between two observations.
+func StashLinkChange(want, got []string) string {
+	has := func(set []string, link string) bool {
+		for _, l := range set {
+			if l == link {
+				return true
+			}
+		}
+		return false
+	}
+	var added, removed []string
+	for _, l := range got {
+		if !has(want, l) {
+			added = append(added, l)
+		}
+	}
+	for _, l := range want {
+		if !has(got, l) {
+			removed = append(removed, l)
+		}
+	}
+	return fmt.Sprintf("links added %v, removed %v", added, removed)
 }
 
 // ResumeNativeDisposition binds a pending operation to proven observed bytes.
