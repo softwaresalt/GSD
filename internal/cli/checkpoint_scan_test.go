@@ -213,7 +213,7 @@ func TestCheckpointAmendLifecycleAndIntegrityCLI(t *testing.T) {
 	if rc, out, errs := runCmd(t, ws, append(args, "--preview", "--json")...); rc != 0 || !strings.Contains(out, checkpoint.OutcomeAmendPreviewed) {
 		t.Fatalf("preview failed: rc=%d stdout=%q stderr=%q", rc, out, errs)
 	}
-	amendment := filepath.Join(ws, ".backlogit", "archive", "checkpoint-amendments", "old", "session.json.amendment.json")
+	amendment := filepath.Join(ws, ".gsd", "checkpoints", "amendments", ".backlogit", "old", "session.json.amendment.json")
 	if _, err := os.Stat(amendment); !os.IsNotExist(err) {
 		t.Fatalf("preview wrote amendment: %v", err)
 	}

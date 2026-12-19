@@ -32,7 +32,7 @@ func TestCheckpointAmendLifecycleAndIntegrity(t *testing.T) {
 	if !preview.OK {
 		t.Fatalf("U8:CheckpointAmend:preview: %s", preview.Message)
 	}
-	amendmentAbs := filepath.Join(ws, ".backlogit", "archive", "checkpoint-amendments", targetRel+".amendment.json")
+	amendmentAbs := filepath.Join(ws, ".gsd", "checkpoints", "amendments", ".backlogit", targetRel+".amendment.json")
 	if _, err := os.Stat(amendmentAbs); !os.IsNotExist(err) {
 		t.Fatalf("preview wrote amendment: %v", err)
 	}
@@ -97,9 +97,12 @@ func TestCheckpointAmendLifecycleAndIntegrity(t *testing.T) {
 		linkedWS := t.TempDir()
 		linkedTarget := filepath.Join(linkedWS, ".backlogit", "archive", "checkpoints", "linked.json")
 		writeU8File(t, linkedTarget, targetBytes)
-		archive := filepath.Join(linkedWS, ".backlogit", "archive")
+		store := filepath.Join(linkedWS, ".gsd", "checkpoints", "amendments")
+		if err := os.MkdirAll(store, 0o700); err != nil {
+			t.Fatal(err)
+		}
 		outside := t.TempDir()
-		if err := os.Symlink(outside, filepath.Join(archive, "checkpoint-amendments")); err != nil {
+		if err := os.Symlink(outside, filepath.Join(store, ".backlogit")); err != nil {
 			t.Skipf("directory symlinks unavailable: %v", err)
 		}
 		linked := req

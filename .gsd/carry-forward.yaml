@@ -4,6 +4,8 @@
 # P-011 worktree_cleanliness gate then carries them forward instead of blocking.
 #
 # Built in (never listed here): the backlog directory and this file's own path.
+# New checkpoint amendment records under .gsd/checkpoints/amendments/ are carried, but
+# existing records are never carried.
 #
 # Edits take effect only once committed: the gate reads the committed HEAD copy of this
 # file, never the working-tree copy. An uncommitted edit is itself carried (self entry)

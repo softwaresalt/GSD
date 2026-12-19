@@ -14,6 +14,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -41,14 +42,20 @@ type FilePreState struct {
 }
 
 type CASBackoffConfig struct {
-	RandBytes             func([]byte) error
-	Sleep                 func(context.Context, time.Duration) error
-	BeforeCheck2          func()
-	FileMode              fs.FileMode
-	MaxReadBytes          int64
-	AdditionalGuards      []string
+	RandBytes        func([]byte) error
+	Sleep            func(context.Context, time.Duration) error
+	BeforeCheck2     func()
+	FileMode         fs.FileMode
+	MaxReadBytes     int64
+	AdditionalGuards []string
+	// ReadOnlyGuards verifies guards without creating locks beside their files.
+	ReadOnlyGuards        bool
 	AdditionalGuardSHA256 map[string]string
 	AdditionalGuardAbsent map[string]bool
+	// PublishOrder, when set, must name exactly the batch targets. Locks are
+	// still acquired in sorted order; only the write order (and therefore the
+	// reverse rollback order) follows it.
+	PublishOrder []string
 }
 
 type CASWriteResult struct {
@@ -933,6 +940,15 @@ func casBatch(ctx context.Context, root string, targets []string, cfg CASBackoff
 	}
 	order := append([]string(nil), targets...)
 	sort.Strings(order)
+	publish := order
+	if len(cfg.PublishOrder) > 0 {
+		publish = append([]string(nil), cfg.PublishOrder...)
+		requested := append([]string(nil), publish...)
+		sort.Strings(requested)
+		if !slices.Equal(requested, order) {
+			return errors.New("CAS publish order must name exactly the batch targets")
+		}
+	}
 	guards := append([]string(nil), cfg.AdditionalGuards...)
 	sort.Strings(guards)
 	allOrder := append(append([]string(nil), order...), guards...)
@@ -963,7 +979,7 @@ func casBatch(ctx context.Context, root string, targets []string, cfg CASBackoff
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		err := casAttempt(ctx, root, order, guards, paths, cfg, mutate, result)
+		err := casAttempt(ctx, root, order, publish, guards, paths, cfg, mutate, result)
 		if err == nil {
 			return nil
 		}
@@ -983,7 +999,7 @@ func casBatch(ctx context.Context, root string, targets []string, cfg CASBackoff
 	return ErrCASContentionExhausted
 }
 
-func casAttempt(ctx context.Context, root string, order, guards []string, paths map[string]string, cfg CASBackoffConfig, mutate func(map[string]FilePreState) (map[string][]byte, error), result *CASWriteResult) (err error) {
+func casAttempt(ctx context.Context, root string, order, publish, guards []string, paths map[string]string, cfg CASBackoffConfig, mutate func(map[string]FilePreState) (map[string][]byte, error), result *CASWriteResult) (err error) {
 	if result != nil {
 		result.RawBytes = nil
 		result.SHA256Hex = ""
@@ -1035,7 +1051,11 @@ func casAttempt(ctx context.Context, root string, order, guards []string, paths 
 			}
 		}
 	}()
-	for _, name := range allOrder {
+	lockOrder := allOrder
+	if cfg.ReadOnlyGuards {
+		lockOrder = order
+	}
+	for _, name := range lockOrder {
 		lockTarget := paths[name]
 		if cfg.AdditionalGuardAbsent[name] {
 			if _, statErr := os.Stat(filepath.Dir(lockTarget)); errors.Is(statErr, fs.ErrNotExist) {
@@ -1081,8 +1101,8 @@ func casAttempt(ctx context.Context, root string, order, guards []string, paths 
 		return checkErr
 	}
 	if noop {
-		if len(order) != 1 || !pre[order[0]].Exists || result == nil {
-			return errors.New("CAS no-op requires exactly one existing target")
+		if len(order) != 1 || result == nil {
+			return errors.New("CAS no-op requires exactly one target")
 		}
 		result.SHA256Hex = pre[order[0]].SHA256Hex
 		result.RawBytes = append([]byte(nil), pre[order[0]].RawBytes...)
@@ -1174,7 +1194,7 @@ func casAttempt(ctx context.Context, root string, order, guards []string, paths 
 		}
 		return cause
 	}
-	for _, name := range order {
+	for _, name := range publish {
 		expectedBeforeWrite := make(map[string]FilePreState, len(pre))
 		for currentName, state := range pre {
 			expectedBeforeWrite[currentName] = state

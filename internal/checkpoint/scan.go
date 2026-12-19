@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/softwaresalt/GSD/internal/backlogroot"
 	"github.com/softwaresalt/GSD/internal/ops"
@@ -111,11 +112,13 @@ const (
 	scanLive scanArea = iota
 	scanArchive
 	scanAmendments
+	scanAmendmentGenerations
 	scanRepairs
 )
 
 type scanArtifact struct {
 	id         string
+	reportPath string
 	area       scanArea
 	recordType RecordType
 	data       []byte
@@ -142,9 +145,45 @@ func (fsRoot scanRootFS) Open(name string) (fs.File, error) {
 	return fsRoot.root.Open(name)
 }
 
+// scanStabilizationPause is the pause between bounded scan retries; tests zero it.
+var scanStabilizationPause = 50 * time.Millisecond
+
+const scanStabilizationRetries = 2
+
 // ScanWithOptions classifies the complete checkpoint corpus while applying only
 // monotonic policy tightening.
+//
+// A scan is a point-in-time read-only snapshot that cannot take the writers'
+// locks, so a pass that observes a writer mid-publication can report amendment
+// blocking that is transient. When a pass reports amendment blocking it is
+// re-run a bounded number of times and the first pass free of amendment
+// blocking wins; otherwise the last pass is returned. Unrelated blocking is
+// never retried. A publication that is observed and then rolled back cannot be
+// excluded without writer locks; that residual is accepted.
 func ScanWithOptions(workspace string, opts ScanOptions) (Report, error) {
+	rep, err := scanOnce(workspace, opts)
+	for attempt := 0; attempt < scanStabilizationRetries && err == nil && hasAmendmentBlocking(rep); attempt++ {
+		time.Sleep(scanStabilizationPause)
+		rep, err = scanOnce(workspace, opts)
+	}
+	return rep, err
+}
+
+func hasAmendmentBlocking(rep Report) bool {
+	for _, result := range rep.Amendments {
+		if result.Blocking {
+			return true
+		}
+	}
+	for _, record := range rep.Records {
+		if record.Blocking && record.Token == TokenAmendmentIntegrityFailed {
+			return true
+		}
+	}
+	return false
+}
+
+func scanOnce(workspace string, opts ScanOptions) (Report, error) {
 	rep := emptyReport()
 	configStrict, err := configuredStrictArchive(workspace)
 	if err != nil {
@@ -152,11 +191,11 @@ func ScanWithOptions(workspace string, opts ScanOptions) (Report, error) {
 	}
 	effectiveStrict := configStrict || opts.StrictArchive
 
-	root, err := backlogroot.Resolve(workspace, nil)
+	root, err := resolveCheckpointStore(workspace)
 	if err != nil {
 		return rep, fmt.Errorf("checkpoint store unavailable: %w", err)
 	}
-	artifacts, err := collectScanArtifacts(root)
+	artifacts, err := collectScanArtifacts(workspace, root)
 	if err != nil {
 		return rep, err
 	}
@@ -213,8 +252,6 @@ func ScanWithOptions(workspace string, opts ScanOptions) (Report, error) {
 					target.amendment = amendmentsByTarget[artifact.id]
 					if target.amendment != nil {
 						target.continuity = amendmentsContinuity(target.amendment, artifact, targets, repairsByTarget)
-						target.amendPath = amendmentPathForTarget(artifacts, artifact.id)
-						target.amendSHA = amendmentSHAForTarget(artifacts, artifact.id)
 					}
 				}
 			case RecordTypeDispositionSidecar:
@@ -260,18 +297,24 @@ func emptyReport() Report {
 	}
 }
 
-func collectScanArtifacts(root string) ([]scanArtifact, error) {
+func collectScanArtifacts(workspace, root string) ([]scanArtifact, error) {
 	type store struct {
 		dir    string
 		rel    string
 		prefix string
 		area   scanArea
 	}
+	generationDir := pathpkg.Join(amendmentDir, "generations", filepath.Base(root))
 	stores := []store{
 		{filepath.Join(root, "checkpoints"), "checkpoints", "checkpoints/", scanLive},
 		{filepath.Join(root, "archive", "checkpoints"), "archive/checkpoints", "archive/checkpoints/", scanArchive},
-		{filepath.Join(root, "archive", "checkpoint-amendments"), "archive/checkpoint-amendments", "archive/checkpoint-amendments/", scanAmendments},
+		{filepath.Join(root, filepath.FromSlash(legacyAmendmentDir)), legacyAmendmentDir, legacyAmendmentDir + "/", scanAmendments},
 		{filepath.Join(root, "archive", "checkpoint-repairs"), "archive/checkpoint-repairs", "archive/checkpoint-repairs/", scanRepairs},
+		// Retained history only grows and the current head only moves forward,
+		// so enumerating generations before the current store guarantees the
+		// head is at least as new as every retained generation read earlier.
+		{filepath.Join(workspace, filepath.FromSlash(generationDir)), generationDir, generationDir + "/", scanAmendmentGenerations},
+		{filepath.Join(workspace, filepath.FromSlash(rootAmendmentDir(root))), rootAmendmentDir(root), rootAmendmentDir(root) + "/", scanAmendments},
 	}
 	containedRoot, err := os.OpenRoot(root)
 	if err != nil {
@@ -294,13 +337,25 @@ func collectScanArtifacts(root string) ([]scanArtifact, error) {
 	if archiveRoot != nil {
 		defer func() { _ = archiveRoot.Close() }()
 	}
+	workspaceRoot, err := os.OpenRoot(workspace)
+	if err != nil {
+		return nil, fmt.Errorf("checkpoint workspace could not be opened: %w", err)
+	}
+	defer func() { _ = workspaceRoot.Close() }()
+	workspaceIdentity, err := directoryRootIdentity(workspaceRoot)
+	if err != nil {
+		return nil, fmt.Errorf("checkpoint workspace identity could not be captured: %w", err)
+	}
 	var artifacts []scanArtifact
 	for _, store := range stores {
-		if store.area != scanLive && !archiveExists {
-			continue
-		}
 		storeBase, storeRel := containedRoot, store.rel
-		if store.area != scanLive {
+		workspaceStore := store.area == scanAmendmentGenerations || store.rel == rootAmendmentDir(root)
+		if workspaceStore {
+			storeBase = workspaceRoot
+		} else if store.area != scanLive {
+			if !archiveExists {
+				continue
+			}
 			storeBase, storeRel = archiveRoot, strings.TrimPrefix(store.rel, "archive/")
 		}
 		openedStore, checkedIdentity, exists, err := openContainedStoreDir(storeBase, storeRel, "checkpoint store")
@@ -326,6 +381,9 @@ func collectScanArtifacts(root string) ([]scanArtifact, error) {
 				area:       store.area,
 				recordType: ClassifyRecordType(store.prefix + relative),
 			}
+			if store.rel == legacyAmendmentDir || (artifact.recordType == RecordTypeAmendment && (store.area == scanLive || store.area == scanArchive)) {
+				artifact.reportPath = pathpkg.Join(filepath.Base(root), artifact.id)
+			}
 			if entry.Type()&(fs.ModeSymlink|fs.ModeIrregular) != 0 {
 				out := malformed("a symlink or reparse point is never followed; linked history cannot be examined")
 				artifact.forced = &out
@@ -349,6 +407,7 @@ func collectScanArtifacts(root string) ([]scanArtifact, error) {
 		currentIdentity, identityErr := directoryRootIdentity(openedStore)
 		pathRoot, pathIdentity, _, pathErr := openContainedStoreDir(storeBase, storeRel, "checkpoint store")
 		afterParentIdentity, parentErr := directoryIdentityFromPath(root)
+		afterWorkspaceIdentity, workspaceErr := directoryRootIdentity(workspaceRoot)
 		if identityErr != nil || !sameDirectoryIdentity(checkedIdentity, currentIdentity) {
 			_ = openedStore.Close()
 			if pathRoot != nil {
@@ -365,6 +424,9 @@ func collectScanArtifacts(root string) ([]scanArtifact, error) {
 		}
 		if parentErr != nil || !sameDirectoryIdentity(parentIdentity, afterParentIdentity) {
 			return nil, errors.New("checkpoint store parent changed identity during enumeration")
+		}
+		if workspaceStore && (workspaceErr != nil || !sameDirectoryIdentity(workspaceIdentity, afterWorkspaceIdentity)) {
+			return nil, errors.New("checkpoint workspace changed identity during enumeration")
 		}
 		if walkErr != nil {
 			return nil, fmt.Errorf("checkpoint store could not be enumerated: %w", walkErr)
@@ -690,18 +752,57 @@ func classifyAmendments(workspace string, artifacts []scanArtifact, targets map[
 	byTarget := make(map[string]*AmendmentRecord)
 	results := []AmendmentResult{}
 	failures := make(map[string]bool)
+	type amendmentEntry struct {
+		artifact *scanArtifact
+		record   AmendmentRecord
+		index    int
+	}
+	current := map[string]amendmentEntry{}
+	legacy := map[string]amendmentEntry{}
+	generations := map[string]*scanArtifact{}
+	retainedFiles := map[string][]string{}
+	currentPresent := map[string]bool{}
+	roots := map[string]string{}
+	for index := range artifacts {
+		artifact := &artifacts[index]
+		if artifact.area == scanAmendmentGenerations {
+			result := AmendmentResult{File: artifact.id, SchemaID: SchemaCheckpointAmendmentV1}
+			// Presence is recorded from the directory alone, before any validation,
+			// so a malformed filename still marks the target's history as retained.
+			target, _, dirErr := generationTargetFromDir(artifact.id)
+			if dirErr == nil {
+				retainedFiles[target] = append(retainedFiles[target], artifact.id)
+			}
+			_, hash, err := generationTargetFromPath(artifact.id)
+			if err == nil {
+				_, err = decodeAndValidateAmendment(workspace, target, artifact.data)
+			}
+			if artifact.forced != nil || err != nil || artifact.recordType != RecordTypeAmendment || artifact.hash != hash {
+				result.TargetPath = target
+				result.Blocking = true
+				result.Reason = "retained amendment is unreadable, misplaced, or does not match its filename hash"
+				results = append(results, result)
+				failures[artifact.id] = true
+				continue
+			}
+			generations[artifact.id] = artifact
+		}
+	}
 	for index := range artifacts {
 		artifact := &artifacts[index]
 		if artifact.area != scanAmendments {
 			continue
 		}
-		result := AmendmentResult{File: artifact.id, SchemaID: SchemaCheckpointAmendmentV1}
+		result := AmendmentResult{File: amendmentReportPath(artifact), SchemaID: SchemaCheckpointAmendmentV1}
 		targetPath, err := amendmentTargetFromPath(artifact.id)
+		if err == nil && strings.HasPrefix(artifact.id, amendmentDir+"/") {
+			currentPresent[targetPath] = true
+		}
 		if artifact.forced != nil || err != nil || artifact.recordType != RecordTypeAmendment {
 			result.Blocking = true
 			result.Reason = "amendment is unreadable or misplaced"
 			results = append(results, result)
-			failures[artifact.id] = true
+			failures[result.File] = true
 			continue
 		}
 		record, err := decodeAndValidateAmendment(workspace, targetPath, artifact.data)
@@ -709,7 +810,7 @@ func classifyAmendments(workspace string, artifacts []scanArtifact, targets map[
 			result.Blocking = true
 			result.Reason = "amendment fails schema or 1:1 target validation"
 			results = append(results, result)
-			failures[artifact.id] = true
+			failures[result.File] = true
 			continue
 		}
 		target := targets[targetPath]
@@ -717,7 +818,7 @@ func classifyAmendments(workspace string, artifacts []scanArtifact, targets map[
 			result.Blocking = true
 			result.Reason = "amendment target is missing or mismatched"
 			results = append(results, result)
-			failures[artifact.id] = true
+			failures[result.File] = true
 			continue
 		}
 		if target.artifact.recordType == RecordTypeDispositionSidecar {
@@ -727,7 +828,7 @@ func classifyAmendments(workspace string, artifacts []scanArtifact, targets map[
 				result.Blocking = true
 				result.Reason = "amendment targets an unsupported disposition sidecar projection"
 				results = append(results, result)
-				failures[artifact.id] = true
+				failures[result.File] = true
 				continue
 			}
 		}
@@ -737,24 +838,134 @@ func classifyAmendments(workspace string, artifacts []scanArtifact, targets map[
 			result.Blocking = true
 			result.Reason = "amendment target integrity verification failed"
 			results = append(results, result)
-			failures[artifact.id] = true
+			failures[result.File] = true
 			continue
 		}
-		if _, exists := byTarget[targetPath]; exists {
-			target.integrity = true
-			result.Blocking = true
-			result.Reason = "conflicting amendments exist for one target"
-			results = append(results, result)
-			failures[artifact.id] = true
-			continue
-		}
-
 		result.TargetPath = targetPath
 		result.AmendmentSHA256 = artifact.hash
-		byTarget[targetPath] = &record
+		entry := amendmentEntry{artifact: artifact, record: record, index: len(results)}
+		if strings.HasPrefix(artifact.id, amendmentDir+"/") {
+			current[targetPath] = entry
+			parts := strings.Split(strings.TrimPrefix(artifact.id, amendmentDir+"/"), "/")
+			roots[targetPath] = parts[0]
+		} else {
+			legacy[targetPath] = entry
+			if artifact.reportPath != "" {
+				roots[targetPath] = strings.Split(artifact.reportPath, "/")[0]
+			}
+		}
 		results = append(results, result)
 	}
-	return byTarget, results, failures
+	// A malformed legacy file still conflicts with current, even when it could
+	// not be decoded into an entry above.
+	for index := range artifacts {
+		artifact := &artifacts[index]
+		if artifact.area != scanAmendments || !strings.HasPrefix(artifact.id, legacyAmendmentDir+"/") {
+			continue
+		}
+		target, err := amendmentTargetFromPath(artifact.id)
+		if err != nil {
+			continue
+		}
+		if _, ok := legacy[target]; !ok {
+			legacy[target] = amendmentEntry{artifact: artifact, index: -1}
+			if artifact.reportPath != "" {
+				roots[target] = strings.Split(artifact.reportPath, "/")[0]
+			}
+		}
+	}
+	// An invalid current file or retained history without a current record
+	// withholds every historical projection for that target.
+	orphaned := map[string]bool{}
+	for target, files := range retainedFiles {
+		if currentPresent[target] {
+			continue
+		}
+		file := ""
+		for _, candidate := range files {
+			if !failures[candidate] {
+				file = candidate
+				break
+			}
+		}
+		orphaned[target] = true
+		if targetRecord := targets[target]; targetRecord != nil {
+			targetRecord.integrity = true
+		}
+		if file == "" {
+			continue
+		}
+		results = append(results, AmendmentResult{
+			File: file, TargetPath: target, SchemaID: SchemaCheckpointAmendmentV1,
+			Blocking: true, Reason: "retained amendment history has no current amendment record",
+		})
+		failures[file] = true
+	}
+	for target := range currentPresent {
+		if _, ok := current[target]; ok {
+			continue
+		}
+		if targetRecord := targets[target]; targetRecord != nil {
+			targetRecord.integrity = true
+		}
+	}
+	for target, entry := range legacy {
+		if _, exists := current[target]; !exists && !currentPresent[target] && !orphaned[target] && entry.index >= 0 {
+			byTarget[target] = &entry.record
+			if targetRecord := targets[target]; targetRecord != nil {
+				targetRecord.amendPath = amendmentReportPath(entry.artifact)
+				targetRecord.amendSHA = entry.artifact.hash
+			}
+		}
+	}
+	for target, entry := range current {
+		legacyEntry, legacyExists := legacy[target]
+		var legacyData []byte
+		if legacyExists {
+			legacyData = legacyEntry.artifact.data
+		}
+		targetRel := strings.TrimPrefix(target, "archive/checkpoints/")
+		lookup := func(hash string) ([]byte, bool, error) {
+			path := generationAmendmentPath(roots[target], targetRel, hash)
+			if artifact := generations[path]; artifact != nil {
+				return artifact.data, true, nil
+			}
+			// Generations are enumerated before the current head, so a supersession
+			// published in between leaves its predecessors outside the snapshot. Retained
+			// generations are immutable and content-addressed, so a live read is exact.
+			return readOptionalAmendment(workspace, path)
+		}
+		_, err := verifyAmendmentChain(workspace, roots[target], target, entry.record, entry.artifact.data, legacyData, legacyExists, lookup, retainedFiles[target])
+		if err != nil || legacyExists && legacyEntry.index < 0 {
+			if targetRecord := targets[target]; targetRecord != nil {
+				targetRecord.integrity = true
+			}
+			results[entry.index].Blocking = true
+			results[entry.index].Reason = "amendment supersession chain failed verification"
+			if err != nil {
+				results[entry.index].Reason += ": " + err.Error()
+			}
+			failures[results[entry.index].File] = true
+			continue
+		}
+		byTarget[target] = &entry.record
+		if targetRecord := targets[target]; targetRecord != nil {
+			targetRecord.amendPath = amendmentReportPath(entry.artifact)
+			targetRecord.amendSHA = entry.artifact.hash
+		}
+	}
+	// Retained generations are not projected, and a valid historical record is
+	// not a second current amendment when a verified current record exists.
+	projected := make([]AmendmentResult, 0, len(results))
+	for _, result := range results {
+		if !result.Blocking && result.TargetPath != "" {
+			if (currentPresent[result.TargetPath] || orphaned[result.TargetPath]) && strings.HasPrefix(result.File, roots[result.TargetPath]+"/"+legacyAmendmentDir+"/") {
+				continue
+			}
+		}
+		projected = append(projected, result)
+	}
+	return byTarget, projected, failures
 }
 
 func validateAmendmentAgainstTarget(workspace string, record *AmendmentRecord, artifact *scanArtifact, repairs []*RepairAttestationRecord) (ContinuityResult, error) {
@@ -882,9 +1093,10 @@ func classifySidecars(workspace string, artifacts []scanArtifact, targets map[st
 			amendment := amendments[artifact.id]
 			if amendment != nil {
 				result.EffectiveDisposition = amendment.Overlay.Status
+				amendTarget := targets[artifact.id]
 				result.EffectiveAmendment = &SidecarAmendmentSummary{
-					Path:          amendmentPathForTarget(artifacts, artifact.id),
-					SHA256:        amendmentSHAForTarget(artifacts, artifact.id),
+					Path:          amendTarget.amendPath,
+					SHA256:        amendTarget.amendSHA,
 					Actor:         amendment.Actor,
 					AppliedAtUTC:  amendment.AppliedAtUTC,
 					Assumptions:   append([]string(nil), amendment.Assumptions...),
@@ -1039,22 +1251,45 @@ func amendmentsContinuity(amendment *AmendmentRecord, target *scanArtifact, _ ma
 	return result
 }
 
-func amendmentPathForTarget(artifacts []scanArtifact, targetPath string) string {
-	rel := strings.TrimPrefix(targetPath, "archive/checkpoints/")
-	for _, artifact := range artifacts {
-		if artifact.area == scanAmendments && artifact.id == pathpkg.Join("archive/checkpoint-amendments", rel+".amendment.json") {
-			return artifact.id
+func amendmentReportPath(artifact *scanArtifact) string {
+	if artifact.reportPath != "" {
+		return artifact.reportPath
+	}
+	return artifact.id
+}
+
+func amendmentArtifactForTarget(artifacts []scanArtifact, targetPath string) *scanArtifact {
+	var fallback *scanArtifact
+	for index := range artifacts {
+		artifact := &artifacts[index]
+		if artifact.area != scanAmendments || artifact.forced != nil {
+			continue
 		}
+		target, err := amendmentTargetFromPath(artifact.id)
+		if err != nil || target != targetPath {
+			continue
+		}
+		if _, err := decodeAndValidateAmendment("", target, artifact.data); err != nil {
+			continue
+		}
+		if strings.HasPrefix(artifact.id, amendmentDir+"/") {
+			return artifact
+		}
+		fallback = artifact
+	}
+	return fallback
+}
+
+func amendmentPathForTarget(artifacts []scanArtifact, targetPath string) string {
+	if artifact := amendmentArtifactForTarget(artifacts, targetPath); artifact != nil {
+		return amendmentReportPath(artifact)
 	}
 	return ""
 }
 
 func amendmentSHAForTarget(artifacts []scanArtifact, targetPath string) string {
-	path := amendmentPathForTarget(artifacts, targetPath)
-	for _, artifact := range artifacts {
-		if artifact.id == path {
-			return artifact.hash
-		}
+	if artifact := amendmentArtifactForTarget(artifacts, targetPath); artifact != nil {
+		return artifact.hash
 	}
 	return ""
 }
@@ -1118,7 +1353,9 @@ func appendLiveNamespaceViolation(rep *Report, artifact *scanArtifact) {
 		result.SchemaID = SchemaCheckpointDispositionV1
 		rep.Sidecars = append(rep.Sidecars, result)
 	case RecordTypeAmendment:
-		rep.Amendments = append(rep.Amendments, AmendmentResult{File: artifact.id, Blocking: true, Reason: result.Reason, SchemaID: SchemaCheckpointAmendmentV1})
+		rep.Amendments = append(rep.Amendments, AmendmentResult{File: amendmentReportPath(artifact), Blocking: true, Reason: result.Reason, SchemaID: SchemaCheckpointAmendmentV1})
+		addBlocking(rep, amendmentReportPath(artifact))
+		return
 	case RecordTypeRepairAttestation:
 		rep.Repairs = append(rep.Repairs, RepairResult{File: artifact.id, Blocking: true, Reason: result.Reason, SchemaID: SchemaCheckpointRepairV1})
 	default:
@@ -1130,7 +1367,9 @@ func appendLiveNamespaceViolation(rep *Report, artifact *scanArtifact) {
 func appendArchiveNamespaceViolation(rep *Report, artifact *scanArtifact) {
 	switch artifact.recordType {
 	case RecordTypeAmendment:
-		rep.Amendments = append(rep.Amendments, AmendmentResult{File: artifact.id, Blocking: true, Reason: "amendment is misplaced outside archive/checkpoint-amendments", SchemaID: SchemaCheckpointAmendmentV1})
+		rep.Amendments = append(rep.Amendments, AmendmentResult{File: amendmentReportPath(artifact), Blocking: true, Reason: "amendment is misplaced outside a checkpoint amendment store", SchemaID: SchemaCheckpointAmendmentV1})
+		addBlocking(rep, amendmentReportPath(artifact))
+		return
 	case RecordTypeRepairAttestation:
 		rep.Repairs = append(rep.Repairs, RepairResult{File: artifact.id, Blocking: true, Reason: "repair attestation is misplaced outside archive/checkpoint-repairs", SchemaID: SchemaCheckpointRepairV1})
 	default:
@@ -1185,13 +1424,17 @@ func (recordType RecordType) String() string {
 }
 
 func amendmentTargetFromPath(artifactPath string) (string, error) {
-	const prefix = "archive/checkpoint-amendments/"
-	if !strings.HasPrefix(artifactPath, prefix) || !strings.HasSuffix(artifactPath, ".amendment.json") {
-		return "", errors.New("amendment path is invalid")
+	dirs := []string{legacyAmendmentDir}
+	for _, root := range backlogroot.CandidateNames {
+		dirs = append(dirs, rootAmendmentDir(root))
 	}
-	rel := strings.TrimSuffix(strings.TrimPrefix(artifactPath, prefix), ".amendment.json")
-	_, target, err := canonicalAmendmentTarget(pathpkg.Join("archive", "checkpoints", rel))
-	return target, err
+	for _, dir := range dirs {
+		if rel, ok := strings.CutPrefix(artifactPath, dir+"/"); ok && strings.HasSuffix(rel, ".amendment.json") {
+			_, target, err := canonicalAmendmentTarget("archive/checkpoints/" + strings.TrimSuffix(rel, ".amendment.json"))
+			return target, err
+		}
+	}
+	return "", errors.New("amendment path is invalid")
 }
 
 func repairTargetFromPath(artifactPath string) (string, error) {

@@ -183,9 +183,16 @@ func collectDirtyCarryForwardPaths(workspace string) ([]string, map[string]FileD
 		exact[f] = true
 	}
 
+	// Amendment store records follow the shared new-only rule, which overrides configured
+	// carry-forward paths; existing records are never stashed or restored.
+	newAmendments := gates.CheckpointAmendmentCarryForwardSet(workspace, entries)
+
 	isCarryForward := func(rel string) bool {
 		if gates.IsIgnoredRuntimeStatePath(rel) {
 			return false
+		}
+		if gates.IsCheckpointAmendmentStorePath(rel) {
+			return newAmendments[rel]
 		}
 		if gates.IsPartAFile(rel, backlogPrefix) || exact[rel] {
 			return true

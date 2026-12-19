@@ -33,6 +33,8 @@ const (
 
 var testHookBeforeAmendPublication func()
 
+var errAmendmentPredecessorChanged = errors.New("amendment predecessor changed; restart evaluation")
+
 // AmendmentOverlay is the terminal compatibility projection authored by Amend.
 type AmendmentOverlay struct {
 	Status     string         `json:"status"`
@@ -45,7 +47,7 @@ type AmendmentOverlay struct {
 	Provenance map[string]any `json:"provenance,omitempty"`
 }
 
-// AmendmentRecord is the append-only record written beside archived checkpoints.
+// AmendmentRecord is a compatibility record for an archived checkpoint.
 type AmendmentRecord struct {
 	SchemaID                  string           `json:"schema_id"`
 	SchemaVersion             string           `json:"schema_version"`
@@ -106,7 +108,7 @@ func Amend(ctx context.Context, workspace string, req AmendRequest) ops.Operatio
 	if err != nil {
 		return refuse(CodePathRejected, "%v", err)
 	}
-	root, err := backlogroot.Resolve(workspace, nil)
+	root, err := resolveCheckpointStore(workspace)
 	if err != nil {
 		return refuse(CodePathRejected, "checkpoint store unavailable: %v", err)
 	}
@@ -157,27 +159,43 @@ func Amend(ctx context.Context, workspace string, req AmendRequest) ops.Operatio
 		Reason:                  req.Reason,
 		Note:                    req.Note,
 	}
-	amendmentRel := pathpkg.Join("archive", "checkpoint-amendments", targetRel+".amendment.json")
+	amendmentRel := amendmentStorePath(root, targetRel)
+	legacyRel := legacyAmendmentPath(targetRel)
 	if _, err := encodeAndValidateAmendment(workspace, record); err != nil {
 		return refuse(string(TokenAmendmentIntegrityFailed), "authored amendment is invalid: %v", err)
 	}
-	if err := inspectOutputPath(root, amendmentRel, req.Apply); err != nil {
+	if err := inspectOutputPath(workspace, amendmentRel, false); err != nil {
 		return refuse(CodePathRejected, "amendment output rejected: %v", err)
 	}
+	legacy, legacyExists, err := readOptionalAmendment(root, legacyRel)
+	if err != nil {
+		return refuse(CodePathRejected, "historical amendment rejected: %v", err)
+	}
 
-	evaluate := func(existing []byte, exists bool) ([]byte, bool, error) {
+	evaluate := func(existing []byte, exists, current bool) ([]byte, bool, []string, error) {
 		candidate := record
+		var chain []string
 		if exists {
 			existingRecord, err := decodeAndValidateAmendment(workspace, req.TargetPath, existing)
 			if err != nil {
-				return nil, false, fmt.Errorf("existing amendment is invalid: %w", err)
+				return nil, false, nil, fmt.Errorf("existing amendment is invalid: %w", err)
+			}
+			if current {
+				retained, err := retainedAmendmentFiles(workspace, root, targetRel)
+				if err != nil {
+					return nil, false, nil, fmt.Errorf("retained amendment history could not be inspected: %w", err)
+				}
+				chain, err = verifyAmendmentChain(workspace, root, req.TargetPath, existingRecord, existing, legacy, legacyExists, amendmentGenerationLookup(workspace, root, targetRel), retained)
+				if err != nil {
+					return nil, false, nil, err
+				}
 			}
 			targetArtifact := &scanArtifact{
 				id: req.TargetPath, area: scanArchive, recordType: recordType,
 				data: targetData, hash: targetHash, size: int64(len(targetData)),
 			}
 			if _, err := validateAmendmentAgainstTarget(workspace, &existingRecord, targetArtifact, targetRepairs); err != nil {
-				return nil, false, fmt.Errorf("existing amendment target continuity failed: %w", err)
+				return nil, false, nil, fmt.Errorf("existing amendment target continuity failed: %w", err)
 			}
 			if req.AppliedAtUTC == "" {
 				candidate.AppliedAtUTC = existingRecord.AppliedAtUTC
@@ -187,31 +205,44 @@ func Amend(ctx context.Context, workspace string, req AmendRequest) ops.Operatio
 			candidate.TargetCompatibilityView = existingRecord.TargetCompatibilityView
 			candidate.SupersedesAmendmentSHA256 = existingRecord.SupersedesAmendmentSHA256
 			if reflect.DeepEqual(candidate, existingRecord) {
-				return append([]byte(nil), existing...), true, nil
+				return append([]byte(nil), existing...), true, chain, nil
 			}
 			if !req.Supersede {
-				return nil, false, errors.New("different amendment already exists; supersede is required")
+				return nil, false, nil, errors.New("different amendment already exists; supersede is required")
 			}
 			candidate.AppliedAtUTC = appliedAt
 			candidate.SupersedesAmendmentSHA256 = sha256Hex(existing)
 		}
 		encoded, err := encodeAndValidateAmendment(workspace, candidate)
 		if err != nil {
-			return nil, false, err
+			return nil, false, nil, err
 		}
-		return encoded, false, nil
+		return encoded, false, chain, nil
 	}
 
 	if req.Preview {
-		existing, exists, err := readOptionalAmendment(root, amendmentRel)
+		existing, exists, err := readOptionalAmendment(workspace, amendmentRel)
 		if err != nil {
 			return refuse(CodePathRejected, "existing amendment rejected: %v", err)
 		}
-		encoded, noop, err := evaluate(existing, exists)
+		current := exists
+		if !current {
+			if err := refuseOrphanedHistory(workspace, root, targetRel); err != nil {
+				return refuse(string(TokenAmendmentIntegrityFailed), "%v", err)
+			}
+		}
+		if !exists && legacyExists {
+			existing, exists = legacy, true
+		}
+		encoded, noop, _, err := evaluate(existing, exists, current)
 		if err != nil {
 			return refuse(string(TokenAmendmentIntegrityFailed), "%v", err)
 		}
-		data, err := amendmentResultData(req.TargetPath, amendmentRel, encoded, targetHash, noop)
+		resultPath := amendmentRel
+		if noop && !current {
+			resultPath = workspaceAmendmentPath(root, legacyRel)
+		}
+		data, err := amendmentResultData(req.TargetPath, resultPath, encoded, targetHash, noop)
 		if err != nil {
 			return refuse(string(TokenAmendmentIntegrityFailed), "preview result encoding failed: %v", err)
 		}
@@ -219,46 +250,185 @@ func Amend(ctx context.Context, workspace string, req AmendRequest) ops.Operatio
 		return ops.OperationResult{Outcome: outcome, OK: true, Message: "preview completed without disk writes", Data: data}
 	}
 
-	noop := false
 	guardPaths, guardHashes, guardAbsent, err := amendmentDecisionGuards(root, req.TargetPath, rel, recordType, targetHash, resolvedSidecar)
 	if err != nil {
 		return refuse(string(TokenAmendmentIntegrityFailed), "decision evidence rejected: %v", err)
 	}
-	casResult, err := ops.CASWriteWithBackoff(ctx, root, amendmentRel, ops.CASBackoffConfig{
-		MaxReadBytes:          scanLimits.MaxBytes,
-		BeforeCheck2:          testHookBeforeAmendPublication,
-		AdditionalGuards:      guardPaths,
-		AdditionalGuardSHA256: guardHashes,
-		AdditionalGuardAbsent: guardAbsent,
-	}, func(pre ops.FilePreState) ([]byte, error) {
-		encoded, isNoop, err := evaluate(pre.RawBytes, pre.Exists)
+	guardPaths = append(guardPaths, legacyRel)
+	if legacyExists {
+		guardHashes[legacyRel] = sha256Hex(legacy)
+	} else {
+		guardAbsent[legacyRel] = true
+	}
+	backlogRel, err := filepath.Rel(workspace, root)
+	if err != nil {
+		return refuse(CodePathRejected, "resolve checkpoint store relative to workspace: %v", err)
+	}
+	rebasedHashes, rebasedAbsent := map[string]string{}, map[string]bool{}
+	for i, guard := range guardPaths {
+		rebased := pathpkg.Join(filepath.ToSlash(backlogRel), guard)
+		guardPaths[i] = rebased
+		if hash, ok := guardHashes[guard]; ok {
+			rebasedHashes[rebased] = hash
+		}
+		if guardAbsent[guard] {
+			rebasedAbsent[rebased] = true
+		}
+	}
+	// A historical no-op must not create even the current store directory. Use
+	// a workspace-root CAS target for its lock, and guard the absent current file.
+	noopTarget := ".gsd-checkpoint-amendment-noop-" + sha256Hex([]byte(amendmentRel))
+	for attempt := 0; attempt < 4; attempt++ {
+		existing, current, err := readOptionalAmendment(workspace, amendmentRel)
 		if err != nil {
-			return nil, err
+			return refuse(CodePathRejected, "existing amendment rejected: %v", err)
 		}
-		noop = isNoop
-		if isNoop {
-			return nil, ops.ErrCASNoop
+		decisionBytes, decisionExists := existing, current
+		if !current {
+			if err := refuseOrphanedHistory(workspace, root, targetRel); err != nil {
+				return refuse(string(TokenAmendmentIntegrityFailed), "%v", err)
+			}
 		}
-		return encoded, nil
-	})
-	if err == nil && noop {
-		data, resultErr := amendmentResultData(req.TargetPath, amendmentRel, casResult.RawBytes, targetHash, true)
-		if resultErr != nil {
-			return refuse(string(TokenAmendmentIntegrityFailed), "idempotent result encoding failed: %v", resultErr)
+		if !current && legacyExists {
+			decisionBytes, decisionExists = legacy, true
 		}
-		return ops.OperationResult{Outcome: OutcomeAmendNoop, OK: true, Message: "identical amendment already exists", Data: data}
+		_, initialNoop, chain, err := evaluate(decisionBytes, decisionExists, current)
+		if err != nil {
+			return refuse(string(TokenAmendmentIntegrityFailed), "%v", err)
+		}
+		legacyNoop := initialNoop && !current && legacyExists
+		if !legacyNoop {
+			if err := inspectOutputPath(workspace, amendmentRel, true); err != nil {
+				return refuse(CodePathRejected, "amendment output rejected: %v", err)
+			}
+		}
+		casTarget := amendmentRel
+		guards := append([]string(nil), guardPaths...)
+		hashes, absent := map[string]string{}, map[string]bool{}
+		for name, hash := range rebasedHashes {
+			hashes[name] = hash
+		}
+		for name, value := range rebasedAbsent {
+			absent[name] = value
+		}
+		for _, name := range chain {
+			guards = append(guards, name)
+			hashes[name] = pathpkg.Base(strings.TrimSuffix(name, ".amendment.json"))
+		}
+		if legacyNoop {
+			casTarget = noopTarget
+			guards = append(guards, amendmentRel)
+			absent[amendmentRel] = true
+		}
+		// A supersession publishes the retained predecessor and the new current
+		// record in one batch, so both are written under the same locks and a
+		// failed publication rolls both back.
+		supersede := current && !initialNoop
+		retainedRel := ""
+		if supersede {
+			retainedRel = generationAmendmentPath(root, targetRel, sha256Hex(existing))
+			if err := inspectOutputPath(workspace, retainedRel, true); err != nil {
+				return refuse(CodePathRejected, "retained amendment output rejected: %v", err)
+			}
+		}
+		noop := false
+		casConfig := ops.CASBackoffConfig{
+			MaxReadBytes:          scanLimits.MaxBytes,
+			BeforeCheck2:          testHookBeforeAmendPublication,
+			AdditionalGuards:      guards,
+			ReadOnlyGuards:        true,
+			AdditionalGuardSHA256: hashes,
+			AdditionalGuardAbsent: absent,
+		}
+		var casResult ops.CASWriteResult
+		if supersede {
+			// The retained predecessor is published before the new head, so a
+			// concurrent reader never sees a head whose predecessor is missing.
+			casConfig.PublishOrder = []string{retainedRel, amendmentRel}
+			var encoded []byte
+			err = ops.CASBatchWriteWithBackoff(ctx, workspace, []string{amendmentRel, retainedRel}, casConfig, func(pre map[string]ops.FilePreState) (map[string][]byte, error) {
+				currentState, retainedState := pre[amendmentRel], pre[retainedRel]
+				if !currentState.Exists || sha256Hex(currentState.RawBytes) != sha256Hex(existing) ||
+					(retainedState.Exists && !bytes.Equal(retainedState.RawBytes, existing)) {
+					return nil, errAmendmentPredecessorChanged
+				}
+				next, isNoop, _, err := evaluate(currentState.RawBytes, true, true)
+				if err != nil {
+					return nil, err
+				}
+				if isNoop {
+					return nil, errAmendmentPredecessorChanged
+				}
+				encoded = next
+				return map[string][]byte{amendmentRel: next, retainedRel: existing}, nil
+			})
+			if err == nil {
+				// The batch published exactly encoded under its locks; re-reading
+				// the head here would race a later valid supersession.
+				casResult = ops.CASWriteResult{SHA256Hex: sha256Hex(encoded), RawBytes: encoded}
+			}
+		} else {
+			casResult, err = ops.CASWriteWithBackoff(ctx, workspace, casTarget, casConfig, func(pre ops.FilePreState) ([]byte, error) {
+				if legacyNoop {
+					noop = true
+					return nil, ops.ErrCASNoop
+				}
+				if pre.Exists != current || (pre.Exists && sha256Hex(pre.RawBytes) != sha256Hex(existing)) {
+					return nil, errAmendmentPredecessorChanged
+				}
+				decisionBytes, decisionExists := pre.RawBytes, pre.Exists
+				if !pre.Exists && legacyExists {
+					decisionBytes, decisionExists = legacy, true
+				}
+				encoded, isNoop, _, err := evaluate(decisionBytes, decisionExists, pre.Exists)
+				if err != nil {
+					return nil, err
+				}
+				noop = isNoop
+				if isNoop {
+					return nil, ops.ErrCASNoop
+				}
+				return encoded, nil
+			})
+		}
+		if errors.Is(err, errAmendmentPredecessorChanged) {
+			continue
+		}
+		if err == nil && noop {
+			resultPath, resultBytes := amendmentRel, casResult.RawBytes
+			if legacyNoop {
+				resultPath, resultBytes = workspaceAmendmentPath(root, legacyRel), legacy
+			}
+			data, resultErr := amendmentResultData(req.TargetPath, resultPath, resultBytes, targetHash, true)
+			if resultErr != nil {
+				return refuse(string(TokenAmendmentIntegrityFailed), "idempotent result encoding failed: %v", resultErr)
+			}
+			return ops.OperationResult{Outcome: OutcomeAmendNoop, OK: true, Message: "identical amendment already exists", Data: data}
+		}
+		if err != nil {
+			return refuse(string(TokenAmendmentIntegrityFailed), "amendment apply failed: %v", err)
+		}
+		if sha256Hex(casResult.RawBytes) != casResult.SHA256Hex {
+			return refuse(string(TokenAmendmentIntegrityFailed), "amendment post-write verification failed")
+		}
+		data, err := amendmentResultData(req.TargetPath, amendmentRel, casResult.RawBytes, targetHash, false)
+		if err != nil {
+			return refuse(string(TokenAmendmentIntegrityFailed), "applied result encoding failed: %v", err)
+		}
+		return ops.OperationResult{Outcome: OutcomeAmendApplied, OK: true, Message: "append-only amendment applied atomically", Data: data}
 	}
+	return refuse(string(TokenAmendmentIntegrityFailed), "amendment predecessor changed repeatedly")
+}
+
+func refuseOrphanedHistory(workspace, root, targetRel string) error {
+	retained, err := retainedAmendmentFiles(workspace, root, targetRel)
 	if err != nil {
-		return refuse(string(TokenAmendmentIntegrityFailed), "amendment apply failed: %v", err)
+		return fmt.Errorf("retained amendment history could not be inspected: %w", err)
 	}
-	if sha256Hex(casResult.RawBytes) != casResult.SHA256Hex {
-		return refuse(string(TokenAmendmentIntegrityFailed), "amendment post-write verification failed")
+	if len(retained) > 0 {
+		return fmt.Errorf("retained amendment history %s has no current record", retained[0])
 	}
-	data, err := amendmentResultData(req.TargetPath, amendmentRel, casResult.RawBytes, targetHash, false)
-	if err != nil {
-		return refuse(string(TokenAmendmentIntegrityFailed), "applied result encoding failed: %v", err)
-	}
-	return ops.OperationResult{Outcome: OutcomeAmendApplied, OK: true, Message: "append-only amendment applied atomically", Data: data}
+	return nil
 }
 
 func amendmentDecisionGuards(root, targetPath, rel string, recordType RecordType, targetHash string, pairSet *amendSidecarPairSet) ([]string, map[string]string, map[string]bool, error) {

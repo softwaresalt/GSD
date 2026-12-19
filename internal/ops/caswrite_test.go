@@ -80,6 +80,36 @@ func TestCASWriteWithBackoff_UncontendedSuccess(t *testing.T) {
 	}
 }
 
+func TestCASReadOnlyGuardsAndAbsentNoop(t *testing.T) {
+	root := t.TempDir()
+	guardDir := filepath.Join(root, "foreign")
+	if err := os.Mkdir(guardDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	guard := filepath.Join("foreign", "guard")
+	writeCASFixture(t, root, guard, []byte("untouched"))
+	result, err := CASWriteWithBackoff(t.Context(), root, "target", CASBackoffConfig{
+		ReadOnlyGuards: true, AdditionalGuards: []string{guard, "foreign/missing"},
+		AdditionalGuardSHA256: map[string]string{guard: func() string {
+			sum := sha256.Sum256([]byte("untouched"))
+			return hex.EncodeToString(sum[:])
+		}()},
+		AdditionalGuardAbsent: map[string]bool{"foreign/missing": true},
+	}, func(pre FilePreState) ([]byte, error) {
+		if pre.Exists {
+			t.Fatal("unexpected target")
+		}
+		return nil, ErrCASNoop
+	})
+	if err != nil || result.RawBytes != nil || result.SHA256Hex != "" {
+		t.Fatalf("absent no-op = %+v, %v", result, err)
+	}
+	entries, err := os.ReadDir(guardDir)
+	if err != nil || len(entries) != 1 || entries[0].Name() != "guard" {
+		t.Fatalf("read-only guards changed their directory: %v, %v", entries, err)
+	}
+}
+
 func TestCASWriteWithBackoff_ContentionSucceedsWithinThreeRetries(t *testing.T) {
 	defer reportCASStub(t)
 	root, rel := t.TempDir(), t.Name()+".md"
@@ -263,6 +293,68 @@ func TestCASBatchWriteWithBackoff(t *testing.T) {
 	}
 	if string(readCASFixture(t, root, "a.md")) != "A\n" || string(readCASFixture(t, root, "b.md")) != "B\n" {
 		t.Fatal("batch did not write normalized values")
+	}
+}
+
+func TestCASBatchPublishOrderControlsWritesNotLocksAndRollsBack(t *testing.T) {
+	root := t.TempDir()
+	for _, dir := range []string{"a", "z"} {
+		if err := os.MkdirAll(filepath.Join(root, dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeCASFixture(t, root, "z/first.md", []byte("first"))
+	writeCASFixture(t, root, "a/second.md", []byte("second"))
+	targets := []string{"a/second.md", "z/first.md"}
+	candidates := func(map[string]FilePreState) (map[string][]byte, error) {
+		return map[string][]byte{"z/first.md": []byte("new first"), "a/second.md": []byte("new second")}, nil
+	}
+
+	var locks, syncs []string
+	oldLock, oldSync := testHookOnSharedLockPublished, syncParentDir
+	t.Cleanup(func() { testHookOnSharedLockPublished, syncParentDir = oldLock, oldSync })
+	testHookOnSharedLockPublished = func(lockPath string) { locks = append(locks, filepath.Base(filepath.Dir(lockPath))) }
+	syncParentDir = func(dir string) error {
+		if base := filepath.Base(dir); len(syncs) == 0 || syncs[len(syncs)-1] != base {
+			syncs = append(syncs, base)
+		}
+		return nil
+	}
+
+	cfg := CASBackoffConfig{PublishOrder: []string{"z/first.md", "a/second.md"}}
+	if err := CASBatchWriteWithBackoff(context.Background(), root, targets, cfg, candidates); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(locks, ","); got != "a,z" {
+		t.Fatalf("lock order must stay sorted: %s", got)
+	}
+	if got := strings.Join(syncs, ","); got != "z,a" {
+		t.Fatalf("writes must follow the publish order: %s", got)
+	}
+
+	writeCASFixture(t, root, "z/first.md", []byte("first"))
+	writeCASFixture(t, root, "a/second.md", []byte("second"))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	cancelled := false
+	syncParentDir = func(string) error {
+		if !cancelled && string(readCASFixture(t, root, "z/first.md")) == "new first" {
+			cancelled = true
+			cancel()
+		}
+		return nil
+	}
+	err := CASBatchWriteWithBackoff(ctx, root, targets, cfg, candidates)
+	if !cancelled || !errors.Is(err, context.Canceled) {
+		t.Fatalf("failure after the first write: cancelled=%v err=%v", cancelled, err)
+	}
+	if string(readCASFixture(t, root, "z/first.md")) != "first" || string(readCASFixture(t, root, "a/second.md")) != "second" {
+		t.Fatal("first published target was not rolled back")
+	}
+
+	cfg.PublishOrder = []string{"z/first.md"}
+	if err := CASBatchWriteWithBackoff(context.Background(), root, targets, cfg, candidates); err == nil {
+		t.Fatal("publish order that omits a target must be rejected")
 	}
 }
 
@@ -577,6 +669,22 @@ func TestCASRejectsSymlinkTargetsAndEscapingParents(t *testing.T) {
 	}
 	if got, err := os.ReadFile(filepath.Join(outside, "file.md")); err != nil || string(got) != "outside" {
 		t.Fatalf("outside target changed: %q, %v", got, err)
+	}
+}
+
+func TestCASWriteAmendmentStoreIsByteExact(t *testing.T) {
+	root, rel := t.TempDir(), ".gsd/checkpoints/amendments/.backlogit/x.amendment.json"
+	if err := os.MkdirAll(filepath.Dir(filepath.Join(root, filepath.FromSlash(rel))), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	want := []byte("\xef\xbb\xbf{\r\n\"a\": 1\r\n}\r\n")
+	if _, err := CASWriteWithBackoff(context.Background(), root, rel, CASBackoffConfig{}, func(FilePreState) ([]byte, error) {
+		return want, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := readCASFixture(t, root, filepath.FromSlash(rel)); !bytes.Equal(got, want) {
+		t.Fatalf("amendment store bytes were rewritten: %q, want %q", got, want)
 	}
 }
 

@@ -355,31 +355,105 @@ func stashClause(prefix string) string {
 	return prefix[cut:]
 }
 
+// isNewFileEntry reports whether a status record is an untracked or index-added regular candidate.
+func isNewFileEntry(e WorktreeEntry) bool {
+	return (e.Index == '?' && e.Worktree == '?') || (e.Index == 'A' && (e.Worktree == ' ' || e.Worktree == 'M'))
+}
+
+// newRegularFileWithinCap applies the lexical, symlink/reparse-point and size rules shared by every
+// new-file carry-forward qualification.
+func newRegularFileWithinCap(workspace, rel string) bool {
+	if strings.ContainsAny(rel, "\\:") {
+		return false
+	}
+	for _, seg := range strings.Split(rel, "/") {
+		if strings.EqualFold(seg, ".git") {
+			return false
+		}
+	}
+	if !pathNoLinks(workspace, rel) {
+		return false
+	}
+	info, err := os.Lstat(filepath.Join(workspace, filepath.FromSlash(rel)))
+	return err == nil && info.Mode().IsRegular() && info.Size() <= DefaultMaxCarryForwardDocBytes
+}
+
 // stashDocCandidate reports whether a status record is a new regular Markdown file under the docs
 // root, within the size cap, that passes the lexical and symlink/reparse-point rules (the stash
 // reference is checked separately).
 func stashDocCandidate(workspace string, e WorktreeEntry) bool {
-	newFile := (e.Index == '?' && e.Worktree == '?') || (e.Index == 'A' && (e.Worktree == ' ' || e.Worktree == 'M'))
 	docsPrefix := ResolveDocsRoot(workspace) + "/"
-	if !newFile || !strings.HasPrefix(e.Path, docsPrefix) || len(e.Path) == len(docsPrefix) {
+	if !isNewFileEntry(e) || !strings.HasPrefix(e.Path, docsPrefix) || len(e.Path) == len(docsPrefix) {
 		return false
 	}
 	if !strings.HasSuffix(strings.ToLower(e.Path), ".md") {
 		return false
 	}
-	if strings.ContainsAny(e.Path, "\\:") {
-		return false
+	return newRegularFileWithinCap(workspace, e.Path)
+}
+
+// IsCheckpointAmendmentStorePath reports whether rel is a file path inside the checkpoint amendment store.
+func IsCheckpointAmendmentStorePath(rel string) bool {
+	return strings.HasPrefix(rel, carryForwardAmendmentDir) && len(rel) > len(carryForwardAmendmentDir)
+}
+
+// checkpointAmendmentHeadPath maps a retained generation path to the current amendment record it
+// depends on. ok is false for every other path.
+func checkpointAmendmentHeadPath(rel string) (string, bool) {
+	rest, found := strings.CutPrefix(rel, carryForwardAmendmentDir+"generations/")
+	if !found {
+		return "", false
 	}
-	for _, seg := range strings.Split(e.Path, "/") {
-		if strings.EqualFold(seg, ".git") {
-			return false
+	root, rest, found := strings.Cut(rest, "/")
+	if !found || root == "" {
+		return "", false
+	}
+	slash := strings.LastIndexByte(rest, '/')
+	if slash < 1 {
+		return "", false
+	}
+	return carryForwardAmendmentDir + root + "/" + rest[:slash] + ".amendment.json", true
+}
+
+// CheckpointAmendmentCarryForwardSet returns the amendment store paths that qualify for carry-forward.
+// Only NEW records qualify, and a new retained generation additionally requires that its head is clean
+// or itself carried: a dirty head that does not qualify (modified, deleted, renamed, conflicted) withholds
+// the generations that depend on it. This rule overrides configured carry-forward paths.
+func CheckpointAmendmentCarryForwardSet(workspace string, entries []WorktreeEntry) map[string]bool {
+	byPath := make(map[string][]WorktreeEntry, len(entries))
+	for _, e := range entries {
+		byPath[e.Path] = append(byPath[e.Path], e)
+	}
+	qualifies := func(path string) bool {
+		g := byPath[path]
+		return len(g) == 1 && CheckpointAmendmentNewRecord(workspace, g[0])
+	}
+	carried := map[string]bool{}
+	for path := range byPath {
+		if !qualifies(path) {
+			continue
 		}
+		if head, ok := checkpointAmendmentHeadPath(path); ok && byPath[head] != nil && !qualifies(head) {
+			continue
+		}
+		carried[path] = true
 	}
-	if !pathNoLinks(workspace, e.Path) {
+	return carried
+}
+
+// CheckpointAmendmentNewRecord reports whether a status record is a NEW regular file in the checkpoint
+// amendment store (current or retained generations). Carry-forward is for new entries only, so a
+// modified, deleted or renamed tracked record never qualifies. Only amendment record filenames
+// qualify; dot-prefixed atomic-write temporaries are never carried.
+func CheckpointAmendmentNewRecord(workspace string, e WorktreeEntry) bool {
+	if !isNewFileEntry(e) || !IsCheckpointAmendmentStorePath(e.Path) {
 		return false
 	}
-	info, err := os.Lstat(filepath.Join(workspace, filepath.FromSlash(e.Path)))
-	return err == nil && info.Mode().IsRegular() && info.Size() <= DefaultMaxCarryForwardDocBytes
+	leaf := e.Path[strings.LastIndexByte(e.Path, '/')+1:]
+	if strings.HasPrefix(leaf, ".") || !strings.HasSuffix(leaf, ".amendment.json") {
+		return false
+	}
+	return newRegularFileWithinCap(workspace, e.Path)
 }
 
 // WorktreeCleanlinessCheck classifies dirty paths against the carry-forward set. workspace is only
@@ -458,6 +532,14 @@ func WorktreeCleanlinessCheck(workspace string, readers any) TopologyCheck {
 		byPath[e.Path] = append(byPath[e.Path], e)
 	}
 
+	// Checkpoint amendment store records follow their own new-only rule, which overrides any
+	// configured carry-forward directory or file covering the store.
+	newAmendments := CheckpointAmendmentCarryForwardSet(workspace, entries)
+	matchesConfigured := func(p string) bool {
+		return !IsCheckpointAmendmentStorePath(p) && matchesCarryForward(p, prefixes, exactSet)
+	}
+	isCarried := func(p string) bool { return newAmendments[p] || matchesConfigured(p) }
+
 	// Stash-referenced companion documents: independent qualification of new docs/ files.
 	stashPaths := []string{}
 	stashWarning := ""
@@ -466,7 +548,7 @@ func WorktreeCleanlinessCheck(workspace string, readers any) TopologyCheck {
 		var cands []string
 		for _, p := range order {
 			g := byPath[p]
-			if len(g) == 1 && !matchesCarryForward(p, prefixes, exactSet) && stashDocCandidate(workspace, g[0]) {
+			if len(g) == 1 && !isCarried(p) && stashDocCandidate(workspace, g[0]) {
 				cands = append(cands, p)
 			}
 		}
@@ -495,7 +577,7 @@ func WorktreeCleanlinessCheck(workspace string, readers any) TopologyCheck {
 	for _, path := range order {
 		group := byPath[path]
 		e := group[0]
-		if baseline != nil && !matchesCarryForward(path, prefixes, exactSet) {
+		if baseline != nil && !isCarried(path) {
 			if _, isForeign := baseline.ForeignPaths[path]; isForeign {
 				if len(EvaluatePathIntersectionOwnership(ownedPaths, []string{path})) != 0 {
 					overlap = append(overlap, path)
@@ -505,11 +587,11 @@ func WorktreeCleanlinessCheck(workspace string, readers any) TopologyCheck {
 				continue
 			}
 		}
-		if matchesCarryForward(path, prefixes, exactSet) && !carryForwardPathSafe(workspace, path) {
+		if matchesConfigured(path) && !carryForwardPathSafe(workspace, path) {
 			blocking = append(blocking, path)
 			continue
 		}
-		if !stashOK[path] && !matchesCarryForward(e.Path, prefixes, exactSet) {
+		if !stashOK[path] && !isCarried(e.Path) {
 			if !ownershipAvailable {
 				blocking = append(blocking, path)
 				continue

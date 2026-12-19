@@ -1059,6 +1059,8 @@ func TestCheckpointContinuityPathsAreUnmanagedAcrossAdapters(t *testing.T) {
 		".backlog/archive/checkpoint-repairs/x.repair.json",
 		"work/archive/checkpoint-amendments/x.amendment.json",
 		"work/archive/checkpoint-repairs/x.repair.json",
+		".gsd/checkpoints/amendments/.backlogit/x.amendment.json",
+		".gsd/checkpoints/amendments/generations/.backlog/x/0123.amendment.json",
 	}
 	for _, path := range paths {
 		t.Run(strings.ReplaceAll(path, "/", "_"), func(t *testing.T) {
@@ -1081,6 +1083,7 @@ func TestCheckpointContinuityPathsAreUnmanagedAcrossAdapters(t *testing.T) {
 			for _, segment := range []string{
 				"/archive/checkpoint-amendments/",
 				"/archive/checkpoint-repairs/",
+				"/.gsd/checkpoints/amendments/",
 			} {
 				if !strings.Contains(script, segment) {
 					t.Fatalf("%s script missing unmanaged segment %q", name, segment)

@@ -34,9 +34,9 @@ LEGACY_NO_SCHEMA_VERSION, QUARANTINED), never rewrites a record, and exits 3 whe
 the blocking set is non-empty. --strict-archive promotes archived unresolved
 records to blocking; configured strictness cannot be downgraded.
 
-amend previews or applies an append-only terminal overlay beside an archived
-checkpoint. It never rewrites the target. --apply writes the amendment;
---supersede is required to replace a different existing amendment.
+amend previews or applies a terminal overlay for an archived checkpoint in the
+workspace-owned store. It never rewrites the target or historical amendments.
+--apply writes the amendment; --supersede is required to replace a different existing amendment.
 
 finalize-merged inspects active checkpoints for the calling role against terminal
 PR merge or shipment closure proof (read-only when --checkpoint is omitted), or

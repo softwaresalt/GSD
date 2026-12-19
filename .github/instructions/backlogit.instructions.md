@@ -246,7 +246,7 @@ trial-and-error downgrade:
 | `gsd-checkpoint-v0` | `0.0.0` | Historical V0 checkpoint |
 | `autoharness-checkpoint-legacy` | `1.0.0` | Deterministically classified schema-less legacy checkpoint |
 | `checkpoint-disposition-v1` | `1.0.0` | Archived-checkpoint disposition sidecar |
-| `checkpoint-amendment-v1` | `1.0.0` | Append-only archived-checkpoint amendment |
+| `checkpoint-amendment-v1` | `1.0.0` | Archived-checkpoint amendment and supersession chain |
 | `checkpoint-repair-attestation-v1` | `1.0.0` | Producer repair continuity |
 
 Classify by path and filename suffix before JSON schema validation:
@@ -255,8 +255,14 @@ Classify by path and filename suffix before JSON schema validation:
   `<backlog_root>/archive/checkpoints/*.json` contain checkpoint records;
 * `<backlog_root>/archive/checkpoints/*.disposition.json` contains disposition
   sidecars and never contributes to checkpoint `total`;
+* `.gsd/checkpoints/amendments/<R>/*.amendment.json` contains current
+  amendment records, where `<R>` is the resolved backlog root basename
+  (`.backlog` or `.backlogit`);
+* `.gsd/checkpoints/amendments/generations/<R>/<target>/<sha256>.amendment.json`
+  retains superseded generations immutably by raw-byte SHA-256;
 * `<backlog_root>/archive/checkpoint-amendments/*.amendment.json` contains
-  amendment records;
+  historical records and is read-only; these records stay readable and are never
+  written or lock-filed by `amend`;
 * `<backlog_root>/archive/checkpoint-repairs/*.repair.json` contains repair
   attestations.
 
@@ -324,14 +330,21 @@ No record is silently unclassified.
 Use `gsd checkpoint amend` only for an original target under
 `archive/checkpoints/`; the original bytes need not already classify as terminal
 or recognized. The amendment overlay itself must project a terminal status.
-Live `checkpoints/` targets remain forbidden. The operation is CLI-only (`MCP: false`): `--preview`
-is non-mutating, `--apply` writes an append-only
-`archive/checkpoint-amendments/*.amendment.json`, and `--supersede` is permitted
-only with `--apply` for an explicit replacement chain. Re-applying identical
-amendments is idempotent. The amendment auto-computes and binds the original target's
-raw-byte SHA-256, records its source schema and terminal projection, and must
-fail closed on R15 integrity mismatch, path escape, live targets,
-or an unverified supersession chain. Never add this operation to MCP projection.
+Live `checkpoints/` targets remain forbidden. The operation is CLI-only (`MCP: false`):
+`--preview` is non-mutating; `--apply` publishes the current record under
+`.gsd/checkpoints/amendments/<R>/` (the target path minus
+`archive/checkpoints/`), never under the Backlogit-owned root. `--supersede` is
+permitted only with `--apply`: retain the predecessor immutably before publishing
+its replacement, linked with schema `1.0.0`'s `supersedes_amendment_sha256`.
+Re-applying identical amendments is idempotent; an identical historical record
+is reused at its historical path without writing the workspace store.
+Report-facing amendment paths are workspace-relative, including historical
+reuse; target paths stay backlog-root-relative. The amendment auto-computes and
+binds the original target's raw-byte SHA-256, records its source schema and
+terminal projection, and must fail closed on R15 integrity mismatch, path
+escape, live targets, or an unverified supersession chain. Historical-only
+records may have unverifiable older supersessions; a current chain must reach
+the historical record when one exists. Never add this operation to MCP projection.
 For sidecar targets, an amendment is supported only when the sidecar validates,
 is 1:1 paired with a distinct archived checkpoint, and its projection is
 `quarantine`, `retain`, or `supersede`; `resolve` is already terminal, and a

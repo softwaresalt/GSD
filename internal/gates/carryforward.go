@@ -26,6 +26,7 @@ const (
 	carryForwardMaxBlobBytes          = 64 * 1024
 	carryForwardMaxEntries            = 32
 	carryForwardRoot                  = ".gsd/"
+	carryForwardAmendmentDir          = ".gsd/checkpoints/amendments/"
 	carryForwardGitTimeout            = 30 * time.Second
 
 	// DefaultMaxCarryForwardDocBytes caps the size of a stash-referenced companion document.
@@ -50,13 +51,14 @@ var carryForwardDenied = map[string]bool{
 }
 
 // LoadCarryForwardConfig reads the COMMITTED HEAD copy of .gsd/carry-forward.yaml and returns the
-// effective carry-forward set. backlogDirPrefix (for example ".backlogit/") is always carried, as is
-// the config file's own path. Any failure narrows the set to those built-ins and sets Warning; it
+// effective carry-forward set. backlogDirPrefix (for example ".backlogit/") is always carried, as
+// is the config file's own path. New checkpoint amendment records are qualified separately (see
+// CheckpointAmendmentNewRecord). Any failure narrows the set to those built-ins and sets Warning; it
 // never widens it. Working-tree content is never read.
 func LoadCarryForwardConfig(workspace, backlogDirPrefix string) CarryForwardConfig {
 	cfg := CarryForwardConfig{
 		Files:       []string{CarryForwardConfigPath, ".gitignore", ".gsd/config.yaml"},
-		Directories: []string{normalizeDirPrefix(backlogDirPrefix)},
+		Directories: appendUnique(nil, normalizeDirPrefix(backlogDirPrefix)),
 		Source:      CarryForwardSourceBuiltinFallback,
 	}
 	sha, err := carryForwardGit(workspace, 256, "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
