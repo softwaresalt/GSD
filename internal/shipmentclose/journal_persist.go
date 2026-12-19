@@ -21,7 +21,7 @@ import (
 )
 
 // NormalizeCloseJSONBytes normalizes serialized close JSON bytes for targetPath
-// using ops.NormalizeManagedTextBytesForPath.
+// using safefs.NormalizeManagedTextBytesForPath.
 func NormalizeCloseJSONBytes(targetPath string, data []byte) []byte {
 	return safefs.NormalizeManagedTextBytesForPath(targetPath, data)
 }
