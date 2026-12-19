@@ -4,6 +4,15 @@
 
 ### Changed
 
+- **Filesystem substrate extracted from `internal/ops` into `internal/safefs` (Phase 2, Milestone 3):** workspace
+  containment, bounded JSON reads, OS and shared file locks, managed-text atomic writes, and CAS writes (with their
+  platform files, tests, and the frozen checkpoint corpus) now live in `internal/safefs`, which imports only the
+  standard library, `x/sys`, and the leaf `internal/backlogroot`. `internal/ops` keeps operation contracts, the
+  registry, MCP/CLI transport adapters, and subprocess execution, and exposes the moved API through a thin compatibility
+  facade (`safefs_compat.go`) whose sentinel errors are the same values, so `errors.Is`/`errors.As` and every `ops.X`
+  caller are unchanged. This is a behavior-preserving refactor with no change to storage formats, receipts, locking,
+  CAS, containment, or Backlogit semantics. See `docs/ARCHITECTURE.md`.
+
 - **`grill-me` skill renamed to `gsd-interview-me`:** the front-door Socratic intent-engineering skill is now
   `gsd-interview-me` (`templates/skills/gsd-interview-me/SKILL.md.tmpl` and `.github/skills/gsd-interview-me/SKILL.md`,
   emitting `GSD_INTERVIEW_ME_INTENT_CRYSTALLIZED` while consumers continue accepting legacy
