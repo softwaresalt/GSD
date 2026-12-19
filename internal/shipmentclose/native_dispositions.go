@@ -21,9 +21,10 @@ const (
 	// nativeStateArchivalVerified marks the durable checkpoint written once the shipment archival is verified,
 	// before any later read or recheck can fail.
 	nativeStateArchivalVerified = "archival_verified_dispositions_pending"
-
-	maxAuditReferrerIDs = 32
 )
+
+// newReferrerIndex builds the one live-referrer index of a close audit; tests count its use.
+var newReferrerIndex = gates.NewDeliberationReferrerIndex
 
 type nativeDispositionProgress struct {
 	State       string                         `json:"state,omitempty"`
@@ -312,7 +313,7 @@ func finishNativeDispositions(ctx context.Context, opts RunCascadeCloseOptions, 
 	}
 	// The audit record is made durable and read back while the checkpoint is still pending, so a failure to
 	// retain it leaves the close resumable instead of reporting success or finalizing the session.
-	audit, err := buildNativeDispositionAudit(root, p)
+	audit, err := buildNativeDispositionAudit(ctx, root, p)
 	if err != nil {
 		return failed(err)
 	}
@@ -394,23 +395,27 @@ func verifyFinalNativeDispositions(ctx context.Context, workspace, shipment stri
 }
 
 // buildNativeDispositionAudit records, per linked deliberation, the digest before the cascade, the digest now,
-// and the live referrers. The record is retained in the GSD evidence file, never in the backlog root.
-func buildNativeDispositionAudit(root string, p *nativeDispositionProgress) (map[string]any, error) {
+// and every live referrer. The record is retained in the GSD evidence file, never in the backlog root. One
+// index read serves all entries, retained ones included, and ctx bounds that read.
+func buildNativeDispositionAudit(ctx context.Context, root string, p *nativeDispositionProgress) (map[string]any, error) {
+	index, err := newReferrerIndex(ctx, root, p.Plan.ShipmentID)
+	if err != nil {
+		return nil, fmt.Errorf("index live deliberation referrers: %w", err)
+	}
 	entries := make([]map[string]any, 0, len(p.Plan.Entries))
 	for _, entry := range p.Plan.Entries {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		postSHA := ""
 		if state, err := gates.ObserveNativeDisposition(root, entry.DeliberationID); err == nil {
 			postSHA = state.RecordSHA256
 		}
-		referrers, complete := gates.LiveDeliberationReferrers(root, p.Plan.ShipmentID, entry.DeliberationID)
-		count := len(referrers)
-		if count > maxAuditReferrerIDs {
-			referrers = referrers[:maxAuditReferrerIDs]
-		}
+		referrers, complete := index.Referrers(entry.DeliberationID)
 		entries = append(entries, map[string]any{
 			"deliberation_id": entry.DeliberationID, "action": entry.Action, "outcome": string(entry.Outcome),
 			"pre_record_sha256": p.PreDigests[entry.DeliberationID], "post_record_sha256": postSHA,
-			"live_referrer_ids": referrers, "live_referrer_count": count, "referrer_scan_complete": complete,
+			"live_referrer_ids": referrers, "live_referrer_count": len(referrers), "referrer_scan_complete": complete,
 		})
 	}
 	return map[string]any{

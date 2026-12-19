@@ -1382,6 +1382,7 @@ type sharedReferenceScanner struct {
 	root       string
 	scope      map[string]bool
 	loaded     bool
+	loadErr    error
 	incomplete bool
 	sources    []sharedReferenceSource
 }
@@ -1394,47 +1395,74 @@ type sharedReferenceSource struct {
 }
 
 func (s *sharedReferenceScanner) load() {
+	_ = s.loadContext(context.Background())
+}
+
+// loadContext reads every source once; a canceled context stops the scan and leaves the result incomplete.
+func (s *sharedReferenceScanner) loadContext(ctx context.Context) error {
 	if s.loaded {
-		return
+		return nil
 	}
 	s.loaded = true
-	entries, err := os.ReadDir(filepath.Join(s.root, "queue"))
-	if err != nil && !os.IsNotExist(err) {
+	s.loadErr = s.readSources(ctx)
+	if s.loadErr != nil {
 		s.incomplete = true
 	}
-	for _, e := range entries {
-		name := e.Name()
-		if strings.HasPrefix(name, ".") || !strings.HasSuffix(name, ".md") {
-			continue
+	return s.loadErr
+}
+
+func (s *sharedReferenceScanner) readSources(ctx context.Context) error {
+	// An item is closed by its declared status, never by its directory: a file relocated to archive/ that still
+	// declares an open status remains a live referrer.
+	for _, dir := range []string{"queue", "archive"} {
+		if err := ctx.Err(); err != nil {
+			return err
 		}
-		id := strings.TrimSuffix(name, ".md")
-		path := filepath.Join(s.root, "queue", name)
-		if s.scope[id] {
-			continue
-		}
-		if e.IsDir() || backlogroot.IsSymlinkOrReparsePoint(path) {
+		entries, err := os.ReadDir(filepath.Join(s.root, dir))
+		if err != nil && !os.IsNotExist(err) {
 			s.incomplete = true
-			continue
 		}
-		raw, err := os.ReadFile(path)
-		if err != nil {
-			s.incomplete = true
-			continue
+		for _, e := range entries {
+			name := e.Name()
+			if strings.HasPrefix(name, ".") || !strings.HasSuffix(name, ".md") {
+				continue
+			}
+			id := strings.TrimSuffix(name, ".md")
+			path := filepath.Join(s.root, dir, name)
+			if s.scope[id] {
+				continue
+			}
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if e.IsDir() || backlogroot.IsSymlinkOrReparsePoint(path) {
+				s.incomplete = true
+				continue
+			}
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				s.incomplete = true
+				continue
+			}
+			text := string(raw)
+			fm, _, _ := ParseMarkdownFrontmatter(path)
+			if fm["status"] == "archived" || (fm["artifact_type"] == "shipment" && fm["status"] == "shipped") {
+				continue
+			}
+			s.sources = append(s.sources, sharedReferenceSource{label: "live item " + id, id: id, ref: id, text: text})
 		}
-		text := string(raw)
-		if fm, _, _ := ParseMarkdownFrontmatter(path); fm["artifact_type"] == "shipment" && fm["status"] == "shipped" {
-			continue
-		}
-		s.sources = append(s.sources, sharedReferenceSource{label: "live item " + id, id: id, ref: id, text: text})
 	}
 	raw, err := os.ReadFile(filepath.Join(s.root, "stash.jsonl"))
 	if err != nil {
 		if !os.IsNotExist(err) {
 			s.incomplete = true
 		}
-		return
+		return nil
 	}
 	for i, line := range strings.Split(string(raw), "\n") {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		line = strings.TrimSpace(line)
 		if line == "" {
 			continue
@@ -1454,6 +1482,7 @@ func (s *sharedReferenceScanner) load() {
 		}
 		s.sources = append(s.sources, sharedReferenceSource{label: fmt.Sprintf("active stash entry (line %d)", i+1), ref: ref, text: line})
 	}
+	return nil
 }
 
 // scanIncomplete reports whether any item file or the stash could not be read, so absence of a reference is unproven.
@@ -1477,25 +1506,71 @@ func (s *sharedReferenceScanner) referencedBy(dlID string) string {
 	return ""
 }
 
-// LiveDeliberationReferrers returns the sorted IDs of the live items and active stash entries outside
-// closure_scope(shipmentID) that mention dlID, and whether the scan read every source.
-func LiveDeliberationReferrers(root, shipmentID, dlID string) ([]string, bool) {
+// DeliberationReferrerIndex answers "which live sources mention this deliberation" for any number of
+// deliberations after one read of the backlog items and the stash.
+type DeliberationReferrerIndex struct {
+	scanner *sharedReferenceScanner
+	byID    map[string][]string
+}
+
+var deliberationMentionRe = regexp.MustCompile(`\d+(?:\.\d+)*-DL`)
+
+func isDeliberationIDByte(b byte, allowDot bool) bool {
+	return b == '_' || b == '-' || (allowDot && b == '.') || (b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+}
+
+// NewDeliberationReferrerIndex reads every live source once and indexes the deliberation IDs they mention,
+// excluding closure_scope(shipmentID). A canceled context stops the read and returns its error.
+func NewDeliberationReferrerIndex(ctx context.Context, root, shipmentID string) (*DeliberationReferrerIndex, error) {
 	_, _, shipment := LocateItemFile(root, shipmentID)
 	manifestSet := map[string]bool{}
 	for _, id := range extractShipmentManifestIDs(shipment) {
 		manifestSet[id] = true
 	}
-	refs := &sharedReferenceScanner{root: root, scope: closureScopeSet(shipmentID, manifestSet)}
-	refs.load()
-	re := regexp.MustCompile(`(?:^|[^\w.-])` + regexp.QuoteMeta(dlID) + `(?:$|[^\w-])`)
+	scanner := &sharedReferenceScanner{root: root, scope: closureScopeSet(shipmentID, manifestSet)}
+	if err := scanner.loadContext(ctx); err != nil {
+		return nil, err
+	}
+	byID := map[string][]string{}
+	for _, src := range scanner.sources {
+		seen := map[string]bool{}
+		for _, loc := range deliberationMentionRe.FindAllStringIndex(src.text, -1) {
+			token := src.text[loc[0]:loc[1]]
+			if (loc[0] > 0 && isDeliberationIDByte(src.text[loc[0]-1], true)) ||
+				(loc[1] < len(src.text) && isDeliberationIDByte(src.text[loc[1]], false)) ||
+				src.id == token || seen[token] {
+				continue
+			}
+			seen[token] = true
+			byID[token] = append(byID[token], src.ref)
+		}
+	}
+	return &DeliberationReferrerIndex{scanner: scanner, byID: byID}, nil
+}
+
+// Referrers returns the sorted IDs of the live items and active stash entries that mention dlID, and whether
+// the scan read every source.
+func (x *DeliberationReferrerIndex) Referrers(dlID string) ([]string, bool) {
 	ids := []string{}
-	for _, src := range refs.sources {
-		if src.id != dlID && re.MatchString(src.text) {
-			ids = append(ids, src.ref)
+	if deliberationIDRe.MatchString(dlID) {
+		ids = append(ids, x.byID[dlID]...)
+	} else {
+		re := regexp.MustCompile(`(?:^|[^\w.-])` + regexp.QuoteMeta(dlID) + `(?:$|[^\w-])`)
+		for _, src := range x.scanner.sources {
+			if src.id != dlID && re.MatchString(src.text) {
+				ids = append(ids, src.ref)
+			}
 		}
 	}
 	sort.Strings(ids)
-	return ids, !refs.incomplete
+	return ids, !x.scanner.incomplete
+}
+
+// LiveDeliberationReferrers returns the sorted IDs of the live items and active stash entries outside
+// closure_scope(shipmentID) that mention dlID, and whether the scan read every source.
+func LiveDeliberationReferrers(root, shipmentID, dlID string) ([]string, bool) {
+	index, _ := NewDeliberationReferrerIndex(context.Background(), root, shipmentID)
+	return index.Referrers(dlID)
 }
 
 // Filesystem seams for ApplyLinkedDeliberationDispositions so tests can inject os.Stat/os.Remove failures

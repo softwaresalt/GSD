@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/softwaresalt/GSD/internal/backlogexec"
 	"github.com/softwaresalt/GSD/internal/backlogroot"
 	"github.com/softwaresalt/GSD/internal/gates"
 	"github.com/softwaresalt/GSD/internal/ops"
@@ -2999,11 +3001,19 @@ func TestWorkflowPrePRReusePrerequisitesRootIgnoredRuntimeArtifacts(t *testing.T
 
 	t.Run("Backlogit bootstrap binary", func(t *testing.T) {
 		const rel = ".backlog/backlogit"
+		elf := "\x7fELF\x02\x01\x01\x00"
 		writeWorkflowHarnessFile(t, workspace, ".git/info/exclude", "/"+rel+"\n")
-		writeWorkflowHarnessFile(t, workspace, rel, "\x7fELF\x02\x01\x01\x00")
-		if err := validateWorkflowPrePRReusePrerequisites(t.Context(), workspace, false, ""); err != nil {
-			t.Fatalf("ignored Backlogit bootstrap binary blocked reuse: %v", err)
+		writeWorkflowHarnessFile(t, workspace, rel, elf)
+		// An ELF header proves nothing: only a trusted digest exempts the copy.
+		if err := validateWorkflowPrePRReusePrerequisites(t.Context(), workspace, false, ""); err == nil || !strings.Contains(err.Error(), rel) {
+			t.Fatalf("an ELF with unknown bytes was exempt: %v", err)
 		}
+		sum := sha256.Sum256([]byte(elf))
+		restore := backlogexec.RegisterCertifiedBuildForTest(backlogexec.CloseCommit, hex.EncodeToString(sum[:]))
+		if err := validateWorkflowPrePRReusePrerequisites(t.Context(), workspace, false, ""); err != nil {
+			t.Fatalf("ignored certified Backlogit bootstrap binary blocked reuse: %v", err)
+		}
+		restore()
 		writeWorkflowHarnessFile(t, workspace, rel, "#!/bin/sh\nexit 0\n")
 		if err := validateWorkflowPrePRReusePrerequisites(t.Context(), workspace, false, ""); err == nil || !strings.Contains(err.Error(), rel) {
 			t.Fatalf("source at the bootstrap binary path was not detected: %v", err)
@@ -3019,9 +3029,16 @@ func TestWorkflowPrePRReusePrerequisitesRootIgnoredRuntimeArtifacts(t *testing.T
 
 		windowsRel := rel + ".exe"
 		writeWorkflowHarnessFile(t, workspace, ".git/info/exclude", "/"+rel+"\n/"+windowsRel+"\n")
-		writeWorkflowHarnessFile(t, workspace, windowsRel, "MZ-not-the-pinned-release")
+		custom := "MZ-supported-custom-build"
+		writeWorkflowHarnessFile(t, workspace, windowsRel, custom)
 		if err := validateWorkflowPrePRReusePrerequisites(t.Context(), workspace, false, ""); err == nil || !strings.Contains(err.Error(), windowsRel) {
 			t.Fatalf("unrecognized Windows bootstrap executable was not detected: %v", err)
+		}
+		customSum := sha256.Sum256([]byte(custom))
+		restore = backlogexec.RegisterCertifiedBuildForTest(backlogexec.CustomWindowsAMD64Commit, hex.EncodeToString(customSum[:]))
+		defer restore()
+		if err := validateWorkflowPrePRReusePrerequisites(t.Context(), workspace, false, ""); err != nil {
+			t.Fatalf("certified custom Windows bootstrap copy blocked reuse: %v", err)
 		}
 	})
 

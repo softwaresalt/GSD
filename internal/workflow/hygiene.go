@@ -3,8 +3,6 @@ package workflow
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -376,27 +374,13 @@ func isWorkflowIgnoredBacklogitBinary(workspace, rel string) (bool, error) {
 	if err != nil || !info.Mode().IsRegular() {
 		return false, err
 	}
-	f, err := os.Open(abs)
-	if err != nil {
-		return false, err
+	// Recognized by digest only: a certified build or the workspace-pinned executable. Header sniffing would
+	// exempt any ELF-looking file.
+	pinned := ""
+	if resolved, err := backlogexec.ResolveWorkspaceBacklogit(workspace); err == nil {
+		pinned = resolved.SHA256
 	}
-	defer func() { _ = f.Close() }()
-	if name == "backlogit.exe" {
-		digest := sha256.New()
-		if _, err := io.Copy(digest, f); err != nil {
-			return false, err
-		}
-		return hex.EncodeToString(digest.Sum(nil)) == backlogexec.PublishedWindowsAMD64SHA256, nil
-	}
-	var magic [4]byte
-	if _, err := io.ReadFull(f, magic[:]); err != nil {
-		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
-			return false, nil
-		}
-		return false, err
-	}
-	// Linux Backlogit init installs this extensionless ELF alongside its data.
-	return string(magic[:]) == "\x7fELF", nil
+	return backlogexec.IsEngineBootstrapCopy(abs, pinned)
 }
 
 func isWorkflowRootIgnoredRuntimeArtifact(workspace, rel string) (bool, error) {

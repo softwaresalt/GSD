@@ -21,6 +21,15 @@ func testResolvedBinary() ResolvedBinary {
 	return ResolvedBinary{Path: "backlogit", SHA256: strings.Repeat("c", 64)}
 }
 
+// The fixtures that stand in for the workspace executable use these digests; they are certified for the
+// platform here so a test must opt out explicitly (an untrusted digest) to exercise the refusal.
+func init() {
+	for _, digest := range []string{strings.Repeat("a", 64), strings.Repeat("c", 64)} {
+		backlogexec.RegisterCertifiedBuildForTest(backlogexec.CloseCommit, digest)
+		backlogexec.RegisterCertifiedBuildForTest(backlogexec.CustomWindowsAMD64Commit, digest)
+	}
+}
+
 // expectField checks an outcome string field: want nil means the field must be unobserved (nil).
 func expectField(t *testing.T, label string, got *string, want any) {
 	t.Helper()
@@ -1249,12 +1258,15 @@ func TestNativeCloseRefusesAnUncertifiedExecutableBeforeAnyMutation(t *testing.T
 		t.Fatal(err)
 	}
 	for _, tt := range []struct {
-		name, want string
-		probe      func(string, time.Duration) (string, string, time.Duration, error)
+		name, want, sha string
+		probe           func(string, time.Duration) (string, string, time.Duration, error)
 	}{
-		{"unidentifiable byte blob", "probe workspace Backlogit for close", gates.ProbeBacklogitVersionCLI},
-		{"certified version with an uncertified commit", "requires workspace Backlogit", func(string, time.Duration) (string, string, time.Duration, error) {
+		{"unidentifiable byte blob", "probe workspace Backlogit for close", "c", gates.ProbeBacklogitVersionCLI},
+		{"certified version with an uncertified commit", "requires workspace Backlogit", "c", func(string, time.Duration) (string, string, time.Duration, error) {
 			return backlogexec.CloseVersion, "deadbee", time.Millisecond, nil
+		}},
+		{"certified version and commit with an untrusted digest", "not a certified build", "d", func(string, time.Duration) (string, string, time.Duration, error) {
+			return backlogexec.CloseVersion, backlogexec.CloseCommit, time.Millisecond, nil
 		}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1263,7 +1275,7 @@ func TestNativeCloseRefusesAnUncertifiedExecutableBeforeAnyMutation(t *testing.T
 			orig := gates.ProbeBacklogitVersionFunc
 			t.Cleanup(func() { gates.ProbeBacklogitVersionFunc = orig })
 			gates.ProbeBacklogitVersionFunc = tt.probe
-			resolved := ResolvedBinary{Path: blob, SHA256: strings.Repeat("c", 64)}
+			resolved := ResolvedBinary{Path: blob, SHA256: strings.Repeat(tt.sha, 64)}
 			out := RunCascadeClose(RunCascadeCloseOptions{
 				Workspace: ws, ShipmentID: "050-S", FeatureID: "050-F", MergeSHA: strings.Repeat("b", 40),
 				Message: "Ship", Author: "ship", Resolved: resolved, Timeout: 60, ApplyLinkedDispositions: true,

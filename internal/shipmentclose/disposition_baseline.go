@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -13,7 +12,6 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"strings"
 	"time"
 
 	"github.com/softwaresalt/GSD/internal/backlogexec"
@@ -40,6 +38,11 @@ const (
 	MaxBaselineBytes = 64 << 20
 
 	maxNativeDispositionCandidates = (maxNativeDispositionSeconds - 30) / 15
+
+	// maxNativeAuditEntries bounds the audit, which records every linked deliberation whether or not it is
+	// dispositioned. The audit reads the backlog once (itself bounded by MaxBaselineFiles/MaxBaselineBytes), so its
+	// cost does not grow with the entry count; the cap keeps the persisted evidence proportionate.
+	maxNativeAuditEntries = 64
 )
 
 // Tests lower these variables to exercise the refusal without building a backlog of the supported size.
@@ -85,6 +88,10 @@ func preflightNativeDispositions(ctx context.Context, root string, plan gates.Di
 	}
 	if candidates > maxNativeDispositionCandidates {
 		return nativePreflight{}, backlogSizeUnsupported("%d linked deliberations need a disposition; the supported maximum is %d", candidates, maxNativeDispositionCandidates)
+	}
+	// The post-close audit records every entry, retained ones included, so all of them are bounded.
+	if len(plan.Entries) > maxNativeAuditEntries {
+		return nativePreflight{}, backlogSizeUnsupported("%d linked deliberations need an audit entry; the supported maximum is %d", len(plan.Entries), maxNativeAuditEntries)
 	}
 	effects := nativeEffectIDs(plan, members)
 	files, err := captureDispositionBaseline(ctx, root, effects, pinnedSHA)
@@ -230,56 +237,14 @@ func captureDispositionBaseline(ctx context.Context, root string, effects []stri
 	return files, nil
 }
 
-// isEngineBootstrapBinary recognizes the copy of the engine that Backlogit installs beside its data at init:
-// the workspace-pinned certified executable by digest, the published Windows build by digest, and the Linux
-// build by its ELF header. It is an executable, not a protected record, and exceeds the per-record size bound.
+// isEngineBootstrapBinary recognizes the copy of the engine that Backlogit installs beside its data at init,
+// by digest only: a certified close build or the workspace-pinned executable. It is an executable, not a
+// protected record, and exceeds the per-record size bound; any other file named like it stays protected.
 func isEngineBootstrapBinary(path, rel, pinnedSHA string) (bool, error) {
-	switch rel {
-	case "backlogit.exe":
-		digest, err := fileSHA256(path)
-		if err != nil {
-			return false, err
-		}
-		return digest == backlogexec.PublishedWindowsAMD64SHA256 || isPinnedDigest(digest, pinnedSHA), nil
-	case "backlogit":
-		f, err := os.Open(path)
-		if err != nil {
-			return false, err
-		}
-		defer f.Close()
-		var magic [4]byte
-		if _, err := io.ReadFull(f, magic[:]); err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
-			return false, err
-		} else if err == nil && string(magic[:]) == "\x7fELF" {
-			return true, nil
-		}
-		if pinnedSHA == "" {
-			return false, nil
-		}
-		digest, err := fileSHA256(path)
-		if err != nil {
-			return false, err
-		}
-		return isPinnedDigest(digest, pinnedSHA), nil
+	if rel != "backlogit" && rel != "backlogit.exe" {
+		return false, nil
 	}
-	return false, nil
-}
-
-func isPinnedDigest(digest, pinnedSHA string) bool {
-	return pinnedSHA != "" && strings.EqualFold(digest, pinnedSHA)
-}
-
-func fileSHA256(path string) (string, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return "", err
-	}
-	defer f.Close()
-	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(h.Sum(nil)), nil
+	return backlogexec.IsEngineBootstrapCopy(path, pinnedSHA)
 }
 
 func hashContainedFile(root *os.Root, rel string) (string, error) {

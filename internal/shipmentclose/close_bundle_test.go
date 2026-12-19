@@ -956,11 +956,15 @@ func TestCloseBundleRefusesAnUncertifiedExecutableBeforeAnyMutation(t *testing.T
 	}
 	for _, tt := range []struct {
 		name    string
+		sha     string
 		version func() ([]byte, error)
 	}{
-		{"unidentifiable byte blob", func() ([]byte, error) { return nil, errors.New("not a Backlogit executable") }},
-		{"certified version with an uncertified commit", func() ([]byte, error) {
+		{"unidentifiable byte blob", "a", func() ([]byte, error) { return nil, errors.New("not a Backlogit executable") }},
+		{"certified version with an uncertified commit", "a", func() ([]byte, error) {
 			return []byte(fmt.Sprintf(`{"version":%q,"commit":"deadbee"}`, backlogexec.CloseVersion)), nil
+		}},
+		{"certified version and commit with an untrusted digest", "e", func() ([]byte, error) {
+			return []byte(fmt.Sprintf(`{"version":%q,"commit":%q}`, backlogexec.CloseVersion, backlogexec.CloseCommit)), nil
 		}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -978,7 +982,7 @@ func TestCloseBundleRefusesAnUncertifiedExecutableBeforeAnyMutation(t *testing.T
 			out := RunCloseBundle(context.Background(), CloseBundleOptions{
 				Workspace: workspace, ShipmentID: "242-S", FeatureID: "242-F", MergeSHA: strings.Repeat("a", 40),
 				ApplyLinkedDispositions: true, AllowCascade: true, OperatorReason: "test",
-				Resolved: ResolvedBinary{Path: blob, SHA256: strings.Repeat("a", 64)},
+				Resolved: ResolvedBinary{Path: blob, SHA256: strings.Repeat(tt.sha, 64)},
 				Classification: &gates.CascadeEligibilityResult{
 					ShipmentID: "242-S", ManifestItemIDs: []string{"242.001-T"}, EligibleForCascadeShip: true, ReasonCode: "ELIGIBLE",
 				},

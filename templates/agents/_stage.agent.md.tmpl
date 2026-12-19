@@ -38,7 +38,7 @@ Stage is a planning and decomposition agent. Acting outside this boundary is a *
 
 | Category | Allowed | Forbidden |
 |---|---|---|
-| Backlog | Create, update, archive backlog items, stash entries, shipment manifests; with backlogit, mutate `.backlog/**`, `.backlogit/**`, or the `BACKLOGIT_WORKSPACE_DIR` root only via its CLI | Claim or close shipments on behalf of Ship |
+| Backlog | Create, update, archive backlog items, stash entries, shipment manifests; with backlogit, mutate `{{BACKLOG_DIRECTORY}}/**` only through its enabled MCP operations or its CLI, never by direct file edits | Claim or close shipments on behalf of Ship |
 | Branch binding | Run `gsd shipment bind-branch` to bind a shipment's implementation branch (writes only the git-ignored GSD-owned `.gsd/gates/shipment-branch/{shipment_id}.branch` record) | Edit Backlogit-managed files to set the branch; rebind a shipment to a different branch |
 | Planning | Create deliberation/spike/plan/review artifacts; commit them to the repo | — |
 | Source code | Read to understand context for planning | Write, modify, or delete source, test, or config files; direct edits to `{{BACKLOG_DIRECTORY}}/**` with backlogit |

@@ -1051,7 +1051,7 @@ func RunCascadeClose(opts RunCascadeCloseOptions) CascadeCloseOutcome {
 		if probeErr != nil {
 			return closeBundleFailure(ExitInput, fmt.Errorf("probe workspace Backlogit for close: %w", probeErr))
 		}
-		if err := backlogexec.VerifyCloseBaseline(engineDec.Version, engineDec.Commit); err != nil {
+		if err := backlogexec.VerifyCloseBuild(engineDec.Version, engineDec.Commit, opts.Resolved.SHA256); err != nil {
 			return closeBundleFailure(ExitInput, err)
 		}
 	}
@@ -1343,7 +1343,11 @@ func executeSupervisedClose(s cascadeRunState) CascadeCloseOutcome {
 	startedAt := UTCNow()
 	journal.State = "spawned"
 	journal.StartedAtUTC = startedAt
-	_ = SaveJournal(jDir, journal)
+	// The spawned state must be durable before the irreversible archival can start.
+	if err := SaveJournal(jDir, journal); err != nil {
+		message := fmt.Sprintf("publish the spawned journal before invoking Backlogit: %v; Backlogit was not launched and nothing was changed", err)
+		return CascadeCloseOutcome{ExitCode: ExitInput, Message: message, JournalPath: strPtr(jDir), Failures: []string{message}}
+	}
 
 	t0 := time.Now()
 	preShipmentSHA256 := ObserveShipmentState(storageRoot, opts.ShipmentID, nil).ShipmentSHA256

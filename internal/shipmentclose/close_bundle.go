@@ -223,7 +223,7 @@ func RunCloseBundle(ctx context.Context, opts CloseBundleOptions) CascadeCloseOu
 		engine, err := probeCloseBundleEngine(versionCtx, opts, resolved)
 		cancel()
 		if err == nil {
-			err = backlogexec.VerifyCloseBaseline(engine.Version, engine.Commit)
+			err = backlogexec.VerifyCloseBuild(engine.Version, engine.Commit, resolved.SHA256)
 		}
 		if err != nil {
 			return closeBundleFailure(ExitInput, err)

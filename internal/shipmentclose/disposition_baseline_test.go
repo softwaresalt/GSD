@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/softwaresalt/GSD/internal/backlogexec"
 	"github.com/softwaresalt/GSD/internal/gates"
 )
 
@@ -59,14 +60,31 @@ func TestDispositionBaselineBindsProtectedRecordsAndAllowlistsEngineRuntimeWrite
 	}
 }
 
-func TestDispositionBaselineAllowlistsOnlyTheEngineBootstrapBinary(t *testing.T) {
+func TestDispositionBaselineAllowlistsOnlyTrustedEngineBootstrapCopies(t *testing.T) {
+	// An ELF header is not proof: unknown bytes beside the data stay protected, and exceed the record bound.
+	unknownELF := append([]byte("\x7fELF"), make([]byte, maxBaselineFileBytes)...)
 	root := t.TempDir()
-	if err := os.WriteFile(filepath.Join(root, "backlogit"), append([]byte("\x7fELF"), make([]byte, maxBaselineFileBytes)...), 0o700); err != nil {
+	if err := os.WriteFile(filepath.Join(root, "backlogit"), unknownELF, 0o700); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := captureDispositionBaseline(t.Context(), root, nil, ""); err == nil || !strings.Contains(err.Error(), "BACKLOG_SIZE_UNSUPPORTED") {
+		t.Fatalf("an ELF with unknown bytes must not be exempt from the baseline: %v", err)
+	}
+	small := t.TempDir()
+	if err := os.WriteFile(filepath.Join(small, "backlogit"), []byte("\x7fELF unknown"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if files, err := captureDispositionBaseline(t.Context(), small, nil, ""); err != nil || files["backlogit"] == "" {
+		t.Fatalf("an unknown ELF must stay a protected record: %v, %v", files, err)
+	}
+
+	// A copy whose digest is a certified close build is the bootstrap engine, not a protected record.
+	sum := sha256.Sum256(unknownELF)
+	restore := backlogexec.RegisterCertifiedBuildForTest(backlogexec.CloseCommit, hex.EncodeToString(sum[:]))
+	defer restore()
 	files, err := captureDispositionBaseline(t.Context(), root, nil, "")
 	if err != nil {
-		t.Fatalf("ELF bootstrap copy beside the backlog data must not be a protected record: %v", err)
+		t.Fatalf("a certified bootstrap copy beside the backlog data must not be a protected record: %v", err)
 	}
 	if _, bound := files["backlogit"]; bound {
 		t.Fatal("bootstrap binary must be allowlisted, not bound")

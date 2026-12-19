@@ -272,6 +272,64 @@ func TestLiveDeliberationReferrersNamesEveryLiveReferrer(t *testing.T) {
 	}
 }
 
+func TestSharedReferenceRecheckTreatsArchiveReferrersByDeclaredStatus(t *testing.T) {
+	setup := func() *dlFixture {
+		f := linkedScenario(t, strongLink, "Body\n")
+		f.item("queue", "100-DL", "deliberation", "queued", "", "DL\n")
+		return f
+	}
+
+	// A file relocated into archive/ that still declares an open status, including done, is a live referrer.
+	for _, status := range []string{"done", "queued", "active"} {
+		f := setup()
+		f.item("archive", "556-T", "task", status, "", "Archived directory, but declares "+status+" and mentions 100-DL.\n")
+		assertDisposition(t, f.entries("")["100-DL"], LinkedOutcomeRetainedSharedReference, "retained_shared_reference", "retained")
+		if got, _ := LiveDeliberationReferrers(f.root, "090-S", "100-DL"); !reflect.DeepEqual(got, []string{"556-T"}) {
+			t.Fatalf("status %s: archive referrer not reported: %v", status, got)
+		}
+	}
+
+	// A properly archived referrer is closed, whichever directory holds it.
+	f := setup()
+	f.item("archive", "556-T", "task", "archived", "archived_status: done\n", "Mentions 100-DL.\n")
+	f.item("queue", "557-T", "task", "archived", "", "Mentions 100-DL.\n")
+	assertDisposition(t, f.entries("")["100-DL"], LinkedOutcomeArchived, "archived", "transition_and_archive")
+	if got, _ := LiveDeliberationReferrers(f.root, "090-S", "100-DL"); len(got) != 0 {
+		t.Fatalf("archived referrers reported as live: %v", got)
+	}
+}
+
+func TestDeliberationReferrerIndexReadsOnceAndHonorsCancellation(t *testing.T) {
+	f := linkedScenario(t, strongLink, "Body\n")
+	f.item("queue", "100-DL", "deliberation", "queued", "", "DL\n")
+	f.item("queue", "101-DL", "deliberation", "queued", "", "DL\n")
+	f.item("queue", "777-T", "task", "pending", "", "100-DL 101-DL adjacent, not 1100-DL or 100-DL2.\n")
+	f.item("archive", "778-T", "task", "done", "", "Needs 101-DL.\n")
+
+	index, err := NewDeliberationReferrerIndex(t.Context(), f.root, "090-S")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Every source was read at construction; later lookups must not touch the backlog again.
+	for _, loc := range []string{"queue", "archive"} {
+		if err := os.RemoveAll(filepath.Join(f.root, loc)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for id, want := range map[string][]string{"100-DL": {"777-T"}, "101-DL": {"777-T", "778-T"}, "102-DL": {}} {
+		if got, complete := index.Referrers(id); !complete || !reflect.DeepEqual(got, want) {
+			t.Errorf("%s referrers = %v (complete=%v), want %v", id, got, complete, want)
+		}
+	}
+
+	f2 := linkedScenario(t, strongLink, "Body\n")
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if index, err := NewDeliberationReferrerIndex(ctx, f2.root, "090-S"); !errors.Is(err, context.Canceled) || index != nil {
+		t.Fatalf("canceled context was not honored: %v, %v", index, err)
+	}
+}
+
 func TestObserveNativeStashRecordsManifestLinksAndDigest(t *testing.T) {
 	f := linkedScenario(t, strongLink, "Body\n")
 	f.stash(`{"id":"AAAA1111","state":"active","text":"for 090.001-T"}`, `{"id":"BBBB2222","state":"archived","text":"090.001-T"}`, `{"id":"CCCC3333","text":"unrelated"}`)
