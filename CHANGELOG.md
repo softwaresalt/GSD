@@ -4,6 +4,13 @@
 
 ### Changed
 
+- **Fixed-argv process executor extracted from `internal/ops` into `internal/procexec` (Phase 2, Milestone 3):**
+  executable allowlisting, shell refusal, working-directory containment, environment and cancellation behavior,
+  bounded output, and platform process-tree supervision now have a single lower-level owner. `internal/ops` keeps
+  the verification runner, receipts, and sleep inhibition; existing `ops.X` callers remain source-compatible through
+  `exec_compat.go`, with unchanged types and error identities. This behavior-preserving refactor does not change
+  workflow policy, storage formats, receipts, or Backlogit semantics. See `docs/ARCHITECTURE.md`.
+
 - **Filesystem substrate extracted from `internal/ops` into `internal/safefs` (Phase 2, Milestone 3):** workspace
   containment, bounded JSON reads, OS and shared file locks, managed-text atomic writes, and CAS writes (with their
   platform files, tests, and the frozen checkpoint corpus) now live in `internal/safefs`, which imports only the
