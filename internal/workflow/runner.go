@@ -12,8 +12,8 @@ import (
 
 	"github.com/softwaresalt/GSD/internal/backlogroot"
 	"github.com/softwaresalt/GSD/internal/gates"
-	"github.com/softwaresalt/GSD/internal/ops"
 	"github.com/softwaresalt/GSD/internal/outputshape"
+	"github.com/softwaresalt/GSD/internal/safefs"
 	"github.com/softwaresalt/GSD/internal/shipmentclose"
 	"github.com/softwaresalt/GSD/internal/toon"
 )
@@ -134,7 +134,7 @@ func workflowArgvEqual(actual, expected []string) bool {
 // ConfiguredTestCommand returns the workspace's test runner command.
 func ConfiguredTestCommand(workspace string) (string, error) {
 	const rel = ".gsd/workspace-profile.yaml"
-	profilePath, err := ops.ResolveContainedPath(workspace, rel)
+	profilePath, err := safefs.ResolveContainedPath(workspace, rel)
 	if err != nil {
 		return "", err
 	}
@@ -148,7 +148,7 @@ func ConfiguredTestCommand(workspace string) (string, error) {
 	if !info.Mode().IsRegular() || backlogroot.IsSymlinkOrReparsePoint(profilePath) {
 		return "", errors.New("workspace profile is not a safe regular file")
 	}
-	raw, _, err := ops.ReadContainedReviewFile(workspace, rel, workflowReadLimit)
+	raw, _, err := safefs.ReadContainedReviewFile(workspace, rel, workflowReadLimit)
 	if err != nil {
 		return "", err
 	}

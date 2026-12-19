@@ -12,9 +12,8 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/softwaresalt/GSD/internal/safefs"
 	"gopkg.in/yaml.v3"
-
-	"github.com/softwaresalt/GSD/internal/ops"
 )
 
 // ResolvedBinary describes the resolved executable and its SHA-256 digest.
@@ -26,14 +25,14 @@ type ResolvedBinary struct {
 // ResolveConfiguredWorkspaceBacklogit requires explicit workspace Backlogit
 // configuration, then resolves and pins the workspace-owned executable.
 func ResolveConfiguredWorkspaceBacklogit(workspace string) (ResolvedBinary, error) {
-	_, _, err := ops.ReadContainedReviewFile(workspace, filepath.Join(".gsd", "backlog-registry.yaml"), 1<<20)
+	_, _, err := safefs.ReadContainedReviewFile(workspace, filepath.Join(".gsd", "backlog-registry.yaml"), 1<<20)
 	if err == nil {
 		return ResolveWorkspaceBacklogit(workspace)
 	}
 	if !os.IsNotExist(err) {
 		return ResolvedBinary{}, fmt.Errorf("read close backlog registry: %w", err)
 	}
-	raw, _, err := ops.ReadContainedReviewFile(workspace, filepath.Join(".gsd", "config.yaml"), 1<<20)
+	raw, _, err := safefs.ReadContainedReviewFile(workspace, filepath.Join(".gsd", "config.yaml"), 1<<20)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return ResolvedBinary{}, errors.New("native close requires an explicit workspace Backlogit registry or config")
@@ -57,7 +56,7 @@ func ResolveConfiguredWorkspaceBacklogit(workspace string) (ResolvedBinary, erro
 // ResolveWorkspaceBacklogit finds the configured backlogit binary without a
 // PATH fallback and pins its digest for the delegated operation.
 func ResolveWorkspaceBacklogit(workspace string) (ResolvedBinary, error) {
-	raw, _, err := ops.ReadContainedReviewFile(workspace, filepath.Join(".gsd", "backlog-registry.yaml"), 1<<20)
+	raw, _, err := safefs.ReadContainedReviewFile(workspace, filepath.Join(".gsd", "backlog-registry.yaml"), 1<<20)
 	var registry struct {
 		Tool string `yaml:"tool_name"`
 		CLI  struct {
@@ -81,7 +80,7 @@ func ResolveWorkspaceBacklogit(workspace string) (ResolvedBinary, error) {
 			binary += ".exe"
 		}
 	}
-	path, err := ops.ResolveContainedPath(workspace, filepath.FromSlash(strings.ReplaceAll(binary, `\`, "/")))
+	path, err := safefs.ResolveContainedPath(workspace, filepath.FromSlash(strings.ReplaceAll(binary, `\`, "/")))
 	if err != nil {
 		return ResolvedBinary{}, fmt.Errorf("resolve workspace backlogit: %w", err)
 	}

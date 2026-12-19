@@ -20,8 +20,9 @@ import (
 
 	"github.com/softwaresalt/GSD/internal/backlogroot"
 	"github.com/softwaresalt/GSD/internal/gates"
-	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/procexec"
 	"github.com/softwaresalt/GSD/internal/review"
+	"github.com/softwaresalt/GSD/internal/safefs"
 )
 
 type workflowSharedFileReceiptLineageRequest struct {
@@ -99,7 +100,7 @@ func newWorkflowHistoricalVerificationBatch(
 	); err != nil {
 		return nil, err
 	}
-	reviewReceiptPath, err := ops.ResolveContainedPath(
+	reviewReceiptPath, err := safefs.ResolveContainedPath(
 		workspace,
 		filepath.Join(".gsd", "runtime", "receipts", "review", shipmentID+".json"),
 	)
@@ -498,7 +499,7 @@ func (batch *workflowHistoricalVerificationBatch) preparePhaseC(ctx context.Cont
 				start + ".." + batch.candidateHead, "--",
 			}
 			args = append(args, chunk...)
-			result, err := workflowExecFixedArgv(ctx, ops.ExecSpec{
+			result, err := workflowExecFixedArgv(ctx, procexec.ExecSpec{
 				Allowlist: []string{"git"}, Argv: args, Dir: batch.workspace,
 				Env: gates.SanitizedGitEnv(), MaxOutputBytes: workflowGitBatchOutputLimit,
 				WorkspaceRoot: batch.workspace,
@@ -609,7 +610,7 @@ func (batch *workflowHistoricalVerificationBatch) prepareHistoricalChangedPaths(
 	if len(commits) == 0 {
 		return nil
 	}
-	result, err := workflowExecFixedArgv(ctx, ops.ExecSpec{
+	result, err := workflowExecFixedArgv(ctx, procexec.ExecSpec{
 		Allowlist: []string{"git"},
 		Argv: []string{
 			"git", "--no-optional-locks", "diff-tree", "--stdin", "--root",

@@ -15,9 +15,10 @@ import (
 	"unicode/utf8"
 
 	"github.com/softwaresalt/GSD/internal/gates"
-	"github.com/softwaresalt/GSD/internal/ops"
 	"github.com/softwaresalt/GSD/internal/preprci"
+	"github.com/softwaresalt/GSD/internal/procexec"
 	"github.com/softwaresalt/GSD/internal/review"
+	"github.com/softwaresalt/GSD/internal/safefs"
 	"github.com/softwaresalt/GSD/internal/testgraph"
 )
 
@@ -507,7 +508,7 @@ type workflowZeroEdgeRecoveringGuestRunner struct {
 func (r *workflowZeroEdgeRecoveringGuestRunner) Exec(
 	ctx context.Context,
 	spec preprci.GuestExecSpec,
-) (ops.ExecResult, error) {
+) (procexec.ExecResult, error) {
 	result, execErr := r.delegate.Exec(ctx, spec)
 	phase2 := workflowGoTestRunSelectorBeforeArgs(spec.Argv)
 	if execErr != nil || result.ExitCode == 0 || phase2 {
@@ -549,7 +550,7 @@ func (r *workflowZeroEdgeRecoveringGuestRunner) Exec(
 	}
 	workflowZeroEdgeFlakeSessionFromContext(r.ctx).record(retry.Telemetry)
 	r.recovered = true
-	return ops.ExecResult{}, nil
+	return procexec.ExecResult{}, nil
 }
 
 func workflowGoTestRunSelectorBeforeArgs(argv []string) bool {
@@ -731,9 +732,9 @@ func runWorkflowPrePRHostPartition(
 	ctx context.Context,
 	opts workflowPrePRSelectiveWiringOptions,
 	partition preprci.CheckRequest,
-) (ops.ExecResult, error) {
+) (procexec.ExecResult, error) {
 	if opts.HostRunner == nil {
-		return ops.ExecResult{}, errors.New("pre-PR selective wiring requires a host runner")
+		return procexec.ExecResult{}, errors.New("pre-PR selective wiring requires a host runner")
 	}
 	if workflowIsGoTestRunner(opts.RunnerArgv) {
 		environment, goExperiment, known := resolveWorkflowHostGoEnvironment(
@@ -1028,7 +1029,7 @@ type workflowGoEnvironmentRunner struct {
 func (r workflowGoEnvironmentRunner) Exec(
 	ctx context.Context,
 	spec preprci.GuestExecSpec,
-) (ops.ExecResult, error) {
+) (procexec.ExecResult, error) {
 	environment := append([]string(nil), spec.Env...)
 	for name, value := range r.overrides {
 		environment = workflowReplaceEnvironmentValue(environment, name, value)
@@ -1055,7 +1056,7 @@ func runWorkflowPrePRVerifiedHostPartition(
 	partition preprci.CheckRequest,
 	skippedRubber bool,
 	operatorReason string,
-) (ops.ExecResult, error) {
+) (procexec.ExecResult, error) {
 	result, err := runWorkflowPrePRHostPartition(ctx, opts, partition)
 	if err != nil || result.ExitCode != 0 {
 		return result, err
@@ -1073,18 +1074,18 @@ type workflowNativeGuestRunner struct{}
 func (workflowNativeGuestRunner) Exec(
 	ctx context.Context,
 	spec preprci.GuestExecSpec,
-) (ops.ExecResult, error) {
+) (procexec.ExecResult, error) {
 	tmpRel := filepath.Join(".gsd", "runtime", "tmp")
-	tmpDir, err := ops.ResolveContainedPath(spec.WorkspaceRoot, tmpRel)
+	tmpDir, err := safefs.ResolveContainedPath(spec.WorkspaceRoot, tmpRel)
 	if err != nil {
-		return ops.ExecResult{}, fmt.Errorf("contain Go test temp directory: %w", err)
+		return procexec.ExecResult{}, fmt.Errorf("contain Go test temp directory: %w", err)
 	}
 	if err := os.MkdirAll(tmpDir, 0o700); err != nil {
-		return ops.ExecResult{}, fmt.Errorf("prepare Go test temp directory: %w", err)
+		return procexec.ExecResult{}, fmt.Errorf("prepare Go test temp directory: %w", err)
 	}
-	tmpDir, err = ops.ResolveContainedPath(spec.WorkspaceRoot, tmpRel)
+	tmpDir, err = safefs.ResolveContainedPath(spec.WorkspaceRoot, tmpRel)
 	if err != nil {
-		return ops.ExecResult{}, fmt.Errorf("revalidate Go test temp directory: %w", err)
+		return procexec.ExecResult{}, fmt.Errorf("revalidate Go test temp directory: %w", err)
 	}
 	for i, assignment := range spec.Env {
 		name, _, _ := strings.Cut(assignment, "=")
@@ -1093,7 +1094,7 @@ func (workflowNativeGuestRunner) Exec(
 			spec.Env[i] = name + "=" + tmpDir
 		}
 	}
-	return ops.ExecFixedArgv(ctx, spec)
+	return procexec.ExecFixedArgv(ctx, spec)
 }
 
 func workflowStructuredFailureExcerpt(summary preprci.GoTestFailureSummary) []byte {
@@ -1175,22 +1176,22 @@ func workflowApplyGoTestFailFastFlags(enabled bool, argv []string) (bool, bool) 
 
 type workflowCapturingGuestRunner struct {
 	delegate    preprci.GuestRunner
-	results     []ops.ExecResult
+	results     []procexec.ExecResult
 	resultsSpec []preprci.GuestExecSpec
 }
 
 func (r *workflowCapturingGuestRunner) Exec(
 	ctx context.Context,
 	spec preprci.GuestExecSpec,
-) (ops.ExecResult, error) {
+) (procexec.ExecResult, error) {
 	result, err := r.delegate.Exec(ctx, spec)
 	r.results = append(r.results, result)
 	r.resultsSpec = append(r.resultsSpec, spec)
 	return result, err
 }
 
-func (r *workflowCapturingGuestRunner) Result() ops.ExecResult {
-	var result ops.ExecResult
+func (r *workflowCapturingGuestRunner) Result() procexec.ExecResult {
+	var result procexec.ExecResult
 	for _, current := range r.results {
 		result.Stdout = append(result.Stdout, current.Stdout...)
 		result.Stderr = append(result.Stderr, current.Stderr...)

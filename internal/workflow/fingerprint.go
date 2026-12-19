@@ -14,8 +14,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/softwaresalt/GSD/internal/ops"
 	"github.com/softwaresalt/GSD/internal/preprci"
+	"github.com/softwaresalt/GSD/internal/procexec"
 )
 
 func workflowPrePRMergeBase(
@@ -179,7 +179,7 @@ func workflowToolVersionFingerprint(parent context.Context, filename string, arg
 	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
 	defer cancel()
 	argv := append([]string{filename}, args...)
-	result, err := ops.ExecFixedArgv(ctx, ops.ExecSpec{
+	result, err := procexec.ExecFixedArgv(ctx, procexec.ExecSpec{
 		Allowlist:      []string{filename},
 		Argv:           argv,
 		Dir:            ".",

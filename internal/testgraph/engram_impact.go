@@ -19,7 +19,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/procexec"
 	"github.com/softwaresalt/GSD/internal/review"
 )
 
@@ -29,7 +29,7 @@ const (
 	maxEngramImpactSymbols     = 100
 )
 
-var engramImpactExec = ops.ExecFixedArgv
+var engramImpactExec = procexec.ExecFixedArgv
 
 type engramFirstImpactProvider struct{}
 
@@ -233,7 +233,7 @@ func validateEngramDeltaPath(raw string) (string, error) {
 }
 
 func requireCommittedEngramHead(ctx context.Context, root, headOID string) error {
-	result, err := engramImpactExec(ctx, ops.ExecSpec{
+	result, err := engramImpactExec(ctx, procexec.ExecSpec{
 		Allowlist:      []string{"git"},
 		Argv:           []string{"git", "--no-optional-locks", "rev-parse", "--verify", "HEAD^{commit}"},
 		Dir:            root,
@@ -260,7 +260,7 @@ func runEngramJSON(ctx context.Context, root string, command string, args ...str
 		exe += ".exe"
 	}
 	argv := append([]string{exe, command}, args...)
-	result, err := engramImpactExec(ctx, ops.ExecSpec{
+	result, err := engramImpactExec(ctx, procexec.ExecSpec{
 		Allowlist:      []string{exe},
 		Argv:           argv,
 		Dir:            root,
@@ -436,7 +436,7 @@ func readEngramGitBlob(
 	oid string,
 	repoPath string,
 ) ([]byte, bool, error) {
-	result, err := engramImpactExec(ctx, ops.ExecSpec{
+	result, err := engramImpactExec(ctx, procexec.ExecSpec{
 		Allowlist:      []string{"git"},
 		Argv:           []string{"git", "--no-optional-locks", "show", "--no-textconv", oid + ":" + repoPath},
 		Dir:            root,

@@ -20,7 +20,8 @@ import (
 	"github.com/softwaresalt/GSD/internal/backlogexec"
 	"github.com/softwaresalt/GSD/internal/backlogroot"
 	"github.com/softwaresalt/GSD/internal/gates"
-	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/procexec"
+	"github.com/softwaresalt/GSD/internal/safefs"
 )
 
 const (
@@ -50,14 +51,14 @@ func readVerifiedEvidenceRecord(evPath string) (map[string]any, []byte, bool, er
 	if isLink || lerr != nil || !linfo.Mode().IsRegular() || linfo.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
 		return nil, nil, true, errors.New("existing evidence record is a symlink, reparse point, or non-regular file")
 	}
-	raw, fdStat, err := ops.ReadContainedReviewFile(parentDir, filepath.Base(cleanEvPath), MaxEvidenceJSONBytes)
-	if errors.Is(err, ops.ErrLeafReplaced) {
+	raw, fdStat, err := safefs.ReadContainedReviewFile(parentDir, filepath.Base(cleanEvPath), MaxEvidenceJSONBytes)
+	if errors.Is(err, safefs.ErrLeafReplaced) {
 		return nil, nil, true, fmt.Errorf("%w: %w", errEvidenceRecordReplacedDuringRead, err)
 	}
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil, false, errEvidenceRecordReplacedDuringRead
 	}
-	if errors.Is(err, ops.ErrReadContainedOversized) {
+	if errors.Is(err, safefs.ErrReadContainedOversized) {
 		return nil, nil, true, fmt.Errorf("existing evidence record exceeds maximum allowed size (%d bytes): %w", MaxEvidenceJSONBytes, err)
 	}
 	if err != nil {
@@ -737,7 +738,7 @@ func RunClassifyOnly(workspaceRoot, shipmentID, featureID, mergeSHA string, reso
 func PrewriteCommitGraph(ctx context.Context, workspaceRoot string) error {
 	commitGraphCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	result, err := ops.ExecFixedArgv(commitGraphCtx, ops.ExecSpec{
+	result, err := procexec.ExecFixedArgv(commitGraphCtx, procexec.ExecSpec{
 		Allowlist:     []string{"git"},
 		Argv:          []string{"git", "commit-graph", "write", "--reachable"},
 		Dir:           workspaceRoot,
@@ -1228,7 +1229,7 @@ func RunCascadeClose(opts RunCascadeCloseOptions) CascadeCloseOutcome {
 }
 
 // nativeDispositionExec runs the Backlogit commands for linked dispositions; tests substitute a fake engine.
-var nativeDispositionExec = ops.ExecFixedArgv
+var nativeDispositionExec = procexec.ExecFixedArgv
 
 // cascadeRunState carries everything the supervised close needs once the invoking evidence record is durable.
 type cascadeRunState struct {

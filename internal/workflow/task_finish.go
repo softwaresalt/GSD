@@ -15,7 +15,7 @@ import (
 	"github.com/softwaresalt/GSD/internal/backlogroot"
 	"github.com/softwaresalt/GSD/internal/docsonlycheck"
 	"github.com/softwaresalt/GSD/internal/gates"
-	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/procexec"
 	"github.com/softwaresalt/GSD/internal/testgraph"
 )
 
@@ -201,7 +201,7 @@ func RunTaskFinish(args []string, stdout, stderr io.Writer) (exitCode int) {
 		return 2
 	}
 	if !run.Executed {
-		result, execErr := ops.ExecFixedArgv(ctx, ops.ExecSpec{
+		result, execErr := procexec.ExecFixedArgv(ctx, procexec.ExecSpec{
 			Allowlist: workflowRunnerNames, Argv: runnerArgv, Dir: opts.workspace,
 			Env: gates.SanitizedGitEnv(), MaxOutputBytes: 16 << 20, WorkspaceRoot: opts.workspace,
 		})

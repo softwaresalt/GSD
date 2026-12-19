@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/procexec"
 )
 
 const (
@@ -307,7 +307,7 @@ func requireEngramImpactRED(t *testing.T, marker string, run func()) {
 
 type engramImpactFake struct {
 	root               string
-	original           func(context.Context, ops.ExecSpec) (ops.ExecResult, error)
+	original           func(context.Context, procexec.ExecSpec) (procexec.ExecResult, error)
 	calls              int
 	maxDepth           int
 	sawWorkspaceStatus bool
@@ -326,9 +326,9 @@ func installEngramImpactFake(t *testing.T, root string) *engramImpactFake {
 	return fake
 }
 
-func (f *engramImpactFake) exec(ctx context.Context, spec ops.ExecSpec) (ops.ExecResult, error) {
+func (f *engramImpactFake) exec(ctx context.Context, spec procexec.ExecSpec) (procexec.ExecResult, error) {
 	if len(spec.Argv) == 0 {
-		return ops.ExecResult{}, errors.New("empty argv")
+		return procexec.ExecResult{}, errors.New("empty argv")
 	}
 	base := strings.TrimSuffix(strings.ToLower(filepath.Base(spec.Argv[0])), ".exe")
 	if base != "engram" {
@@ -341,9 +341,9 @@ func (f *engramImpactFake) exec(ctx context.Context, spec ops.ExecSpec) (ops.Exe
 	if slices.Contains(args, "workspace-status") {
 		f.sawWorkspaceStatus = true
 		if f.unavailable {
-			return ops.ExecResult{Stderr: []byte("engram unavailable"), ExitCode: 1}, nil
+			return procexec.ExecResult{Stderr: []byte("engram unavailable"), ExitCode: 1}, nil
 		}
-		return ops.ExecResult{Stdout: engramImpactRPC(tamedEngramResult{
+		return procexec.ExecResult{Stdout: engramImpactRPC(tamedEngramResult{
 			Path:      f.root,
 			Stale:     false,
 			ScanState: "complete",
@@ -375,13 +375,13 @@ func (f *engramImpactFake) exec(ctx context.Context, spec ops.ExecSpec) (ops.Exe
 		f.maxDepth = depth
 	}
 	if f.incompleteSymbols[symbol] {
-		return ops.ExecResult{Stdout: engramImpactRPC(map[string]any{
+		return procexec.ExecResult{Stdout: engramImpactRPC(map[string]any{
 			"source":              "engram",
 			"symbol_level_proven": false,
 		})}, nil
 	}
 	if slices.Contains(args, "query-graph") {
-		return ops.ExecResult{Stdout: engramImpactRPC(map[string]any{
+		return procexec.ExecResult{Stdout: engramImpactRPC(map[string]any{
 			"nodes": []map[string]string{{
 				"id":        "file:pkg/consumer/consumer.go",
 				"name":      "consumer",
@@ -395,7 +395,7 @@ func (f *engramImpactFake) exec(ctx context.Context, spec ops.ExecSpec) (ops.Exe
 		})}, nil
 	}
 	changedPath := "pkg/api/engram_binding.go"
-	gitSpec := ops.ExecSpec{
+	gitSpec := procexec.ExecSpec{
 		Allowlist:      []string{"git"},
 		Argv:           []string{"git", "--no-optional-locks", "diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD"},
 		Dir:            f.root,
@@ -411,7 +411,7 @@ func (f *engramImpactFake) exec(ctx context.Context, spec ops.ExecSpec) (ops.Exe
 			}
 		}
 	}
-	return ops.ExecResult{Stdout: engramImpactRPC(map[string]any{
+	return procexec.ExecResult{Stdout: engramImpactRPC(map[string]any{
 		"source":              "engram",
 		"symbol_level_proven": true,
 		"root": map[string]string{

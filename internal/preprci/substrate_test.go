@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/procexec"
 	"github.com/softwaresalt/GSD/internal/version"
 )
 
@@ -137,7 +137,7 @@ func TestPrePRCISubstrateSnapshotLifecycle(t *testing.T) {
 		{"git", "config", "user.email", "test@example.invalid"},
 		{"git", "config", "user.name", "Test"},
 	} {
-		result, err := ops.ExecFixedArgv(context.Background(), ops.ExecSpec{
+		result, err := procexec.ExecFixedArgv(context.Background(), procexec.ExecSpec{
 			Allowlist: []string{"git"}, Argv: argv, Dir: ws, Env: os.Environ(), WorkspaceRoot: ws,
 		})
 		if err != nil || result.ExitCode != 0 {
@@ -148,7 +148,7 @@ func TestPrePRCISubstrateSnapshotLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, argv := range [][]string{{"git", "add", "tracked.txt"}, {"git", "commit", "-m", "fixture"}} {
-		result, err := ops.ExecFixedArgv(context.Background(), ops.ExecSpec{
+		result, err := procexec.ExecFixedArgv(context.Background(), procexec.ExecSpec{
 			Allowlist: []string{"git"}, Argv: argv, Dir: ws, Env: os.Environ(), WorkspaceRoot: ws,
 		})
 		if err != nil || result.ExitCode != 0 {
@@ -222,7 +222,7 @@ func TestGenericCIGatesScopeToCandidateDelta(t *testing.T) {
 		{"git", "config", "user.email", "test@example.invalid"},
 		{"git", "config", "user.name", "Test"},
 	} {
-		result, err := ops.ExecFixedArgv(context.Background(), ops.ExecSpec{
+		result, err := procexec.ExecFixedArgv(context.Background(), procexec.ExecSpec{
 			Allowlist: []string{"git"}, Argv: argv, Dir: ws, Env: os.Environ(), WorkspaceRoot: ws,
 		})
 		if err != nil || result.ExitCode != 0 {
@@ -240,7 +240,7 @@ func TestGenericCIGatesScopeToCandidateDelta(t *testing.T) {
 		}
 	}
 	for _, argv := range [][]string{{"git", "add", "."}, {"git", "commit", "-m", "baseline"}} {
-		result, err := ops.ExecFixedArgv(context.Background(), ops.ExecSpec{
+		result, err := procexec.ExecFixedArgv(context.Background(), procexec.ExecSpec{
 			Allowlist: []string{"git"}, Argv: argv, Dir: ws, Env: os.Environ(), WorkspaceRoot: ws,
 		})
 		if err != nil || result.ExitCode != 0 {
@@ -255,7 +255,7 @@ func TestGenericCIGatesScopeToCandidateDelta(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, argv := range [][]string{{"git", "add", "."}, {"git", "commit", "-m", "candidate"}} {
-		result, err := ops.ExecFixedArgv(context.Background(), ops.ExecSpec{
+		result, err := procexec.ExecFixedArgv(context.Background(), procexec.ExecSpec{
 			Allowlist: []string{"git"}, Argv: argv, Dir: ws, Env: os.Environ(), WorkspaceRoot: ws,
 		})
 		if err != nil || result.ExitCode != 0 {
@@ -343,7 +343,7 @@ func mustGitInitPrePR(t *testing.T, ws string) {
 		{"git", "config", "user.name", "Test"},
 		{"git", "config", "core.autocrlf", "false"},
 	} {
-		result, err := ops.ExecFixedArgv(context.Background(), ops.ExecSpec{
+		result, err := procexec.ExecFixedArgv(context.Background(), procexec.ExecSpec{
 			Allowlist: []string{"git"}, Argv: argv, Dir: ws, Env: os.Environ(), WorkspaceRoot: ws,
 		})
 		if err != nil || result.ExitCode != 0 {
@@ -365,7 +365,7 @@ func commitChangesPrePR(t *testing.T, ws string, change func() error, message st
 		}
 	}
 	for _, argv := range [][]string{{"git", "add", "-A"}, {"git", "commit", "-qm", message}} {
-		result, err := ops.ExecFixedArgv(context.Background(), ops.ExecSpec{
+		result, err := procexec.ExecFixedArgv(context.Background(), procexec.ExecSpec{
 			Allowlist: []string{"git"}, Argv: argv, Dir: ws, Env: os.Environ(), WorkspaceRoot: ws,
 		})
 		if err != nil || result.ExitCode != 0 {
@@ -408,16 +408,16 @@ func TestTarSymlinkAndOptionInjectionRefusal(t *testing.T) {
 }
 
 func TestIsolatedLinuxClassification(t *testing.T) {
-	if got := ClassifyLinuxResult(false, ops.ExecResult{}, nil); got != IsolatedLinuxUnavailable {
+	if got := ClassifyLinuxResult(false, procexec.ExecResult{}, nil); got != IsolatedLinuxUnavailable {
 		t.Fatalf("host-only result mislabeled isolated: %q", got)
 	}
-	if got := ClassifyLinuxResult(true, ops.ExecResult{}, nil); got != IsolatedLinuxExecutedPass {
+	if got := ClassifyLinuxResult(true, procexec.ExecResult{}, nil); got != IsolatedLinuxExecutedPass {
 		t.Fatalf("got %q", got)
 	}
-	if got := ClassifyLinuxResult(true, ops.ExecResult{ExitCode: 1}, nil); got != IsolatedLinuxExecutedFail {
+	if got := ClassifyLinuxResult(true, procexec.ExecResult{ExitCode: 1}, nil); got != IsolatedLinuxExecutedFail {
 		t.Fatalf("got %q", got)
 	}
-	if got := ClassifyLinuxResult(true, ops.ExecResult{}, os.ErrNotExist); got != IsolatedLinuxUnavailable {
+	if got := ClassifyLinuxResult(true, procexec.ExecResult{}, os.ErrNotExist); got != IsolatedLinuxUnavailable {
 		t.Fatalf("got %q", got)
 	}
 }
@@ -427,14 +427,14 @@ func TestLinuxGuestFingerprintUsesBoundedFixedArgvProbes(t *testing.T) {
 	original := execGuestFixedArgv
 	t.Cleanup(func() { execGuestFixedArgv = original })
 
-	var calls []ops.ExecSpec
-	execGuestFixedArgv = func(_ context.Context, spec ops.ExecSpec) (ops.ExecResult, error) {
+	var calls []procexec.ExecSpec
+	execGuestFixedArgv = func(_ context.Context, spec procexec.ExecSpec) (procexec.ExecResult, error) {
 		calls = append(calls, spec)
 		stdout := strings.Join(spec.Argv, "\x00")
 		if slices.Contains(spec.Argv, "inspect") {
 			stdout = "sha256:" + strings.Repeat("a", 64) + "|golang:test@sha256:" + strings.Repeat("b", 64) + "|linux|amd64"
 		}
-		return ops.ExecResult{
+		return procexec.ExecResult{
 			Stdout: []byte(stdout),
 		}, nil
 	}
@@ -508,19 +508,19 @@ func TestLinuxGuestFingerprintDetectsSelectedStateAndFailsClosed(t *testing.T) {
 	t.Cleanup(func() { execGuestFixedArgv = original })
 
 	imageIdentity := "sha256:" + strings.Repeat("1", 64)
-	execGuestFixedArgv = func(_ context.Context, spec ops.ExecSpec) (ops.ExecResult, error) {
+	execGuestFixedArgv = func(_ context.Context, spec procexec.ExecSpec) (procexec.ExecResult, error) {
 		joined := strings.Join(spec.Argv, "\x00")
 		switch {
 		case strings.Contains(joined, "\x00image\x00inspect\x00"):
-			return ops.ExecResult{Stdout: []byte(imageIdentity)}, nil
+			return procexec.ExecResult{Stdout: []byte(imageIdentity)}, nil
 		case strings.HasPrefix(joined, "docker.exe\x00version"):
-			return ops.ExecResult{Stdout: []byte("27.0.1")}, nil
+			return procexec.ExecResult{Stdout: []byte("27.0.1")}, nil
 		case strings.HasPrefix(joined, "docker.exe\x00info"):
-			return ops.ExecResult{Stdout: []byte("daemon-one")}, nil
+			return procexec.ExecResult{Stdout: []byte("daemon-one")}, nil
 		case strings.HasPrefix(joined, "docker.exe\x00pull"):
-			return ops.ExecResult{Stdout: []byte("pulled")}, nil
+			return procexec.ExecResult{Stdout: []byte("pulled")}, nil
 		default:
-			return ops.ExecResult{}, fmt.Errorf("unexpected probe: %q", joined)
+			return procexec.ExecResult{}, fmt.Errorf("unexpected probe: %q", joined)
 		}
 	}
 	guest := dockerLinuxGuestRunner{
@@ -539,8 +539,8 @@ func TestLinuxGuestFingerprintDetectsSelectedStateAndFailsClosed(t *testing.T) {
 		t.Fatal("Docker image identity mutation did not change fingerprint")
 	}
 
-	execGuestFixedArgv = func(context.Context, ops.ExecSpec) (ops.ExecResult, error) {
-		return ops.ExecResult{ExitCode: 1, Stderr: []byte("unavailable")}, nil
+	execGuestFixedArgv = func(context.Context, procexec.ExecSpec) (procexec.ExecResult, error) {
+		return procexec.ExecResult{ExitCode: 1, Stderr: []byte("unavailable")}, nil
 	}
 	if _, err := LinuxGuestFingerprint(context.Background(), workspace, guest); err == nil {
 		t.Fatal("failed fixed-argv guest probe did not fail closed")
@@ -555,17 +555,17 @@ func TestLinuxGuestFingerprintReusesAndPinsExistingDockerImage(t *testing.T) {
 	local := "sha256:" + strings.Repeat("a", 64)
 	pulled := false
 	inspected := 0
-	execGuestFixedArgv = func(_ context.Context, spec ops.ExecSpec) (ops.ExecResult, error) {
+	execGuestFixedArgv = func(_ context.Context, spec procexec.ExecSpec) (procexec.ExecResult, error) {
 		joined := strings.Join(spec.Argv, "\x00")
 		switch {
 		case strings.Contains(joined, "\x00pull\x00"):
 			pulled = true
-			return ops.ExecResult{}, nil
+			return procexec.ExecResult{}, nil
 		case strings.Contains(joined, "\x00image\x00inspect\x00"):
 			inspected++
-			return ops.ExecResult{Stdout: []byte(local + "|golang:test|linux|arm64")}, nil
+			return procexec.ExecResult{Stdout: []byte(local + "|golang:test|linux|arm64")}, nil
 		default:
-			return ops.ExecResult{Stdout: []byte(joined)}, nil
+			return procexec.ExecResult{Stdout: []byte(joined)}, nil
 		}
 	}
 	guest := &dockerLinuxGuestRunner{
@@ -591,21 +591,21 @@ func TestLinuxGuestFingerprintPullsAndPinsMissingDockerImage(t *testing.T) {
 	t.Cleanup(func() { execGuestFixedArgv = original })
 	present := false
 	var pulled int
-	var calls []ops.ExecSpec
-	execGuestFixedArgv = func(_ context.Context, spec ops.ExecSpec) (ops.ExecResult, error) {
+	var calls []procexec.ExecSpec
+	execGuestFixedArgv = func(_ context.Context, spec procexec.ExecSpec) (procexec.ExecResult, error) {
 		calls = append(calls, spec)
 		joined := strings.Join(spec.Argv, "\x00")
 		switch {
 		case strings.Contains(joined, "\x00image\x00inspect\x00") && !present:
-			return ops.ExecResult{ExitCode: 1, Stderr: []byte("No such image")}, nil
+			return procexec.ExecResult{ExitCode: 1, Stderr: []byte("No such image")}, nil
 		case strings.Contains(joined, "\x00image\x00inspect\x00"):
-			return ops.ExecResult{Stdout: []byte("sha256:" + strings.Repeat("c", 64) + "||linux|amd64")}, nil
+			return procexec.ExecResult{Stdout: []byte("sha256:" + strings.Repeat("c", 64) + "||linux|amd64")}, nil
 		case strings.Contains(joined, "\x00pull\x00"):
 			pulled++
 			present = true
-			return ops.ExecResult{}, nil
+			return procexec.ExecResult{}, nil
 		default:
-			return ops.ExecResult{Stdout: []byte(joined)}, nil
+			return procexec.ExecResult{Stdout: []byte(joined)}, nil
 		}
 	}
 	guest := &dockerLinuxGuestRunner{
@@ -655,10 +655,10 @@ func TestWSLGuestUsesNativeCopyAndModuleRoot(t *testing.T) {
 	}
 	original := execGuestFixedArgv
 	t.Cleanup(func() { execGuestFixedArgv = original })
-	var calls []ops.ExecSpec
-	execGuestFixedArgv = func(_ context.Context, spec ops.ExecSpec) (ops.ExecResult, error) {
+	var calls []procexec.ExecSpec
+	execGuestFixedArgv = func(_ context.Context, spec procexec.ExecSpec) (procexec.ExecResult, error) {
 		calls = append(calls, spec)
-		return ops.ExecResult{}, nil
+		return procexec.ExecResult{}, nil
 	}
 	runner := wslLinuxGuestRunner{executable: "wsl.exe", hostRoot: ws}
 	_, err := runner.Exec(context.Background(), GuestExecSpec{
@@ -952,12 +952,12 @@ func TestWSLGuestCacheUsesHostRootInsteadOfSnapshot(t *testing.T) {
 	}
 	original := execGuestFixedArgv
 	t.Cleanup(func() { execGuestFixedArgv = original })
-	var execution ops.ExecSpec
-	execGuestFixedArgv = func(_ context.Context, spec ops.ExecSpec) (ops.ExecResult, error) {
+	var execution procexec.ExecSpec
+	execGuestFixedArgv = func(_ context.Context, spec procexec.ExecSpec) (procexec.ExecResult, error) {
 		if slices.Contains(spec.Argv, "--cd") {
 			execution = spec
 		}
-		return ops.ExecResult{}, nil
+		return procexec.ExecResult{}, nil
 	}
 	runner := wslLinuxGuestRunner{executable: "wsl.exe", hostRoot: hostRoot}
 	if _, err := runner.Exec(context.Background(), GuestExecSpec{
@@ -998,14 +998,14 @@ func TestWSLGuestCleanupOutlivesCancelledExecution(t *testing.T) {
 	t.Cleanup(func() { execGuestFixedArgv = original })
 	executionCtx, cancelExecution := context.WithCancel(context.Background())
 	var cleanupContexts int
-	execGuestFixedArgv = func(ctx context.Context, spec ops.ExecSpec) (ops.ExecResult, error) {
+	execGuestFixedArgv = func(ctx context.Context, spec procexec.ExecSpec) (procexec.ExecResult, error) {
 		joined := strings.Join(spec.Argv, " ")
 		switch {
 		case slices.Contains(spec.Argv, "--cd"):
 			cancelExecution()
 		case strings.Contains(joined, "--exec rm -rf"):
 			if executionCtx.Err() == nil {
-				return ops.ExecResult{}, nil
+				return procexec.ExecResult{}, nil
 			}
 			if ctx.Err() != nil {
 				t.Fatalf("WSL cleanup inherited cancellation: %v", ctx.Err())
@@ -1015,7 +1015,7 @@ func TestWSLGuestCleanupOutlivesCancelledExecution(t *testing.T) {
 			}
 			cleanupContexts++
 		}
-		return ops.ExecResult{}, nil
+		return procexec.ExecResult{}, nil
 	}
 	runner := wslLinuxGuestRunner{executable: "wsl.exe", hostRoot: ws}
 	_, err := runner.Exec(executionCtx, GuestExecSpec{
@@ -1038,15 +1038,15 @@ func TestWSLGuestSetupCancellationCleansSnapshot(t *testing.T) {
 	t.Cleanup(func() { execGuestFixedArgv = original })
 	executionCtx, cancelExecution := context.WithCancel(context.Background())
 	cleanupCalls := 0
-	execGuestFixedArgv = func(ctx context.Context, spec ops.ExecSpec) (ops.ExecResult, error) {
+	execGuestFixedArgv = func(ctx context.Context, spec procexec.ExecSpec) (procexec.ExecResult, error) {
 		joined := strings.Join(spec.Argv, " ")
 		switch {
 		case slices.Contains(spec.Argv, "cp"):
 			cancelExecution()
-			return ops.ExecResult{}, context.Canceled
+			return procexec.ExecResult{}, context.Canceled
 		case strings.Contains(joined, "--exec rm -rf"):
 			if executionCtx.Err() == nil {
-				return ops.ExecResult{}, nil
+				return procexec.ExecResult{}, nil
 			}
 			if ctx.Err() != nil {
 				t.Fatalf("WSL setup cleanup inherited cancellation: %v", ctx.Err())
@@ -1056,7 +1056,7 @@ func TestWSLGuestSetupCancellationCleansSnapshot(t *testing.T) {
 			}
 			cleanupCalls++
 		}
-		return ops.ExecResult{}, nil
+		return procexec.ExecResult{}, nil
 	}
 	runner := wslLinuxGuestRunner{executable: "wsl.exe", hostRoot: ws}
 	_, err := runner.Exec(executionCtx, GuestExecSpec{
@@ -1078,10 +1078,10 @@ func TestDockerGuestUsesVolumeCopyNotHostBind(t *testing.T) {
 	}
 	original := execGuestFixedArgv
 	t.Cleanup(func() { execGuestFixedArgv = original })
-	var calls []ops.ExecSpec
-	execGuestFixedArgv = func(_ context.Context, spec ops.ExecSpec) (ops.ExecResult, error) {
+	var calls []procexec.ExecSpec
+	execGuestFixedArgv = func(_ context.Context, spec procexec.ExecSpec) (procexec.ExecResult, error) {
 		calls = append(calls, spec)
-		result := ops.ExecResult{}
+		result := procexec.ExecResult{}
 		if slices.Contains(spec.Argv, "inspect") {
 			result.Stdout = []byte("sha256:" + strings.Repeat("d", 64) + "|golang:test|linux|amd64")
 		} else if len(spec.Argv) > 1 && spec.Argv[1] == "create" {
@@ -1143,7 +1143,7 @@ func TestDockerGuestSetupCancellationCleansCreatedResources(t *testing.T) {
 			executionCtx, cancelExecution := context.WithCancel(context.Background())
 			volumeCleanups := 0
 			containerCleanups := 0
-			execGuestFixedArgv = func(ctx context.Context, spec ops.ExecSpec) (ops.ExecResult, error) {
+			execGuestFixedArgv = func(ctx context.Context, spec procexec.ExecSpec) (procexec.ExecResult, error) {
 				operation := ""
 				if len(spec.Argv) > 1 {
 					operation = spec.Argv[1]
@@ -1154,14 +1154,14 @@ func TestDockerGuestSetupCancellationCleansCreatedResources(t *testing.T) {
 				switch operation {
 				case tc.cancelCommand:
 					cancelExecution()
-					return ops.ExecResult{}, context.Canceled
+					return procexec.ExecResult{}, context.Canceled
 				case "image":
-					return ops.ExecResult{
+					return procexec.ExecResult{
 						Stdout: []byte("sha256:" + strings.Repeat("e", 64) + "|golang:test|linux|amd64"),
 					}, nil
 				case "create":
 					if !tc.omitCreateID {
-						return ops.ExecResult{Stdout: []byte("container-id\n")}, nil
+						return procexec.ExecResult{Stdout: []byte("container-id\n")}, nil
 					}
 				case "rm":
 					containerCleanups++
@@ -1170,7 +1170,7 @@ func TestDockerGuestSetupCancellationCleansCreatedResources(t *testing.T) {
 					volumeCleanups++
 					assertFreshGuestCleanupContext(t, ctx)
 				}
-				return ops.ExecResult{}, nil
+				return procexec.ExecResult{}, nil
 			}
 			runner := dockerLinuxGuestRunner{executable: "docker.exe", image: "golang:test", hostRoot: ws}
 			_, err := runner.Exec(executionCtx, GuestExecSpec{
@@ -1192,8 +1192,8 @@ func TestDockerGuestCleanupOutlivesCancelledExecution(t *testing.T) {
 	t.Cleanup(func() { execGuestFixedArgv = original })
 	executionCtx, cancelExecution := context.WithCancel(context.Background())
 	var cleanupCalls int
-	execGuestFixedArgv = func(ctx context.Context, spec ops.ExecSpec) (ops.ExecResult, error) {
-		result := ops.ExecResult{}
+	execGuestFixedArgv = func(ctx context.Context, spec procexec.ExecSpec) (procexec.ExecResult, error) {
+		result := procexec.ExecResult{}
 		switch {
 		case slices.Contains(spec.Argv, "inspect"):
 			result.Stdout = []byte("sha256:" + strings.Repeat("f", 64) + "|golang:test|linux|amd64")

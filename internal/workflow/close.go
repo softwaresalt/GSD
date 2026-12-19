@@ -15,7 +15,7 @@ import (
 	"github.com/softwaresalt/GSD/internal/backlogroot"
 	"github.com/softwaresalt/GSD/internal/docsonlycheck"
 	"github.com/softwaresalt/GSD/internal/gates"
-	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/safefs"
 	"github.com/softwaresalt/GSD/internal/session"
 	"github.com/softwaresalt/GSD/internal/shipmentclose"
 )
@@ -273,14 +273,14 @@ func resolveCloseCommandBacklogit(workspace string, requireLocal bool) (shipment
 	if requireLocal {
 		return shipmentclose.ResolveConfiguredWorkspaceBacklogit(workspace)
 	}
-	_, _, err := ops.ReadContainedReviewFile(workspace, filepath.Join(".gsd", "backlog-registry.yaml"), 1<<20)
+	_, _, err := safefs.ReadContainedReviewFile(workspace, filepath.Join(".gsd", "backlog-registry.yaml"), 1<<20)
 	if err == nil {
 		return shipmentclose.ResolveWorkspaceBacklogit(workspace)
 	}
 	if !errors.Is(err, os.ErrNotExist) {
 		return shipmentclose.ResolvedBinary{}, fmt.Errorf("read close backlog registry: %w", err)
 	}
-	raw, _, err := ops.ReadContainedReviewFile(workspace, filepath.Join(".gsd", "config.yaml"), 1<<20)
+	raw, _, err := safefs.ReadContainedReviewFile(workspace, filepath.Join(".gsd", "config.yaml"), 1<<20)
 	if err == nil {
 		var config struct {
 			Backlog struct {

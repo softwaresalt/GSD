@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/procexec"
 )
 
 func TestGenericCIGatesMarkdownAndLineHygiene(t *testing.T) {
@@ -97,7 +97,7 @@ func TestGenericCIGatesFiltersUnmanagedBinaryBeforeBlobFetch(t *testing.T) {
 	original := genericGateExecFixedArgv
 	t.Cleanup(func() { genericGateExecFixedArgv = original })
 	var blobFetches int
-	genericGateExecFixedArgv = func(ctx context.Context, spec ops.ExecSpec) (ops.ExecResult, error) {
+	genericGateExecFixedArgv = func(ctx context.Context, spec procexec.ExecSpec) (procexec.ExecResult, error) {
 		if len(spec.Argv) >= 3 && spec.Argv[0] == "git" && spec.Argv[2] == "cat-file" {
 			blobFetches++
 		}
@@ -123,7 +123,7 @@ func TestGenericCIGatesMarkdownTextUnsetSkipsBlobFetch(t *testing.T) {
 	original := genericGateExecFixedArgv
 	t.Cleanup(func() { genericGateExecFixedArgv = original })
 	var blobFetches int
-	genericGateExecFixedArgv = func(ctx context.Context, spec ops.ExecSpec) (ops.ExecResult, error) {
+	genericGateExecFixedArgv = func(ctx context.Context, spec procexec.ExecSpec) (procexec.ExecResult, error) {
 		if containsArg(spec.Argv, "cat-file") {
 			blobFetches++
 		}
@@ -148,7 +148,7 @@ func TestGenericCIGatesUnspecifiedMarkdownRemainsManaged(t *testing.T) {
 	original := genericGateExecFixedArgv
 	t.Cleanup(func() { genericGateExecFixedArgv = original })
 	var blobFetches int
-	genericGateExecFixedArgv = func(ctx context.Context, spec ops.ExecSpec) (ops.ExecResult, error) {
+	genericGateExecFixedArgv = func(ctx context.Context, spec procexec.ExecSpec) (procexec.ExecResult, error) {
 		if containsArg(spec.Argv, "cat-file") {
 			blobFetches++
 		}
@@ -178,7 +178,7 @@ func TestGenericCIGatesFetchesSymlinkBlobAndExcludesGitlink(t *testing.T) {
 	original := genericGateExecFixedArgv
 	t.Cleanup(func() { genericGateExecFixedArgv = original })
 	var catFileInput string
-	genericGateExecFixedArgv = func(ctx context.Context, spec ops.ExecSpec) (ops.ExecResult, error) {
+	genericGateExecFixedArgv = func(ctx context.Context, spec procexec.ExecSpec) (procexec.ExecResult, error) {
 		if containsArg(spec.Argv, "cat-file") {
 			data, err := io.ReadAll(spec.Stdin)
 			if err != nil {
@@ -201,8 +201,8 @@ func TestGenericCIGatesFetchesSymlinkBlobAndExcludesGitlink(t *testing.T) {
 func TestGitBlobOIDsBatchRejectsMissingSelectedPath(t *testing.T) {
 	original := genericGateExecFixedArgv
 	t.Cleanup(func() { genericGateExecFixedArgv = original })
-	genericGateExecFixedArgv = func(context.Context, ops.ExecSpec) (ops.ExecResult, error) {
-		return ops.ExecResult{ExitCode: 0}, nil
+	genericGateExecFixedArgv = func(context.Context, procexec.ExecSpec) (procexec.ExecResult, error) {
+		return procexec.ExecResult{ExitCode: 0}, nil
 	}
 
 	_, err := gitBlobOIDsBatch(context.Background(), t.TempDir(), []string{"missing.md"})
@@ -230,7 +230,7 @@ func TestGenericCIGatesBatchesGitAndSharesBlobs(t *testing.T) {
 	t.Cleanup(func() { genericGateExecFixedArgv = original })
 	counts := map[string]int{}
 	var catStdin string
-	genericGateExecFixedArgv = func(ctx context.Context, spec ops.ExecSpec) (ops.ExecResult, error) {
+	genericGateExecFixedArgv = func(ctx context.Context, spec procexec.ExecSpec) (procexec.ExecResult, error) {
 		for _, command := range []string{"diff", "check-attr", "ls-tree", "cat-file"} {
 			for _, arg := range spec.Argv {
 				if arg == command {
@@ -288,9 +288,9 @@ func commitRawGenericGateBlob(t *testing.T, workspace, rel string, data []byte) 
 
 func commitRawGenericGateBlobWithMode(t *testing.T, workspace, rel string, data []byte, mode string) string {
 	t.Helper()
-	run := func(argv []string, stdin io.Reader) ops.ExecResult {
+	run := func(argv []string, stdin io.Reader) procexec.ExecResult {
 		t.Helper()
-		result, err := ops.ExecFixedArgv(context.Background(), ops.ExecSpec{
+		result, err := procexec.ExecFixedArgv(context.Background(), procexec.ExecSpec{
 			Allowlist: []string{"git"}, Argv: argv, Dir: workspace, Env: os.Environ(),
 			WorkspaceRoot: workspace, Stdin: stdin,
 		})
@@ -306,7 +306,7 @@ func commitRawGenericGateBlobWithMode(t *testing.T, workspace, rel string, data 
 
 func updateGenericGateIndex(t *testing.T, workspace, rel, mode, oid string) {
 	t.Helper()
-	result, err := ops.ExecFixedArgv(context.Background(), ops.ExecSpec{
+	result, err := procexec.ExecFixedArgv(context.Background(), procexec.ExecSpec{
 		Allowlist: []string{"git"}, Argv: []string{"git", "update-index", "--add", "--cacheinfo", mode + "," + oid + "," + rel},
 		Dir: workspace, Env: os.Environ(), WorkspaceRoot: workspace,
 	})
@@ -317,7 +317,7 @@ func updateGenericGateIndex(t *testing.T, workspace, rel, mode, oid string) {
 
 func commitGenericGateIndex(t *testing.T, workspace, message string) {
 	t.Helper()
-	result, err := ops.ExecFixedArgv(context.Background(), ops.ExecSpec{
+	result, err := procexec.ExecFixedArgv(context.Background(), procexec.ExecSpec{
 		Allowlist: []string{"git"}, Argv: []string{"git", "commit", "-qm", message},
 		Dir: workspace, Env: os.Environ(), WorkspaceRoot: workspace,
 	})

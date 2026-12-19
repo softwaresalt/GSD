@@ -16,7 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/softwaresalt/GSD/internal/backlogroot"
-	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/safefs"
 )
 
 const (
@@ -824,7 +824,7 @@ func persistSpill(raw, workspaceRoot string) (string, error) {
 			_ = logsRoot.Remove(leaf)
 		}
 	}()
-	if err := ops.InspectRegularSingleLinkFile(f); err != nil {
+	if err := safefs.InspectRegularSingleLinkFile(f); err != nil {
 		return "", fmt.Errorf("outputshape: inspect spill: %w", err)
 	}
 	if err := enforceSpillQuota(logsRoot, int64(len(raw)), leaf); err != nil {
@@ -836,7 +836,7 @@ func persistSpill(raw, workspaceRoot string) (string, error) {
 	if err := f.Sync(); err != nil {
 		return "", fmt.Errorf("outputshape: sync spill: %w", err)
 	}
-	if err := ops.InspectRegularSingleLinkFile(f); err != nil {
+	if err := safefs.InspectRegularSingleLinkFile(f); err != nil {
 		return "", fmt.Errorf("outputshape: re-inspect spill: %w", err)
 	}
 	if err := f.Close(); err != nil {
@@ -981,7 +981,7 @@ func enforceSpillQuota(root *os.Root, incoming int64, incomingName string) error
 		if err != nil {
 			return fmt.Errorf("outputshape: open quota entry %s: %w", entry.Name(), err)
 		}
-		inspectErr := ops.InspectRegularSingleLinkFile(check)
+		inspectErr := safefs.InspectRegularSingleLinkFile(check)
 		opened, statErr := check.Stat()
 		after, lstatErr := root.Lstat(entry.Name())
 		closeErr := check.Close()
@@ -1038,7 +1038,7 @@ func verifyExistingSpill(root *os.Root, leaf, raw string) (os.FileInfo, error) {
 		return nil, err
 	}
 	defer func() { _ = f.Close() }()
-	if err := ops.InspectRegularSingleLinkFile(f); err != nil {
+	if err := safefs.InspectRegularSingleLinkFile(f); err != nil {
 		return nil, err
 	}
 	opened, err := f.Stat()
@@ -1077,7 +1077,7 @@ func verifyExistingSpill(root *os.Root, leaf, raw string) (os.FileInfo, error) {
 }
 
 func verifySpillReachable(workspaceRoot, relative, raw string, expected os.FileInfo) error {
-	data, reached, err := ops.ReadContainedReviewFile(workspaceRoot, relative, MaxSpillBytes)
+	data, reached, err := safefs.ReadContainedReviewFile(workspaceRoot, relative, MaxSpillBytes)
 	if err != nil {
 		return err
 	}

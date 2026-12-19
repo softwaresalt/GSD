@@ -12,7 +12,7 @@ import (
 	"testing"
 
 	"github.com/softwaresalt/GSD/internal/bundle"
-	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/safefs"
 )
 
 func TestVersionAndHome(t *testing.T) {
@@ -200,7 +200,7 @@ func TestResolveWorkspaceArchiveRejectsNonDirectoryBin(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err := bundle.ResolveWorkspaceArchiveForVersion(root, "")
-	if !errors.Is(err, ops.ErrPathEscape) {
+	if !errors.Is(err, safefs.ErrPathEscape) {
 		t.Fatalf("%s: .bin error = %v, want ErrPathEscape", marker, err)
 	}
 }
@@ -212,7 +212,7 @@ func TestResolveWorkspaceArchiveRejectsNonDirectoryGSD(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err := bundle.ResolveWorkspaceArchiveForVersion(root, "")
-	if !errors.Is(err, ops.ErrPathEscape) {
+	if !errors.Is(err, safefs.ErrPathEscape) {
 		t.Fatalf("%s: .gsd error = %v, want ErrPathEscape", marker, err)
 	}
 }
@@ -283,7 +283,7 @@ func TestBundleOpenRejectsSymlinkedSubdir(t *testing.T) {
 	}
 
 	_, err := bundle.Open(root)
-	if !errors.Is(err, ops.ErrPathEscape) {
+	if !errors.Is(err, safefs.ErrPathEscape) {
 		t.Fatalf("%s: symlinked .bin error = %v, want ErrPathEscape", marker, err)
 	}
 }

@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/softwaresalt/GSD/internal/gates"
-	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/procexec"
 )
 
 func TestSupervisedCloseAbortsBeforeLaunchWhenSpawnedJournalCannotBePublished(t *testing.T) {
@@ -29,9 +29,9 @@ func TestSupervisedCloseAbortsBeforeLaunchWhenSpawnedJournalCannotBePublished(t 
 		launched++
 		return 0, "{}", "", false
 	}
-	nativeDispositionExec = func(context.Context, ops.ExecSpec) (ops.ExecResult, error) {
+	nativeDispositionExec = func(context.Context, procexec.ExecSpec) (procexec.ExecResult, error) {
 		launched++
-		return ops.ExecResult{}, nil
+		return procexec.ExecResult{}, nil
 	}
 	out := executeSupervisedClose(cascadeRunState{
 		opts:     RunCascadeCloseOptions{Workspace: t.TempDir(), ShipmentID: "050-S", FeatureID: "050-F", ApplyLinkedDispositions: true},
@@ -160,7 +160,7 @@ func TestPreflightRejectsOversizedNativeAuditBeforeMutation(t *testing.T) {
 	engineCalls := 0
 	origEngine := nativeDispositionExec
 	t.Cleanup(func() { nativeDispositionExec = origEngine })
-	nativeDispositionExec = func(ctx context.Context, spec ops.ExecSpec) (ops.ExecResult, error) {
+	nativeDispositionExec = func(ctx context.Context, spec procexec.ExecSpec) (procexec.ExecResult, error) {
 		engineCalls++
 		return origEngine(ctx, spec)
 	}

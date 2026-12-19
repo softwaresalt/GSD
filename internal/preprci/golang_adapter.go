@@ -19,7 +19,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/softwaresalt/GSD/internal/gates"
-	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/procexec"
+	"github.com/softwaresalt/GSD/internal/safefs"
 	"github.com/softwaresalt/GSD/internal/shipmentclose"
 )
 
@@ -46,7 +47,7 @@ func (GolangAdapter) Detect(_ WorkspaceProfileSummary, _ PrePRConfig, workspace 
 }
 
 func (GolangAdapter) RunHostChecks(ctx context.Context, target AdapterTarget, req CheckRequest) (AdapterReport, error) {
-	root, err := ops.ResolveContainedPath(req.WorkspaceRoot, target.ModuleRootRel)
+	root, err := safefs.ResolveContainedPath(req.WorkspaceRoot, target.ModuleRootRel)
 	if err != nil {
 		return AdapterReport{}, err
 	}
@@ -54,14 +55,14 @@ func (GolangAdapter) RunHostChecks(ctx context.Context, target AdapterTarget, re
 	if deltaWorkspace == "" {
 		deltaWorkspace = req.WorkspaceRoot
 	}
-	deltaRoot, err := ops.ResolveContainedPath(deltaWorkspace, target.ModuleRootRel)
+	deltaRoot, err := safefs.ResolveContainedPath(deltaWorkspace, target.ModuleRootRel)
 	if err != nil {
 		return AdapterReport{}, err
 	}
 	env := append(ChildEnvironment(req.WorkspaceRoot), "GOOS=linux", "GOARCH=amd64")
 	report := AdapterReport{AdapterID: "golang", Target: target, HostPass: true}
 	for _, argv := range [][]string{{"go", "build", "./..."}, {"go", "vet", "./..."}} {
-		result, err := ops.ExecFixedArgv(ctx, ops.ExecSpec{
+		result, err := procexec.ExecFixedArgv(ctx, procexec.ExecSpec{
 			Allowlist: []string{"go"}, Argv: argv, Dir: root, Env: env, WorkspaceRoot: req.WorkspaceRoot,
 		})
 		if err != nil {
@@ -85,7 +86,7 @@ func (GolangAdapter) RunHostChecks(ctx context.Context, target AdapterTarget, re
 	if req.MergeBase != "" && !strings.EqualFold(req.MergeBase, "HEAD") {
 		lintArgs = append(lintArgs, "--new-from-rev", req.MergeBase)
 	}
-	lint, err := ops.ExecFixedArgv(ctx, ops.ExecSpec{
+	lint, err := procexec.ExecFixedArgv(ctx, procexec.ExecSpec{
 		Allowlist: []string{"golangci-lint"}, Argv: lintArgs,
 		Dir: deltaRoot, Env: lintEnv, WorkspaceRoot: deltaWorkspace,
 	})
@@ -226,7 +227,7 @@ func filterBuildableGoPackages(
 	if len(packages) == 0 {
 		return nil, nil
 	}
-	moduleRoot, err := ops.ResolveContainedPath(req.WorkspaceRoot, target.ModuleRootRel)
+	moduleRoot, err := safefs.ResolveContainedPath(req.WorkspaceRoot, target.ModuleRootRel)
 	if err != nil {
 		return nil, fmt.Errorf("resolve Go module for buildable package filtering: %w", err)
 	}
@@ -284,7 +285,7 @@ func filterBuildableGoPackages(
 			filtered = append(filtered, pkg)
 			continue
 		}
-		dir, err := ops.ResolveContainedPath(moduleRoot, filepath.FromSlash(rel))
+		dir, err := safefs.ResolveContainedPath(moduleRoot, filepath.FromSlash(rel))
 		if err != nil {
 			return nil, fmt.Errorf("contain Go package %q: %w", pkg, err)
 		}
@@ -794,7 +795,7 @@ func buildCandidateGSDBinary(ctx context.Context, workspace, moduleRoot string) 
 		return "", err
 	}
 	env := replaceEnvironment(ChildEnvironment(workspace), map[string]string{"GOOS": runtime.GOOS, "GOARCH": runtime.GOARCH})
-	result, err := ops.ExecFixedArgv(ctx, ops.ExecSpec{
+	result, err := procexec.ExecFixedArgv(ctx, procexec.ExecSpec{
 		Allowlist: []string{"go"}, Argv: []string{"go", "build", "-o", output, "./cmd/gsd"},
 		Dir: moduleRoot, Env: env, WorkspaceRoot: workspace,
 	})
@@ -808,7 +809,7 @@ func buildCandidateGSDBinary(ctx context.Context, workspace, moduleRoot string) 
 }
 
 func RunCandidateTopologyChecks(ctx context.Context, workspace, candidate string) error {
-	result, err := ops.ExecFixedArgv(ctx, ops.ExecSpec{
+	result, err := procexec.ExecFixedArgv(ctx, procexec.ExecSpec{
 		Allowlist: []string{candidate},
 		Argv:      []string{candidate, "gate", "pipeline-topology", "--workspace", workspace, "--mode", "ci", "--json"},
 		Dir:       workspace, Env: ChildEnvironment(workspace), WorkspaceRoot: workspace,
@@ -847,7 +848,7 @@ func ResolveGolangCILintToolchainEnv(ctx context.Context, workspace, linterPath 
 		}
 		linterPath = resolved
 	}
-	result, err := ops.ExecFixedArgv(ctx, ops.ExecSpec{
+	result, err := procexec.ExecFixedArgv(ctx, procexec.ExecSpec{
 		Allowlist: []string{"go"}, Argv: []string{"go", "version", "-m", linterPath},
 		Dir: workspace, Env: gates.SanitizedGitEnv(), WorkspaceRoot: workspace,
 	})
@@ -881,7 +882,7 @@ func CheckCommittedGoFiles(ctx context.Context, workspace, mergeBase string) err
 	if strings.TrimSpace(mergeBase) == "" {
 		pathsArg = []string{"git", "ls-files", "--", "*.go"}
 	}
-	result, err := ops.ExecFixedArgv(ctx, ops.ExecSpec{
+	result, err := procexec.ExecFixedArgv(ctx, procexec.ExecSpec{
 		Allowlist: []string{"git"}, Argv: pathsArg,
 		Dir: workspace, Env: gates.SanitizedGitEnv(), WorkspaceRoot: workspace,
 	})
@@ -897,7 +898,7 @@ func CheckCommittedGoFiles(ctx context.Context, workspace, mergeBase string) err
 		if rel == "" || strings.HasPrefix(rel, "references/") {
 			continue
 		}
-		blob, err := ops.ExecFixedArgv(ctx, ops.ExecSpec{
+		blob, err := procexec.ExecFixedArgv(ctx, procexec.ExecSpec{
 			Allowlist: []string{"git"}, Argv: []string{"git", "show", "HEAD:" + rel},
 			Dir: workspace, Env: gates.SanitizedGitEnv(), WorkspaceRoot: workspace,
 		})

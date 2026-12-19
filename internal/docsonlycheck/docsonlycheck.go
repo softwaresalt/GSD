@@ -19,7 +19,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/softwaresalt/GSD/internal/backlogroot"
-	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/safefs"
 	"gopkg.in/yaml.v3"
 )
 
@@ -382,7 +382,7 @@ func readRegularWorktreeFile(root, rel string) ([]byte, os.FileInfo, error) {
 	if testHookAfterWorktreeLstat != nil {
 		testHookAfterWorktreeLstat(normRel)
 	}
-	raw, fStatInfo, err := ops.ReadContainedReviewFile(root, normRel, maxContainedWorktreeFileBytes)
+	raw, fStatInfo, err := safefs.ReadContainedReviewFile(root, normRel, maxContainedWorktreeFileBytes)
 	if err != nil {
 		return nil, nil, &DocsOnlyError{Message: fmt.Sprintf("IO_FAILURE: %v", err)}
 	}
@@ -435,7 +435,7 @@ func worktreeEntry(repoRoot, relPath string) (*string, error) {
 		if testHookAfterWorktreeLstat != nil {
 			testHookAfterWorktreeLstat(normRel)
 		}
-		raw, fStatInfo, err := ops.ReadContainedReviewFile(repoRoot, normRel, maxContainedWorktreeFileBytes)
+		raw, fStatInfo, err := safefs.ReadContainedReviewFile(repoRoot, normRel, maxContainedWorktreeFileBytes)
 		if err != nil {
 			return nil, &DocsOnlyError{Message: fmt.Sprintf("IO_FAILURE: %v", err)}
 		}

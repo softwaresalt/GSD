@@ -15,7 +15,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/safefs"
 	"github.com/softwaresalt/GSD/internal/session"
 	"github.com/softwaresalt/GSD/internal/telemetry"
 	"github.com/softwaresalt/GSD/internal/testgraph"
@@ -313,7 +313,7 @@ func readBoundedRegular(workspace, path string) ([]byte, error) {
 }
 
 func readBoundedRegularInfo(workspace, path string) ([]byte, os.FileInfo, error) {
-	raw, info, err := ops.ReadContainedReviewFile(workspace, path, maxProducerFileSize)
+	raw, info, err := safefs.ReadContainedReviewFile(workspace, path, maxProducerFileSize)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -352,7 +352,7 @@ func openRootedDir(workspace, rel string, create bool) (*os.Root, func(), error)
 	clean := filepath.Clean(rel)
 	if filepath.IsAbs(clean) || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
 		closeAll()
-		return nil, nil, fmt.Errorf("%w: directory escapes workspace", ops.ErrPathEscape)
+		return nil, nil, fmt.Errorf("%w: directory escapes workspace", safefs.ErrPathEscape)
 	}
 	if clean == "." {
 		return current, closeAll, nil
@@ -372,7 +372,7 @@ func openRootedDir(workspace, rel string, create bool) (*os.Root, func(), error)
 		}
 		if !before.IsDir() || before.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
 			closeAll()
-			return nil, nil, fmt.Errorf("%w: ancestor %s is not a regular directory", ops.ErrPathEscape, segment)
+			return nil, nil, fmt.Errorf("%w: ancestor %s is not a regular directory", safefs.ErrPathEscape, segment)
 		}
 		next, err := current.OpenRoot(segment)
 		if err != nil {
@@ -383,7 +383,7 @@ func openRootedDir(workspace, rel string, create bool) (*os.Root, func(), error)
 		if err != nil || !os.SameFile(before, after) {
 			_ = next.Close()
 			closeAll()
-			return nil, nil, fmt.Errorf("%w: ancestor %s changed during lookup", ops.ErrPathEscape, segment)
+			return nil, nil, fmt.Errorf("%w: ancestor %s changed during lookup", safefs.ErrPathEscape, segment)
 		}
 		roots = append(roots, next)
 		current = next
@@ -405,7 +405,7 @@ func writeRootedFile(workspace, rel string, data []byte, perm fs.FileMode) error
 	flags := os.O_WRONLY | os.O_CREATE | os.O_EXCL
 	if err == nil {
 		if !existing.Mode().IsRegular() || existing.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
-			return fmt.Errorf("%w: destination %s is not a regular file", ops.ErrPathEscape, leaf)
+			return fmt.Errorf("%w: destination %s is not a regular file", safefs.ErrPathEscape, leaf)
 		}
 		flags = os.O_WRONLY
 	} else if !errors.Is(err, fs.ErrNotExist) {
@@ -416,7 +416,7 @@ func writeRootedFile(workspace, rel string, data []byte, perm fs.FileMode) error
 		return err
 	}
 	defer func() { _ = file.Close() }()
-	if err := ops.InspectRegularSingleLinkFile(file); err != nil {
+	if err := safefs.InspectRegularSingleLinkFile(file); err != nil {
 		return err
 	}
 	opened, err := file.Stat()
@@ -424,7 +424,7 @@ func writeRootedFile(workspace, rel string, data []byte, perm fs.FileMode) error
 		return err
 	}
 	if existing != nil && !os.SameFile(existing, opened) {
-		return fmt.Errorf("%w: destination %s changed during open", ops.ErrPathEscape, leaf)
+		return fmt.Errorf("%w: destination %s changed during open", safefs.ErrPathEscape, leaf)
 	}
 	if err := file.Truncate(0); err != nil {
 		return err
@@ -440,7 +440,7 @@ func writeRootedFile(workspace, rel string, data []byte, perm fs.FileMode) error
 	}
 	current, err := parent.Lstat(leaf)
 	if err != nil || !os.SameFile(opened, current) || current.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
-		return fmt.Errorf("%w: destination %s changed during write", ops.ErrPathEscape, leaf)
+		return fmt.Errorf("%w: destination %s changed during write", safefs.ErrPathEscape, leaf)
 	}
 	return nil
 }

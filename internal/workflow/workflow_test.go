@@ -23,8 +23,8 @@ import (
 	"github.com/softwaresalt/GSD/internal/backlogexec"
 	"github.com/softwaresalt/GSD/internal/backlogroot"
 	"github.com/softwaresalt/GSD/internal/gates"
-	"github.com/softwaresalt/GSD/internal/ops"
 	"github.com/softwaresalt/GSD/internal/preprci"
+	"github.com/softwaresalt/GSD/internal/procexec"
 	reviewdomain "github.com/softwaresalt/GSD/internal/review"
 	"github.com/softwaresalt/GSD/internal/session"
 	"github.com/softwaresalt/GSD/internal/shipmentclose"
@@ -214,7 +214,7 @@ func TestWorkflowPrePRReusePrerequisitesUsesLazyBatchedGitLookup(t *testing.T) {
 
 	original := workflowExecFixedArgv
 	calls := make([]string, 0)
-	workflowExecFixedArgv = func(ctx context.Context, spec ops.ExecSpec) (ops.ExecResult, error) {
+	workflowExecFixedArgv = func(ctx context.Context, spec procexec.ExecSpec) (procexec.ExecResult, error) {
 		calls = append(calls, strings.Join(spec.Argv, " "))
 		return original(ctx, spec)
 	}
@@ -571,7 +571,7 @@ custom_fields:
 
 	original := workflowExecFixedArgv
 	gitCalls := 0
-	workflowExecFixedArgv = func(ctx context.Context, spec ops.ExecSpec) (ops.ExecResult, error) {
+	workflowExecFixedArgv = func(ctx context.Context, spec procexec.ExecSpec) (procexec.ExecResult, error) {
 		if len(spec.Argv) > 0 && spec.Argv[0] == "git" {
 			gitCalls++
 		}
@@ -710,7 +710,7 @@ custom_fields:
 	gitCalls := 0
 	revListCalls := 0
 	lineageLogCalls := 0
-	workflowExecFixedArgv = func(ctx context.Context, spec ops.ExecSpec) (ops.ExecResult, error) {
+	workflowExecFixedArgv = func(ctx context.Context, spec procexec.ExecSpec) (procexec.ExecResult, error) {
 		if len(spec.Argv) > 0 && spec.Argv[0] == "git" {
 			gitCalls++
 		}
@@ -782,12 +782,12 @@ func TestWorkflowGitBlobBatchFailsClosedAndHonorsCancellation(t *testing.T) {
 	t.Run("NonBlob", func(t *testing.T) {
 		catCalls := 0
 		workflowExecFixedArgv = func(
-			_ context.Context, spec ops.ExecSpec,
-		) (ops.ExecResult, error) {
+			_ context.Context, spec procexec.ExecSpec,
+		) (procexec.ExecResult, error) {
 			if slices.Contains(spec.Argv, "cat-file") {
 				catCalls++
 			}
-			return ops.ExecResult{
+			return procexec.ExecResult{
 				Stdout: []byte("120000 blob " + oid + "\tlink\x00"),
 			}, nil
 		}
@@ -801,9 +801,9 @@ func TestWorkflowGitBlobBatchFailsClosedAndHonorsCancellation(t *testing.T) {
 			t.Fatalf("non-blob fetched as blob: blobs=%d cat=%d", len(tree.Blobs), catCalls)
 		}
 		workflowExecFixedArgv = func(
-			context.Context, ops.ExecSpec,
-		) (ops.ExecResult, error) {
-			return ops.ExecResult{
+			context.Context, procexec.ExecSpec,
+		) (procexec.ExecResult, error) {
+			return procexec.ExecResult{
 				Stdout: []byte("120000 blob " + oid + "\tlink\x00"),
 			}, nil
 		}
@@ -815,8 +815,8 @@ func TestWorkflowGitBlobBatchFailsClosedAndHonorsCancellation(t *testing.T) {
 	})
 
 	t.Run("MalformedOID", func(t *testing.T) {
-		workflowExecFixedArgv = func(context.Context, ops.ExecSpec) (ops.ExecResult, error) {
-			return ops.ExecResult{Stdout: []byte("100644 blob nope\tfile\x00")}, nil
+		workflowExecFixedArgv = func(context.Context, procexec.ExecSpec) (procexec.ExecResult, error) {
+			return procexec.ExecResult{Stdout: []byte("100644 blob nope\tfile\x00")}, nil
 		}
 		if _, err := workflowReadGitPathsAtRevision(
 			context.Background(), t.TempDir(), "HEAD", []string{"file"}, false,
@@ -834,8 +834,8 @@ func TestWorkflowGitBlobBatchFailsClosedAndHonorsCancellation(t *testing.T) {
 		{name: "MalformedSeparator", stdout: oid + " blob 1\nx!"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			workflowExecFixedArgv = func(context.Context, ops.ExecSpec) (ops.ExecResult, error) {
-				return ops.ExecResult{Stdout: []byte(tc.stdout)}, nil
+			workflowExecFixedArgv = func(context.Context, procexec.ExecSpec) (procexec.ExecResult, error) {
+				return procexec.ExecResult{Stdout: []byte(tc.stdout)}, nil
 			}
 			if _, err := workflowReadGitBlobsByOID(
 				context.Background(), t.TempDir(), []string{oid},
@@ -846,8 +846,8 @@ func TestWorkflowGitBlobBatchFailsClosedAndHonorsCancellation(t *testing.T) {
 	}
 
 	t.Run("EmptyBlob", func(t *testing.T) {
-		workflowExecFixedArgv = func(context.Context, ops.ExecSpec) (ops.ExecResult, error) {
-			return ops.ExecResult{Stdout: []byte(oid + " blob 0\n\n")}, nil
+		workflowExecFixedArgv = func(context.Context, procexec.ExecSpec) (procexec.ExecResult, error) {
+			return procexec.ExecResult{Stdout: []byte(oid + " blob 0\n\n")}, nil
 		}
 		blobs, err := workflowReadGitBlobsByOID(
 			context.Background(), t.TempDir(), []string{oid},
@@ -862,7 +862,7 @@ func TestWorkflowGitBlobBatchFailsClosedAndHonorsCancellation(t *testing.T) {
 	})
 
 	t.Run("AggregateRetainedLimit", func(t *testing.T) {
-		workflowExecFixedArgv = func(_ context.Context, spec ops.ExecSpec) (ops.ExecResult, error) {
+		workflowExecFixedArgv = func(_ context.Context, spec procexec.ExecSpec) (procexec.ExecResult, error) {
 			var stdout bytes.Buffer
 			input, err := io.ReadAll(spec.Stdin)
 			if err != nil {
@@ -874,7 +874,7 @@ func TestWorkflowGitBlobBatchFailsClosedAndHonorsCancellation(t *testing.T) {
 				stdout.Write(blob)
 				stdout.WriteByte('\n')
 			}
-			return ops.ExecResult{Stdout: stdout.Bytes()}, nil
+			return procexec.ExecResult{Stdout: stdout.Bytes()}, nil
 		}
 		oids := make([]string, 0, 513)
 		for i := range 513 {
@@ -1382,7 +1382,7 @@ type workflowGuestRecorder struct {
 	toolTags    []string
 }
 
-func (g *workflowGuestRecorder) Exec(_ context.Context, spec preprci.GuestExecSpec) (ops.ExecResult, error) {
+func (g *workflowGuestRecorder) Exec(_ context.Context, spec preprci.GuestExecSpec) (procexec.ExecResult, error) {
 	g.specs = append(g.specs, spec)
 	if len(spec.Argv) > 1 && spec.Argv[0] == "go" && spec.Argv[1] == "env" {
 		environment, _ := g.LinuxGoEnvironment(context.Background(), spec.WorkspaceRoot)
@@ -1415,9 +1415,9 @@ func (g *workflowGuestRecorder) Exec(_ context.Context, spec preprci.GuestExecSp
 			probe["GOWASM"] = ""
 		}
 		raw, err := json.Marshal(probe)
-		return ops.ExecResult{Stdout: raw}, err
+		return procexec.ExecResult{Stdout: raw}, err
 	}
-	return ops.ExecResult{}, g.err
+	return procexec.ExecResult{}, g.err
 }
 
 func (g *workflowGuestRecorder) LinuxGoEnvironment(
@@ -1454,12 +1454,12 @@ func (g *workflowGuestRecorder) LinuxGoEnvironment(
 	}, nil
 }
 
-type workflowGuestFunc func(context.Context, preprci.GuestExecSpec) (ops.ExecResult, error)
+type workflowGuestFunc func(context.Context, preprci.GuestExecSpec) (procexec.ExecResult, error)
 
 func (f workflowGuestFunc) Exec(
 	ctx context.Context,
 	spec preprci.GuestExecSpec,
-) (ops.ExecResult, error) {
+) (procexec.ExecResult, error) {
 	return f(ctx, spec)
 }
 
@@ -4474,7 +4474,7 @@ func TestWorkflowZeroEdgeFlakeRetry(t *testing.T) {
 						pkg,
 					)
 				}
-				want := ops.ExecResult{
+				want := procexec.ExecResult{
 					ExitCode: 1,
 					Stdout:   []byte(stdout.String()),
 					Stderr:   []byte("original phase diagnostics"),
@@ -4483,7 +4483,7 @@ func TestWorkflowZeroEdgeFlakeRetry(t *testing.T) {
 				runner := workflowGuestFunc(func(
 					_ context.Context,
 					_ preprci.GuestExecSpec,
-				) (ops.ExecResult, error) {
+				) (procexec.ExecResult, error) {
 					calls++
 					return want, tc.execErr
 				})
@@ -4718,13 +4718,13 @@ func TestWorkflowZeroEdgeFlakeRetry(t *testing.T) {
 			`{"Action":"fail","Package":"` + packagePath + `","Test":"TestOriginalFailure"}`,
 			`{"Action":"fail","Package":"` + packagePath + `"}`,
 		}, "\n") + "\n")
-		original := ops.ExecResult{
+		original := procexec.ExecResult{
 			ExitCode: 1,
 			Stdout:   originalStdout,
 			Stderr:   []byte("original stderr diagnostic"),
 		}
 		retryCause := fmt.Errorf("retry guest unavailable")
-		retryResult := ops.ExecResult{
+		retryResult := procexec.ExecResult{
 			ExitCode: 1,
 			Stdout: []byte(
 				`{"Action":"fail","Package":"` + packagePath + `"}` + "\n",
@@ -4735,7 +4735,7 @@ func TestWorkflowZeroEdgeFlakeRetry(t *testing.T) {
 		runner := workflowGuestFunc(func(
 			_ context.Context,
 			_ preprci.GuestExecSpec,
-		) (ops.ExecResult, error) {
+		) (procexec.ExecResult, error) {
 			calls++
 			if calls == 1 {
 				return original, nil
@@ -4808,12 +4808,12 @@ func TestWorkflowZeroEdgeFlakeRetry(t *testing.T) {
 		runner := workflowGuestFunc(func(
 			_ context.Context,
 			_ preprci.GuestExecSpec,
-		) (ops.ExecResult, error) {
+		) (procexec.ExecResult, error) {
 			calls++
 			if calls == 1 {
-				return ops.ExecResult{ExitCode: 1, Stdout: []byte(initial)}, nil
+				return procexec.ExecResult{ExitCode: 1, Stdout: []byte(initial)}, nil
 			}
-			return ops.ExecResult{}, nil
+			return procexec.ExecResult{}, nil
 		})
 		ctx, session := workflowWithZeroEdgeFlakeSession(
 			context.Background(), []string{"./internal/untouched"},
@@ -5032,12 +5032,12 @@ func TestWorkflowPrePRPostLaneMutationInvalidatesFreshRun(t *testing.T) {
 	runner := workflowGuestFunc(func(
 		_ context.Context,
 		_ preprci.GuestExecSpec,
-	) (ops.ExecResult, error) {
+	) (procexec.ExecResult, error) {
 		if !mutated {
 			writeWorkflowHarnessFile(t, workspace, "owned.go", "package mutated\n")
 			mutated = true
 		}
-		return ops.ExecResult{}, nil
+		return procexec.ExecResult{}, nil
 	})
 	_, err := runWorkflowPrePRVerifiedHostPartition(
 		context.Background(),
@@ -5176,14 +5176,14 @@ func TestWorkflowPrePRSelectiveAndDaemonWiring(t *testing.T) {
 			runner := workflowGuestFunc(func(
 				_ context.Context,
 				spec preprci.GuestExecSpec,
-			) (ops.ExecResult, error) {
+			) (procexec.ExecResult, error) {
 				specs = append(specs, spec)
 				serialized := slices.Contains(spec.Argv, "-run")
 				isRetry := slices.Contains(spec.Argv, "-p") && slices.Contains(spec.Argv, "-count=1")
 				if serialized || isRetry {
-					return ops.ExecResult{}, nil
+					return procexec.ExecResult{}, nil
 				}
-				return ops.ExecResult{
+				return procexec.ExecResult{
 					ExitCode: 1,
 					Stdout: []byte(
 						`{"Action":"fail","Package":"` + fullPackage + `"}` + "\n",
@@ -5453,10 +5453,10 @@ func TestWorkflowHostUsesResolvedGoEnvironmentForFilteringAndExecution(t *testin
 		host := workflowGuestFunc(func(
 			_ context.Context,
 			spec preprci.GuestExecSpec,
-		) (ops.ExecResult, error) {
+		) (procexec.ExecResult, error) {
 			if len(spec.Argv) > 1 && spec.Argv[1] == "env" {
 				probes++
-				return ops.ExecResult{Stdout: []byte(`{
+				return procexec.ExecResult{Stdout: []byte(`{
 					"GOOS":"linux",
 					"GOARCH":"arm64",
 					"GOVERSION":"go1.24.6",
@@ -5467,7 +5467,7 @@ func TestWorkflowHostUsesResolvedGoEnvironmentForFilteringAndExecution(t *testin
 				}`)}, nil
 			}
 			tests = append(tests, spec)
-			return ops.ExecResult{}, nil
+			return procexec.ExecResult{}, nil
 		})
 		options.HostRunner = host
 		result, err := runWorkflowPrePRHostPartition(
@@ -5508,12 +5508,12 @@ func TestWorkflowHostUsesResolvedGoEnvironmentForFilteringAndExecution(t *testin
 		host := workflowGuestFunc(func(
 			_ context.Context,
 			spec preprci.GuestExecSpec,
-		) (ops.ExecResult, error) {
+		) (procexec.ExecResult, error) {
 			if len(spec.Argv) > 1 && spec.Argv[1] == "env" {
-				return ops.ExecResult{ExitCode: 1}, nil
+				return procexec.ExecResult{ExitCode: 1}, nil
 			}
 			testRuns++
-			return ops.ExecResult{
+			return procexec.ExecResult{
 				ExitCode: 1,
 				Stdout: []byte(
 					`{"Action":"fail","Package":"example.invalid/hostenv/internal/untouched"}` +
@@ -5598,12 +5598,12 @@ func TestWorkflowHostNestedModuleUsesFullSuiteWithoutRecovery(t *testing.T) {
 		host := workflowGuestFunc(func(
 			_ context.Context,
 			spec preprci.GuestExecSpec,
-		) (ops.ExecResult, error) {
+		) (procexec.ExecResult, error) {
 			if spec.Dir != "nested" {
-				return ops.ExecResult{}, nil
+				return procexec.ExecResult{}, nil
 			}
 			nestedCalls++
-			return ops.ExecResult{
+			return procexec.ExecResult{
 				ExitCode: 1,
 				Stdout: []byte(
 					`{"Action":"fail","Package":"example.invalid/nested"}` + "\n",

@@ -25,7 +25,8 @@ import (
 	"time"
 
 	"github.com/softwaresalt/GSD/internal/gates"
-	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/procexec"
+	"github.com/softwaresalt/GSD/internal/safefs"
 	"github.com/softwaresalt/GSD/internal/schemacontracts"
 	"gopkg.in/yaml.v3"
 )
@@ -1162,7 +1163,7 @@ func withDurationEstimate(g *Graph, result SelectionResult) SelectionResult {
 		return result
 	}
 	rawPath := filepath.Join(g.Workspace, ".gsd", "runtime", "test-durations.tsv")
-	raw, _, err := ops.ReadContainedReviewFile(g.Workspace, rawPath, 8<<20)
+	raw, _, err := safefs.ReadContainedReviewFile(g.Workspace, rawPath, 8<<20)
 	if err != nil {
 		return result
 	}
@@ -1536,7 +1537,7 @@ func RunSelectiveSinceContext(ctx context.Context, workspace, shipmentID, baseRe
 	if ceiling, ok := os.LookupEnv("GIT_CEILING_DIRECTORIES"); ok && ceiling != "" {
 		env = append(env, "GIT_CEILING_DIRECTORIES="+ceiling)
 	}
-	execResult, execErr := ops.ExecFixedArgv(runCtx, ops.ExecSpec{
+	execResult, execErr := procexec.ExecFixedArgv(runCtx, procexec.ExecSpec{
 		Allowlist:      runnerAllowlist,
 		Argv:           argv,
 		Dir:            g.Workspace,
@@ -1580,19 +1581,19 @@ func RunSelectiveSinceContext(ctx context.Context, workspace, shipmentID, baseRe
 func resolveSelectiveRunner(argv []string) ([]string, []string, error) {
 	allowedNames := []string{"go", "pytest", "npx", "npm", "pnpm", "yarn", "cargo"}
 	if len(argv) == 0 {
-		return nil, nil, fmt.Errorf("%w: empty runner argv", ops.ErrExecNotAllowed)
+		return nil, nil, fmt.Errorf("%w: empty runner argv", procexec.ErrExecNotAllowed)
 	}
 	name := strings.ToLower(filepath.Base(argv[0]))
 	name = strings.TrimSuffix(name, ".exe")
 	if !slices.Contains(allowedNames, name) {
-		return nil, nil, fmt.Errorf("%w: runner %q", ops.ErrExecNotAllowed, argv[0])
+		return nil, nil, fmt.Errorf("%w: runner %q", procexec.ErrExecNotAllowed, argv[0])
 	}
 	if !filepath.IsAbs(argv[0]) && strings.ContainsAny(argv[0], `/\`) {
-		return nil, nil, fmt.Errorf("%w: relative runner path %q", ops.ErrExecNotAllowed, argv[0])
+		return nil, nil, fmt.Errorf("%w: relative runner path %q", procexec.ErrExecNotAllowed, argv[0])
 	}
 	resolved, err := exec.LookPath(argv[0])
 	if err != nil {
-		return nil, nil, fmt.Errorf("%w: runner %q is unavailable: %v", ops.ErrExecNotAllowed, argv[0], err)
+		return nil, nil, fmt.Errorf("%w: runner %q is unavailable: %v", procexec.ErrExecNotAllowed, argv[0], err)
 	}
 	abs, err := filepath.Abs(resolved)
 	if err != nil {

@@ -16,7 +16,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/procexec"
 )
 
 func TestGolangAdapter(t *testing.T) {
@@ -92,14 +92,14 @@ func TestCommittedGoFilesIgnoreDeletedTrackedPaths(t *testing.T) {
 
 type recordingGuest struct {
 	specs   []GuestExecSpec
-	result  ops.ExecResult
+	result  procexec.ExecResult
 	err     error
 	goos    string
 	goarch  string
 	goflags string
 }
 
-func (g *recordingGuest) Exec(_ context.Context, spec GuestExecSpec) (ops.ExecResult, error) {
+func (g *recordingGuest) Exec(_ context.Context, spec GuestExecSpec) (procexec.ExecResult, error) {
 	g.specs = append(g.specs, spec)
 	return g.result, g.err
 }
@@ -124,14 +124,14 @@ type unknownGoEnvironmentGuest struct {
 	specs []GuestExecSpec
 }
 
-func (g *unknownGoEnvironmentGuest) Exec(_ context.Context, spec GuestExecSpec) (ops.ExecResult, error) {
+func (g *unknownGoEnvironmentGuest) Exec(_ context.Context, spec GuestExecSpec) (procexec.ExecResult, error) {
 	g.specs = append(g.specs, spec)
-	return ops.ExecResult{}, nil
+	return procexec.ExecResult{}, nil
 }
 
 func TestLinuxGoEnvironmentProbeCapturesCompleteBuildContext(t *testing.T) {
 	guest := &recordingGuest{
-		result: ops.ExecResult{Stdout: []byte(`{
+		result: procexec.ExecResult{Stdout: []byte(`{
 			"GOOS":"linux",
 			"GOARCH":"amd64",
 			"GOVERSION":"go1.25.3",
@@ -180,9 +180,9 @@ func TestLinuxGuestFingerprintIncludesEffectiveGoBuildSettings(t *testing.T) {
 	t.Cleanup(func() { execGuestFixedArgv = original })
 
 	var calls []GuestExecSpec
-	execGuestFixedArgv = func(_ context.Context, spec ops.ExecSpec) (ops.ExecResult, error) {
+	execGuestFixedArgv = func(_ context.Context, spec procexec.ExecSpec) (procexec.ExecResult, error) {
 		calls = append(calls, spec)
-		return ops.ExecResult{Stdout: []byte(strings.Join(spec.Argv, "\x00"))}, nil
+		return procexec.ExecResult{Stdout: []byte(strings.Join(spec.Argv, "\x00"))}, nil
 	}
 	if _, err := LinuxGuestFingerprint(
 		context.Background(), workspace, nativeLinuxGuestRunner{},
@@ -669,7 +669,7 @@ func TestGolangAdapterSelective(t *testing.T) {
 			goTestDiagnosticTailBytes+16-len(secret)-len(frameSuffix),
 		)
 		stdout := framePrefix + trailing + frameSuffix
-		runner := &recordingGuest{result: ops.ExecResult{
+		runner := &recordingGuest{result: procexec.ExecResult{
 			Stdout:   []byte(stdout),
 			ExitCode: 1,
 		}}
@@ -724,7 +724,7 @@ func TestGolangAdapterSelective(t *testing.T) {
 			Test:    "TestBenignTail",
 			Output:  strings.Repeat("benign passing tail\n", 1024),
 		})
-		runner := &recordingGuest{result: ops.ExecResult{
+		runner := &recordingGuest{result: procexec.ExecResult{
 			Stdout:   encodeGoTestEvents(t, events),
 			ExitCode: 1,
 		}}
@@ -758,7 +758,7 @@ func TestGolangAdapterSelective(t *testing.T) {
 	t.Run("HugeNonzeroStderrDiagnostic", func(t *testing.T) {
 		secret := "xoxb-1234567890STDERRSECRET"
 		finalMarker := "FINAL_STDERR_FAILURE_MARKER"
-		runner := &recordingGuest{result: ops.ExecResult{
+		runner := &recordingGuest{result: procexec.ExecResult{
 			Stdout:   []byte("{\"Action\":\"fail\",\"Package\":\"example/fail\",\"Elapsed\":0.1}\n"),
 			Stderr:   []byte(strings.Repeat("stderr-output-", 16<<10) + secret + "\n" + finalMarker),
 			ExitCode: 1,
@@ -790,7 +790,7 @@ func TestGolangAdapterSelective(t *testing.T) {
 	t.Run("ExecutionErrorSurvivesMalformedFrame", func(t *testing.T) {
 		execCause := errors.New("guest process unavailable")
 		runner := &recordingGuest{
-			result: ops.ExecResult{Stdout: []byte(
+			result: procexec.ExecResult{Stdout: []byte(
 				"{\"Action\":\"fail\",\"Package\":\"example/partial\"}\n" +
 					"{malformed-frame}\n",
 			)},
