@@ -564,6 +564,52 @@ func TestScanMalformedRetainedFilenameStillWithholdsHistoricalProjection(t *test
 	}
 }
 
+func TestAmendRefusesWhenRetainedDirectoryHoldsAnyJSONFile(t *testing.T) {
+	ws := amendStoreFixture(t)
+	seedLegacyAmendment(t, ws, "historical", "")
+	writeU8File(t, filepath.Join(ws, ".gsd", "checkpoints", "amendments", "generations", ".backlogit", "old", "session.json", "bad.json"), []byte("{}"))
+	reuse := storeAmendRequest("historical")
+	if result := Amend(t.Context(), ws, reuse); result.OK {
+		t.Fatal("apply reused the historical amendment beside malformed retained history")
+	}
+	preview := reuse
+	preview.Apply, preview.Preview = false, true
+	if result := Amend(t.Context(), ws, preview); result.OK {
+		t.Fatal("preview reused the historical amendment beside malformed retained history")
+	}
+	if result := Amend(t.Context(), ws, storeSupersede("fresh")); result.OK {
+		t.Fatal("supersede created a fresh chain beside malformed retained history")
+	}
+}
+
+func TestScanRetriesTransientAmendmentBlocks(t *testing.T) {
+	ws := amendStoreFixture(t)
+	mustApply(t, ws, storeAmendRequest("A"))
+	_, genA := readStoreRecord(t, ws)
+	mustApply(t, ws, storeSupersede("B"))
+	retained := findStoredByHash(t, ws, sha256Hex(genA))
+
+	originalHook := testHookBeforeScanStoreOpen
+	t.Cleanup(func() { testHookBeforeScanStoreOpen = originalHook })
+	opened := 0
+	testHookBeforeScanStoreOpen = func(dir string) {
+		if !strings.Contains(filepath.ToSlash(dir), ".gsd/checkpoints/amendments") {
+			return
+		}
+		opened++
+		switch opened {
+		case 1: // first attempt: a writer's predecessor is momentarily absent
+			_ = os.Remove(retained)
+		case 3: // retry: the writer has finished
+			writeU8File(t, retained, genA)
+		}
+	}
+	rep, err := Scan(ws)
+	if err != nil || rep.ExitCode() != 0 || opened < 3 {
+		t.Fatalf("a transient writer state must be retried, not reported as blocking: opened=%d %+v %v", opened, rep, err)
+	}
+}
+
 func TestAmendFailedSupersessionLeavesNoRetainedGeneration(t *testing.T) {
 	ws := amendStoreFixture(t)
 	mustApply(t, ws, storeAmendRequest("one"))

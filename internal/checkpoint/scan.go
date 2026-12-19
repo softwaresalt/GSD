@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/softwaresalt/GSD/internal/backlogroot"
 	"github.com/softwaresalt/GSD/internal/ops"
@@ -144,9 +145,45 @@ func (fsRoot scanRootFS) Open(name string) (fs.File, error) {
 	return fsRoot.root.Open(name)
 }
 
+// scanStabilizationPause is the pause between bounded scan retries; tests zero it.
+var scanStabilizationPause = 50 * time.Millisecond
+
+const scanStabilizationRetries = 2
+
 // ScanWithOptions classifies the complete checkpoint corpus while applying only
 // monotonic policy tightening.
+//
+// A scan is a point-in-time read-only snapshot that cannot take the writers'
+// locks, so a pass that observes a writer mid-publication can report amendment
+// blocking that is transient. When a pass reports amendment blocking it is
+// re-run a bounded number of times and the first pass free of amendment
+// blocking wins; otherwise the last pass is returned. Unrelated blocking is
+// never retried. A publication that is observed and then rolled back cannot be
+// excluded without writer locks; that residual is accepted.
 func ScanWithOptions(workspace string, opts ScanOptions) (Report, error) {
+	rep, err := scanOnce(workspace, opts)
+	for attempt := 0; attempt < scanStabilizationRetries && err == nil && hasAmendmentBlocking(rep); attempt++ {
+		time.Sleep(scanStabilizationPause)
+		rep, err = scanOnce(workspace, opts)
+	}
+	return rep, err
+}
+
+func hasAmendmentBlocking(rep Report) bool {
+	for _, result := range rep.Amendments {
+		if result.Blocking {
+			return true
+		}
+	}
+	for _, record := range rep.Records {
+		if record.Blocking && record.Token == TokenAmendmentIntegrityFailed {
+			return true
+		}
+	}
+	return false
+}
+
+func scanOnce(workspace string, opts ScanOptions) (Report, error) {
 	rep := emptyReport()
 	configStrict, err := configuredStrictArchive(workspace)
 	if err != nil {

@@ -140,9 +140,9 @@ func amendmentGenerationLookup(workspace, root, targetRel string) amendmentLooku
 // a corrupt copy cannot hide behind a hash name.
 func requireAmendmentHead(known map[string][]byte, retained []string, lookup amendmentLookup) error {
 	for _, file := range retained {
-		digest := strings.TrimSuffix(path.Base(file), ".amendment.json")
+		digest, named := strings.CutSuffix(path.Base(file), ".amendment.json")
 		expected, ok := known[digest]
-		if !ok {
+		if !named || !ok {
 			return fmt.Errorf("retained amendment %s is not part of the current amendment history", path.Base(file))
 		}
 		data, exists, err := lookup(digest)
@@ -220,7 +220,9 @@ func verifyAmendmentChain(workspace, root, target string, current AmendmentRecor
 	return guards, requireAmendmentHead(known, retained, lookup)
 }
 
-// retainedAmendmentFiles returns every retained generation file for a target.
+// retainedAmendmentFiles returns every file Scan treats as retained history for
+// a target: any non-directory entry with a .json extension, matched
+// case-insensitively like collectScanArtifacts.
 func retainedAmendmentFiles(workspace, root, targetRel string) ([]string, error) {
 	dir := path.Join(amendmentDir, "generations", filepath.Base(root), targetRel)
 	workspaceRoot, err := os.OpenRoot(workspace)
@@ -242,7 +244,7 @@ func retainedAmendmentFiles(workspace, root, targetRel string) ([]string, error)
 	}
 	var files []string
 	for _, entry := range entries {
-		if !entry.IsDir() && strings.HasSuffix(entry.Name(), ".amendment.json") {
+		if !entry.IsDir() && strings.EqualFold(filepath.Ext(entry.Name()), ".json") {
 			files = append(files, path.Join(dir, entry.Name()))
 		}
 	}
