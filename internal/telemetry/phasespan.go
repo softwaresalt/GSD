@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/safefs"
 )
 
 const (
@@ -323,17 +324,17 @@ func AppendPhaseSpan(ctx context.Context, workspace, relPath string, span PhaseS
 	if err := span.Validate(); err != nil {
 		return err
 	}
-	wsAbs, err := ops.ResolveContainedPath(workspace, ".")
+	wsAbs, err := safefs.ResolveContainedPath(workspace, ".")
 	if err != nil {
 		return err
 	}
-	resolvedPath, err := ops.ResolveContainedPath(wsAbs, relPath)
+	resolvedPath, err := safefs.ResolveContainedPath(wsAbs, relPath)
 	if err != nil {
 		return err
 	}
 	relFromWS, err := filepath.Rel(wsAbs, resolvedPath)
 	if err != nil || relFromWS == "." || relFromWS == ".." || strings.HasPrefix(relFromWS, ".."+string(filepath.Separator)) {
-		return fmt.Errorf("%w: %q", ops.ErrPathEscape, relPath)
+		return fmt.Errorf("%w: %q", safefs.ErrPathEscape, relPath)
 	}
 	relSlash := filepath.ToSlash(relFromWS)
 	relParent := filepath.ToSlash(filepath.Dir(relFromWS))
@@ -344,7 +345,7 @@ func AppendPhaseSpan(ctx context.Context, workspace, relPath string, span PhaseS
 	if err != nil {
 		return err
 	}
-	_, err = ops.CASWriteWithBackoff(ctx, wsAbs, relSlash, ops.CASBackoffConfig{}, func(pre ops.FilePreState) ([]byte, error) {
+	_, err = safefs.CASWriteWithBackoff(ctx, wsAbs, relSlash, safefs.CASBackoffConfig{}, func(pre safefs.FilePreState) ([]byte, error) {
 		var buf bytes.Buffer
 		if pre.Exists && len(pre.RawBytes) > 0 {
 			norm := bytes.ReplaceAll(pre.RawBytes, []byte("\r\n"), []byte("\n"))
@@ -365,19 +366,19 @@ func LoadPhaseSpans(workspace, relPath string) ([]PhaseSpan, error) {
 	if strings.TrimSpace(relPath) == "" {
 		relPath = DefaultPhaseSpansRelPath
 	}
-	wsAbs, err := ops.ResolveContainedPath(workspace, ".")
+	wsAbs, err := safefs.ResolveContainedPath(workspace, ".")
 	if err != nil {
 		return nil, err
 	}
-	resolvedPath, err := ops.ResolveContainedPath(wsAbs, relPath)
+	resolvedPath, err := safefs.ResolveContainedPath(wsAbs, relPath)
 	if err != nil {
 		return nil, err
 	}
 	relFromWS, err := filepath.Rel(wsAbs, resolvedPath)
 	if err != nil || relFromWS == "." || relFromWS == ".." || strings.HasPrefix(relFromWS, ".."+string(filepath.Separator)) {
-		return nil, fmt.Errorf("%w: %q", ops.ErrPathEscape, relPath)
+		return nil, fmt.Errorf("%w: %q", safefs.ErrPathEscape, relPath)
 	}
-	raw, _, err := ops.ReadContainedReviewFile(wsAbs, filepath.ToSlash(relFromWS), 64<<20)
+	raw, _, err := safefs.ReadContainedReviewFile(wsAbs, filepath.ToSlash(relFromWS), 64<<20)
 	if err != nil {
 		return nil, err
 	}

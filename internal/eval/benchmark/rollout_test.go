@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/safefs"
 )
 
 func TestEvaluateRolloutBenchmark(t *testing.T) {
@@ -187,7 +188,7 @@ func TestReferenceWorkloadRejectsEscapingCacheRootBeforeCreate(t *testing.T) {
 		t.Skipf("%s: symlink unavailable: %v", marker, err)
 	}
 	relative, cleanup, err := createReferenceBenchmarkRoot(root)
-	if !errors.Is(err, ops.ErrPathEscape) || relative != "" {
+	if !errors.Is(err, safefs.ErrPathEscape) || relative != "" {
 		cleanup()
 		t.Fatalf("%s: escaping cache root accepted: relative=%q err=%v", marker, relative, err)
 	}

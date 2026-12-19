@@ -13,8 +13,8 @@ import (
 	"time"
 
 	"github.com/softwaresalt/GSD/internal/checkpoint"
-	"github.com/softwaresalt/GSD/internal/ops"
 	"github.com/softwaresalt/GSD/internal/outputshape"
+	"github.com/softwaresalt/GSD/internal/safefs"
 )
 
 func TestLeaseAcquireVerifyUsageAndRecovery(t *testing.T) {
@@ -677,7 +677,7 @@ func TestLeaseAdmissionWaitsThroughContentionThenReturnsSemanticCode(t *testing.
 		t.Fatal(err)
 	}
 	defer func() { _ = root.Close() }()
-	releaseLock, err := ops.AcquireOSLockFileInRoot(context.Background(), root, admissionLock)
+	releaseLock, err := safefs.AcquireOSLockFileInRoot(context.Background(), root, admissionLock)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -14,6 +14,7 @@ import (
 
 	"github.com/softwaresalt/GSD/internal/ops"
 	"github.com/softwaresalt/GSD/internal/outputshape"
+	"github.com/softwaresalt/GSD/internal/safefs"
 )
 
 const (
@@ -210,7 +211,7 @@ func emitBriefLocked(ctx context.Context, workspaceRoot string, _ *os.Root, leas
 		return BriefResult{}, leaseInput(SessionPersistenceFailure, "open shipment brief runtime root", err)
 	}
 	defer closeRoot()
-	if err := ops.RetryWindowsFileContention(ctx, func() error {
+	if err := safefs.RetryWindowsFileContention(ctx, func() error {
 		return writeRootedFile(runtimeRoot, "shipment-brief.md", []byte(content), 0o600)
 	}); err != nil {
 		return BriefResult{}, leaseInput(SessionPersistenceFailure, "write shipment brief", err)
