@@ -100,7 +100,11 @@ func TestNoInventoriedProducerDeclaresTheRawTool(t *testing.T) {
 						t.Errorf("%s declares a backlogit tool outside the enumerated set: %s", surf, entry)
 					}
 				}
-				if declared == 0 {
+				if surf == ".github/agents/_ship.agent.md" {
+					if declared != 0 {
+						t.Errorf("%s declares Backlogit MCP tools in the CLI-only workspace", surf)
+					}
+				} else if declared == 0 {
 					t.Errorf("%s declares no enumerated backlogit tools", surf)
 				}
 			}

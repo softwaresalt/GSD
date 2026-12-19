@@ -10,7 +10,10 @@ generic backlog integration with backlogit-native query, queue, dependency, cont
 traceability workflows.
 
 When backlogit is configured, only its CLI or explicitly enabled MCP surface
-may create, edit, rename, move, or delete files under `.backlogit/**`.
+may create, edit, rename, move, or delete files under `.backlogit/**`
+or either supported Backlogit root (`.backlog/**`, `.backlogit/**`). This
+prohibition follows `BACKLOGIT_WORKSPACE_DIR` overrides and is not limited to
+the storage root selected at installation.
 Agents and scripts must not mutate those files directly. GSD reconcile reports
 belong in `.gsd/runtime/reconcile/`; durable closure evidence belongs in the
 configured closure-docs directory.

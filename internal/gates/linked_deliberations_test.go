@@ -1,12 +1,15 @@
 package gates
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/softwaresalt/GSD/internal/ops"
 )
 
 func TestDiscoverLinkedDeliberationsSourceDeliberationID(t *testing.T) {
@@ -440,7 +443,200 @@ func applyFixture(t *testing.T) *dlFixture {
 	t.Helper()
 	f := linkedScenario(t, strongLink, "Body\n")
 	f.item("queue", "100-DL", "deliberation", "queued", "", "DL\n")
+	if err := os.MkdirAll(filepath.Join(f.ws, ".gsd"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(f.ws, ".gsd", "config.yaml"), []byte("backlog:\n  tool: none\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	return f
+}
+
+func TestBacklogitDispositionsNeverFallBackToFileWrites(t *testing.T) {
+	f := applyFixture(t)
+	if err := os.WriteFile(filepath.Join(f.ws, ".gsd", "config.yaml"), []byte("backlog:\n  tool: backlogit\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ApplyLinkedDeliberationDispositions(f.ws, "090-S", "", false, ""); err == nil {
+		t.Fatal("apply succeeded without a workspace backlogit binary")
+	}
+	if loc, _, _ := LocateItemFile(f.root, "100-DL"); loc != "queue" {
+		t.Fatalf("deliberation was changed by fallback: location=%s", loc)
+	}
+}
+
+func TestFileOnlyDeliberationDispositionsIgnoreLeftoverBacklogit(t *testing.T) {
+	f := applyFixture(t)
+	if err := os.Mkdir(filepath.Join(f.ws, ".bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"backlogit", "backlogit.exe"} {
+		if err := os.WriteFile(filepath.Join(f.ws, ".bin", name), []byte("stale installer artifact"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	plan, err := ApplyLinkedDeliberationDispositions(f.ws, "090-S", "", false, "")
+	if err != nil || plan.AppliedCount != 1 {
+		t.Fatalf("configured file-only adapter was not used: %+v, %v", plan, err)
+	}
+}
+
+func TestFileDispositionAcceptsManualAdapterCustomRoot(t *testing.T) {
+	f := applyFixture(t)
+	custom := filepath.Join(f.ws, "backlog")
+	if err := os.Rename(f.root, custom); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(f.ws, ".gsd", "config.yaml"), []byte("backlog:\n  tool: manual\n  directory: backlog\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, dryRun := range []bool{true, false} {
+		plan, err := ApplyLinkedDeliberationDispositions(f.ws, "090-S", "", dryRun, custom)
+		if err != nil || len(plan.Entries) != 1 || (plan.AppliedCount == 0) != dryRun {
+			t.Fatalf("custom-root disposition dry-run=%v: %+v, %v", dryRun, plan, err)
+		}
+	}
+}
+
+func TestBacklogitDeliberationPlanCommandsAndFailure(t *testing.T) {
+	tests := []struct {
+		name, action, location, current, target, observed string
+		failAt                                            int
+		want                                              [][]string
+	}{
+		{"queued legacy label", "transition_and_archive", "queue", "queued", "Harvested", "done", 0, [][]string{
+			{"move", "100-DL", "--status", "active"}, {"move", "100-DL", "--status", "done"}, {"archive", "100-DL"},
+		}},
+		{"terminal", "transition_and_archive", "queue", "accepted", "Harvested", "accepted", 0,
+			[][]string{{"archive", "100-DL"}}},
+		{"explicit target differs from terminal", "transition_and_archive", "queue", "rejected", "accepted", "", 1,
+			[][]string{{"move", "100-DL", "--status", "accepted"}}},
+		{"repair", "repair_archived_metadata", "archive", "archived", "rejected", "rejected", 0,
+			[][]string{{"reconcile", "100-DL", "--target-status", "rejected", "--actor", "ship", "--reason", "fixture reason"}}},
+		{"partial transition", "transition_and_archive", "queue", "queued", "done", "", 2,
+			[][]string{{"move", "100-DL", "--status", "active"}, {"move", "100-DL", "--status", "done"}}},
+		{"incorrect archive result", "transition_and_archive", "queue", "accepted", "accepted", "done", 0,
+			[][]string{{"archive", "100-DL"}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newDLFixture(t)
+			f.item(tt.location, "100-DL", "deliberation", tt.current, "", "")
+			entries := []DeliberationDispositionEntry{{
+				DeliberationID: "100-DL", Action: tt.action, Location: tt.location,
+				CurrentStatus: tt.current, TargetStatus: tt.target, Reason: "fixture reason",
+			}}
+			if tt.failAt != 0 {
+				entries = append(entries, DeliberationDispositionEntry{DeliberationID: "101-DL", Action: tt.action})
+			}
+			binary := filepath.Join(f.ws, ".bin", "backlogit")
+			calls := 0
+			result, err := ApplyBacklogitDeliberationPlan(t.Context(), f.ws, f.root, binary, DispositionPlanResult{Entries: entries},
+				func(_ context.Context, spec ops.ExecSpec) (ops.ExecResult, error) {
+					if calls >= len(tt.want) {
+						t.Fatalf("unexpected command: %v", spec.Argv)
+					}
+					want := append([]string{binary, "--cwd", f.ws, "--no-update-check"}, tt.want[calls]...)
+					if !reflect.DeepEqual(spec.Argv, want) || !reflect.DeepEqual(spec.Allowlist, []string{binary}) {
+						t.Fatalf("command = %v (allowlist %v), want %v", spec.Argv, spec.Allowlist, want)
+					}
+					calls++
+					if calls == tt.failAt {
+						return ops.ExecResult{ExitCode: 1, Stderr: []byte("transition refused")}, nil
+					}
+					if tt.failAt != 0 {
+						f.item("queue", "100-DL", "deliberation", "active", "", "")
+					} else if calls == len(tt.want) {
+						if tt.location == "queue" {
+							if err := os.Remove(filepath.Join(f.root, "queue", "100-DL.md")); err != nil {
+								t.Fatal(err)
+							}
+						}
+						f.item("archive", "100-DL", "deliberation", "archived", "archived_status: "+tt.observed+"\n", "")
+					}
+					return ops.ExecResult{}, nil
+				})
+			if calls != len(tt.want) {
+				t.Fatalf("ran %d commands, want %d", calls, len(tt.want))
+			}
+			got := result.Entries[0]
+			switch tt.name {
+			case "explicit target differs from terminal":
+				if err == nil || got.Action != DeliberationActionApplyFailed || got.CurrentStatus != "rejected" {
+					t.Fatalf("unsupported target transition was not refused: %+v, %v", result, err)
+				}
+			case "partial transition":
+				if err == nil || got.Action != DeliberationActionApplyFailed || got.CurrentStatus != "active" ||
+					got.Location != "queue" || !strings.Contains(got.Reason, "transition refused") ||
+					result.Entries[1].Action != DeliberationActionNotApplied || result.AppliedCount != 0 {
+					t.Fatalf("partial transition reported as %+v: %v", result, err)
+				}
+			case "incorrect archive result":
+				if err == nil || got.CurrentStatus != "archived" || got.ArchivedStatus == nil || *got.ArchivedStatus != "done" || result.AppliedCount != 0 {
+					t.Fatalf("unexpected archive status reported as %+v: %v", result, err)
+				}
+			default:
+				if err != nil || result.AppliedCount != 1 || got.CurrentStatus != "archived" ||
+					got.ArchivedStatus == nil || *got.ArchivedStatus != tt.observed {
+					t.Fatalf("apply result = %+v, err = %v", result, err)
+				}
+			}
+		})
+	}
+}
+
+func TestBacklogitDispositionRequiresCurrentManifestProvenance(t *testing.T) {
+	for _, tt := range []struct {
+		name, link, query, expected string
+	}{
+		{"dependency only", "dependencies: [100-DL]\n", "", "retained_no_manifest_provenance"},
+		{"active stash link", strongLink, `[{"active_links":1}]`, "retained_active_stash_links"},
+		{"unverifiable stash", strongLink, `{}`, "retained_active_stash_links"},
+		{"explicit accepted target", strongLink, `[{"active_links":0}]`, "archived"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := linkedScenario(t, tt.link, "Body\n")
+			f.item("queue", "100-DL", "deliberation", "queued", "", "Decision\n")
+			plan, err := PlanLinkedDeliberationDispositions(f.ws, "090-S", "accepted", f.root)
+			if err != nil || len(plan.Entries) != 1 {
+				t.Fatalf("plan = %+v, err = %v", plan, err)
+			}
+			var commands []string
+			got, err := ApplyBacklogitDeliberationPlan(t.Context(), f.ws, f.root, "backlogit", plan,
+				func(_ context.Context, spec ops.ExecSpec) (ops.ExecResult, error) {
+					args := spec.Argv[4:]
+					switch args[0] {
+					case "--log-level":
+						if tt.query == "" {
+							t.Fatalf("unexpected stash query: %v", args)
+						}
+						return ops.ExecResult{Stdout: []byte(tt.query)}, nil
+					case "move":
+						commands = append(commands, args[3])
+						f.item("queue", "100-DL", "deliberation", args[3], "", "Decision\n")
+					case "archive":
+						commands = append(commands, "archive")
+						if err := os.Remove(filepath.Join(f.root, "queue", "100-DL.md")); err != nil {
+							t.Fatal(err)
+						}
+						f.item("archive", "100-DL", "deliberation", "archived", "archived_from: .backlogit/queue/100-DL.md\narchived_status: accepted\n", "Decision\n")
+					default:
+						t.Fatalf("unexpected command %v", args)
+					}
+					return ops.ExecResult{}, nil
+				})
+			if err != nil || got.Entries[0].ReasonCode != tt.expected {
+				t.Fatalf("disposition = %+v, err = %v", got, err)
+			}
+			var want []string
+			if tt.expected == "archived" {
+				want = []string{"active", "accepted", "archive"}
+			}
+			if !reflect.DeepEqual(commands, want) {
+				t.Fatalf("mutations = %v, want %v", commands, want)
+			}
+		})
+	}
 }
 
 func applyEntry(t *testing.T, plan DispositionPlanResult, id string) (DeliberationDispositionEntry, bool) {
@@ -597,7 +793,7 @@ func TestApplyLinkedDeliberationDispositionsRejectsEmptyParsedFrontmatter(t *tes
 }
 
 func TestApplyLinkedDeliberationDispositionsStopsAfterFirstFailure(t *testing.T) {
-	f := newDLFixture(t)
+	f := applyFixture(t)
 	f.shipment("090-S", "090.001-T", "090.002-T")
 	f.item("queue", "090.001-T", "task", "done", "custom_fields:\n  source_deliberation_id: 100-DL\n", "Body\n")
 	f.item("queue", "090.002-T", "task", "done", "custom_fields:\n  source_deliberation_id: 101-DL\n", "Body\n")

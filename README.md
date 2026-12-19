@@ -184,6 +184,36 @@ After a harness is installed, the primary user-facing lifecycle entrypoints are:
 
 These are workflow aliases, not separate pipelines, over the existing Orchestrator workflow. They do not bypass Stage, Ship, the backlog model, or shipment policies. `feature-flow-parallel` does not authorize parallel implementation branches/worktrees; the only extra worktree exception is explicit Stage spike/research investigation with no implementation, template/source/config mutation, shipment claim, PR preparation, or Ship execution. `feature-flow-dark` is not a safety bypass: P-001, P-009, P-014, P-016, P-017, required checks, telemetry, and closure still apply.
 
+### Closing a shipment on Backlogit
+
+`gsd ship close` and `gsd shipment close-bundle` share one Backlogit close path.
+`gsd ship close <shipment> --dry-run` previews, without mutation, whether the
+installed engine can close the shipment with a verified cascade. To authorize
+it, rerun with `--allow-cascade --operator-reason "<reason>"`; an eligible
+cascade without that approval is refused with `CASCADE_APPROVAL_REQUIRED`. If
+the classifier or engine check cannot prove the path safe, the command refuses
+before changing shipment members. GSD never substitutes a filesystem edit or a
+generic move to `shipped`, and neither command silently converts a safe-close
+attempt into a cascade. For a larger shipment, `--timeout <seconds>` sets the
+native command's execution budget (30–3600 seconds).
+
+Both commands require a certified workspace-owned Backlogit `v1.13.0` build:
+the published Windows and Linux amd64 build `2e0de25`, or the tested Windows
+amd64 build `5d47e8d`. An untested platform, version, or commit is refused
+before shipment archival. The shipment timeout governs the Backlogit shipment
+command; linked dispositions have a separate bounded allowance of 30 seconds
+plus 15 seconds per candidate, capped at 300 seconds, within the wrapper's
+supervision window. Archival is verified, then linked deliberations are
+dispositioned, and only then is the session finalized.
+
+If native close verified shipment archival but stopped during linked
+deliberation work, rerun `gsd ship close` with the same close commit, session,
+and explicit cascade approval. The durable checkpoint resumes only unfinished
+deliberations, never shipment archival. If a crash left a pair lock, first
+preview recovery and confirm the old Backlogit child has exited before
+releasing that lock. A run that stopped before the archival proof was written
+cannot be resumed automatically.
+
 ## Documentation
 
 | Document | Description |

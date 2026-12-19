@@ -1,16 +1,20 @@
 package gates
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"sort"
 	"strings"
 	"time"
 
+	"github.com/softwaresalt/GSD/internal/backlogexec"
 	"github.com/softwaresalt/GSD/internal/backlogroot"
+	"github.com/softwaresalt/GSD/internal/ops"
 	"gopkg.in/yaml.v3"
 )
 
@@ -232,6 +236,7 @@ type DeliberationDispositionEntry struct {
 	ReasonCode     string                    `json:"reason_code"`
 	FilePath       string                    `json:"file_path"`
 	Reason         string                    `json:"reason"`
+	plannedSHA256  string
 }
 
 // ToMap serializes DeliberationDispositionEntry to a map.
@@ -1161,7 +1166,11 @@ func PlanLinkedDeliberationDispositions(workspace, shipmentID, targetTerminalSta
 		targetTerminalStatus = "Harvested"
 	}
 	if !TerminalDeliberationStatuses[targetTerminalStatus] {
-		return DispositionPlanResult{}, fmt.Errorf("invalid target_terminal_status %q", targetTerminalStatus)
+		switch targetTerminalStatus {
+		case "done", "accepted", "rejected", "abandoned":
+		default:
+			return DispositionPlanResult{}, fmt.Errorf("invalid target_terminal_status %q", targetTerminalStatus)
+		}
 	}
 	return computeLinkedDeliberationDisposition(workspace, shipmentID, "", targetTerminalStatus, storageRoot), nil
 }
@@ -1272,6 +1281,7 @@ func computeLinkedDeliberationDisposition(workspace, shipmentID, engineVerdict, 
 			LinkedViaItems: viaItems,
 			LinkSources:    linkSources,
 			FilePath:       fpath,
+			plannedSHA256:  sha256File(fpath),
 		}
 		retain := func(outcome LinkedDeliberationOutcome, code, reason string) {
 			entry.Action = "retained"
@@ -1283,6 +1293,14 @@ func computeLinkedDeliberationDisposition(workspace, shipmentID, engineVerdict, 
 
 		rawStatus, statusIsString := fm["status"].(string)
 		switch {
+		case loc == "archive" && rawStatus == "archived" &&
+			!TerminalDeliberationStatuses[targetTerminalStatus] &&
+			(archStatus == nil || *archStatus != targetTerminalStatus):
+			entry.Action = "repair_archived_metadata"
+			entry.Outcome = LinkedOutcomeArchived
+			entry.ReasonCode = "archived_metadata_reconciled"
+			entry.Reason = fmt.Sprintf("reconcile archived status for deliberation %s linked to shipment %s", dlID, shipmentID)
+			entries = append(entries, entry)
 		case loc == "archive" && statusIsString && rawStatus == "archived":
 			noopCount++
 			entry.TargetStatus = curStatus
@@ -1321,7 +1339,7 @@ func computeLinkedDeliberationDisposition(workspace, shipmentID, engineVerdict, 
 				fmt.Sprintf("Deliberation '%s' is only mentioned in description/references (%v), not linked via source_deliberation_id; retained.", dlID, linkSources))
 		default:
 			effTarget := targetTerminalStatus
-			if TerminalDeliberationStatuses[curStatus] {
+			if TerminalDeliberationStatuses[effTarget] && TerminalDeliberationStatuses[curStatus] {
 				effTarget = curStatus
 			}
 			entry.Action = "transition_and_archive"
@@ -1461,18 +1479,331 @@ var (
 
 // ApplyLinkedDeliberationDispositions plans and optionally applies linked-deliberation dispositions.
 func ApplyLinkedDeliberationDispositions(workspace, shipmentID, targetTerminalStatus string, dryRun bool, storageRoot string) (DispositionPlanResult, error) {
-	root := storageRoot
-	if root == "" {
-		root = ResolveBacklogStorageRoot(workspace, nil)
+	raw, _, configErr := ops.ReadContainedReviewFile(workspace, filepath.Join(".gsd", "config.yaml"), 1<<20)
+	var config struct {
+		Backlog struct {
+			Tool      string `yaml:"tool"`
+			Directory string `yaml:"directory"`
+		} `yaml:"backlog"`
+	}
+	if configErr == nil {
+		if err := yaml.Unmarshal(raw, &config); err != nil {
+			return DispositionPlanResult{}, fmt.Errorf("parse backlog adapter config: %w", err)
+		}
+	} else if !os.IsNotExist(configErr) {
+		return DispositionPlanResult{}, fmt.Errorf("read backlog adapter config: %w", configErr)
+	}
+	tool, directory := config.Backlog.Tool, config.Backlog.Directory
+	if raw, _, err := ops.ReadContainedReviewFile(workspace, filepath.Join(".gsd", "backlog-registry.yaml"), 1<<20); err == nil {
+		var registry struct {
+			Tool      string `yaml:"tool_name"`
+			Directory string `yaml:"directory"`
+		}
+		if err := yaml.Unmarshal(raw, &registry); err != nil {
+			return DispositionPlanResult{}, fmt.Errorf("parse backlog registry: %w", err)
+		}
+		if tool != "" && registry.Tool != tool {
+			return DispositionPlanResult{}, fmt.Errorf("backlog config and registry disagree; refusing direct deliberation dispositions")
+		}
+		tool = registry.Tool
+		if registry.Directory != "" {
+			directory = registry.Directory
+		}
+	} else if !os.IsNotExist(err) {
+		return DispositionPlanResult{}, fmt.Errorf("read backlog registry: %w", err)
+	}
+	var root string
+	switch tool {
+	case "none", "manual", "backlog-md":
+		if targetTerminalStatus != "" && !TerminalDeliberationStatuses[targetTerminalStatus] {
+			return DispositionPlanResult{}, fmt.Errorf("native Backlogit disposition target %q requires the Backlogit adapter", targetTerminalStatus)
+		}
+		root = storageRoot
+		if root == "" {
+			root = directory
+		}
+		if root == "" {
+			// Legacy file-only fixtures follow the former default storage names.
+			var err error
+			root, err = backlogroot.Resolve(workspace, nil)
+			if err != nil {
+				return DispositionPlanResult{}, err
+			}
+			root, err = filepath.Abs(root)
+			if err != nil {
+				return DispositionPlanResult{}, err
+			}
+		}
+		var err error
+		root, err = ops.ResolveContainedPath(workspace, root)
+		if err != nil {
+			return DispositionPlanResult{}, fmt.Errorf("resolve file-only disposition root: %w", err)
+		}
+		workspaceRoot, err := ops.ResolveContainedPath(workspace, ".")
+		if err != nil || root == workspaceRoot {
+			return DispositionPlanResult{}, fmt.Errorf("file-only disposition root must be a contained subdirectory")
+		}
+	case "", "backlogit":
+		var err error
+		root, err = backlogroot.Resolve(workspace, nil)
+		if err != nil {
+			return DispositionPlanResult{}, err
+		}
+		if storageRoot != "" {
+			supplied, err := filepath.Abs(storageRoot)
+			if err != nil {
+				return DispositionPlanResult{}, err
+			}
+			owned, err := filepath.Abs(root)
+			if err != nil || supplied != owned {
+				return DispositionPlanResult{}, fmt.Errorf("disposition storage root must match the resolved workspace backlog root")
+			}
+		}
+	default:
+		return DispositionPlanResult{}, fmt.Errorf("unsupported backlog tool %q for linked deliberation dispositions", tool)
 	}
 	plan, err := PlanLinkedDeliberationDispositions(workspace, shipmentID, targetTerminalStatus, root)
+	if err != nil || dryRun {
+		return plan, err
+	}
+	if tool == "manual" || tool == "none" || tool == "backlog-md" {
+		return applyFileDeliberationPlan(root, plan)
+	}
+	binary, err := backlogexec.ResolveWorkspaceBacklogit(workspace)
 	if err != nil {
-		return DispositionPlanResult{}, err
+		return DispositionPlanResult{}, fmt.Errorf("resolve Backlogit for linked deliberations: %w", err)
 	}
-	if dryRun {
-		return plan, nil
-	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	return ApplyBacklogitDeliberationPlan(ctx, workspace, root, binary.Path, plan, ops.ExecFixedArgv)
+}
 
+// ApplyBacklogitDeliberationPlan gives a pinned Backlogit executable exclusive
+// ownership of the planned transitions and verifies each archived result.
+func ApplyBacklogitDeliberationPlan(ctx context.Context, workspace, root, binary string, plan DispositionPlanResult, run func(context.Context, ops.ExecSpec) (ops.ExecResult, error)) (DispositionPlanResult, error) {
+	plan.DryRun = false
+	for i, entry := range plan.Entries {
+		fail := func(err error) (DispositionPlanResult, error) {
+			if deliberationIDRe.MatchString(entry.DeliberationID) {
+				location, file, fm := LocateItemFile(root, entry.DeliberationID)
+				entry.Location, entry.FilePath = location, file
+				entry.CurrentStatus, _ = fm["status"].(string)
+				entry.ArchivedStatus = nil
+				if status, ok := fm["archived_status"].(string); ok {
+					entry.ArchivedStatus = &status
+				}
+				err = fmt.Errorf("%w; Backlogit reports %s in %s with status %q; inspect the item before retrying",
+					err, entry.DeliberationID, location, entry.CurrentStatus)
+			}
+			entry.Action, entry.Outcome, entry.ReasonCode = DeliberationActionApplyFailed, LinkedOutcomeRetainedReadError, "apply_failed"
+			entry.Reason = err.Error()
+			plan.Entries[i] = entry
+			for j := i + 1; j < len(plan.Entries); j++ {
+				next := &plan.Entries[j]
+				if next.Action == "transition_and_archive" || next.Action == "repair_archived_metadata" {
+					next.Action, next.Outcome, next.ReasonCode = DeliberationActionNotApplied, LinkedOutcomeRetainedReadError, "not_applied_after_failure"
+					next.Reason = fmt.Sprintf("earlier disposition for %s failed", entry.DeliberationID)
+				}
+			}
+			return plan, err
+		}
+		var commands [][]string
+		retain := func(outcome LinkedDeliberationOutcome, reasonCode, reason string) {
+			entry.Action, entry.Outcome, entry.ReasonCode, entry.Reason = "retained", outcome, reasonCode, reason
+			plan.Entries[i] = entry
+		}
+		if entry.Action != "transition_and_archive" && entry.Action != "repair_archived_metadata" {
+			continue
+		}
+		if !deliberationIDRe.MatchString(entry.DeliberationID) {
+			return fail(fmt.Errorf("invalid linked deliberation ID %q", entry.DeliberationID))
+		}
+		if plan.ShipmentID != "" {
+			_, _, shipment := LocateItemFile(root, plan.ShipmentID)
+			members := extractShipmentManifestIDs(shipment)
+			explicit := false
+			for _, id := range members {
+				_, _, metadata := LocateItemFile(root, id)
+				fields, _ := metadata["custom_fields"].(map[string]any)
+				if fields["source_deliberation_id"] == entry.DeliberationID {
+					explicit = true
+					break
+				}
+				for _, id := range normalizeStringList(fields["source_deliberation_id"]) {
+					explicit = explicit || id == entry.DeliberationID
+				}
+			}
+			if !explicit {
+				retain(LinkedOutcomeRetainedDescriptionMention, "retained_no_manifest_provenance", "no explicit shipment member names this source_deliberation_id")
+				continue
+			}
+			location, file, metadata := LocateItemFile(root, entry.DeliberationID)
+			status, _ := metadata["status"].(string)
+			beforeArchived, hasArchived := metadata["archived_status"].(string)
+			if entry.plannedSHA256 == "" || sha256File(file) != entry.plannedSHA256 ||
+				location != entry.Location || status != entry.CurrentStatus ||
+				hasArchived != (entry.ArchivedStatus != nil) || (hasArchived && beforeArchived != *entry.ArchivedStatus) {
+				return fail(fmt.Errorf("deliberation state changed since planning: %s", entry.DeliberationID))
+			}
+			manifestSet := make(map[string]bool, len(members))
+			for _, id := range members {
+				manifestSet[id] = true
+			}
+			refs := &sharedReferenceScanner{root: root, scope: closureScopeSet(plan.ShipmentID, manifestSet)}
+			if hasSourceStashLink(metadata) || refs.referencedBy(entry.DeliberationID) != "" || refs.scanIncomplete() {
+				retain(LinkedOutcomeRetainedSharedReference, "retained_shared_reference", "source stash or live work still refers to the deliberation, or references could not be verified")
+				continue
+			}
+			if status == "Deferred" || status == "Superseded" || entry.TargetStatus == "Deferred" || entry.TargetStatus == "Superseded" {
+				retain(LinkedOutcomeRetainedLiveStatus, "retained_unmapped_legacy_status", "legacy disposition has no lossless Backlogit terminal mapping")
+				continue
+			}
+			query := "SELECT count(*) AS active_links FROM stash_links JOIN stash_entries USING (stash_id) WHERE item_id = '" +
+				entry.DeliberationID + "' AND state = 'active'"
+			check, err := run(ctx, ops.ExecSpec{
+				Allowlist: []string{binary}, Argv: []string{binary, "--cwd", workspace, "--no-update-check", "--log-level", "error", "query", query},
+				Dir: workspace, WorkspaceRoot: workspace, Env: SanitizedGitEnv(), MaxOutputBytes: 1 << 20,
+			})
+			var rows []struct {
+				ActiveLinks *int `json:"active_links"`
+			}
+			if err != nil || check.ExitCode != 0 || json.Unmarshal(check.Stdout, &rows) != nil ||
+				len(rows) != 1 || rows[0].ActiveLinks == nil || *rows[0].ActiveLinks != 0 {
+				retain(LinkedOutcomeRetainedSharedReference, "retained_active_stash_links", "Backlogit reports active stash links or could not verify their absence")
+				continue
+			}
+		}
+		switch entry.Action {
+		case "transition_and_archive":
+			entry.TargetStatus = nativeDispositionTarget(entry)
+			if entry.CurrentStatus == "queued" {
+				// Backlogit's transition graph requires activation before completion.
+				commands = append(commands, []string{"move", entry.DeliberationID, "--status", "active"})
+			}
+			if entry.CurrentStatus != entry.TargetStatus {
+				commands = append(commands, []string{"move", entry.DeliberationID, "--status", entry.TargetStatus})
+			}
+			commands = append(commands, []string{"archive", entry.DeliberationID})
+		case "repair_archived_metadata":
+			commands = [][]string{{"reconcile", entry.DeliberationID, "--target-status", entry.TargetStatus, "--actor", "ship", "--reason", entry.Reason}}
+		default:
+			continue
+		}
+		for _, command := range commands {
+			var before map[string]any
+			var body, beforeLocation string
+			var stash [][]byte
+			if plan.ShipmentID != "" && (command[0] == "archive" || command[0] == "reconcile") {
+				var file string
+				beforeLocation, file, before = LocateItemFile(root, entry.DeliberationID)
+				if beforeLocation != "queue" && beforeLocation != "archive" {
+					return fail(fmt.Errorf("deliberation %s disappeared before %s", entry.DeliberationID, command[0]))
+				}
+				var err error
+				_, body, err = ParseMarkdownFrontmatter(file)
+				if err != nil {
+					return fail(err)
+				}
+				stash, err = dispositionStashBytes(root)
+				if err != nil {
+					return fail(err)
+				}
+			}
+			argv := append([]string{binary, "--cwd", workspace, "--no-update-check"}, command...)
+			result, err := run(ctx, ops.ExecSpec{
+				Allowlist: []string{binary}, Argv: argv, Dir: workspace, WorkspaceRoot: workspace,
+				Env: SanitizedGitEnv(), MaxOutputBytes: 1 << 20,
+			})
+			if err != nil {
+				return fail(fmt.Errorf("backlogit %s %s: %w", command[0], entry.DeliberationID, err))
+			}
+			if result.ExitCode != 0 {
+				diagnostic := strings.TrimSpace(string(result.Stderr))
+				if diagnostic == "" {
+					diagnostic = strings.TrimSpace(string(result.Stdout))
+				}
+				return fail(fmt.Errorf("backlogit %s %s exited %d: %.1000s", command[0], entry.DeliberationID, result.ExitCode, diagnostic))
+			}
+			if before != nil {
+				afterStash, err := dispositionStashBytes(root)
+				if err != nil || !reflect.DeepEqual(stash, afterStash) {
+					return fail(fmt.Errorf("stash changed or could not be verified after Backlogit %s for %s", command[0], entry.DeliberationID))
+				}
+				_, file, after := LocateItemFile(root, entry.DeliberationID)
+				_, afterBody, err := ParseMarkdownFrontmatter(file)
+				wantArchivedFrom, _ := before["archived_from"].(string)
+				if command[0] == "archive" {
+					wantArchivedFrom = nativeDispositionQueuePath(root, entry.DeliberationID)
+				}
+				actualArchivedFrom, _ := after["archived_from"].(string)
+				beforeFields, afterFields := dispositionStableFields(before), dispositionStableFields(after)
+				if command[0] == "reconcile" {
+					beforeFields, afterFields = dispositionReconcileFields(before), dispositionReconcileFields(after)
+				}
+				if err != nil || afterBody != body || normalizeNativeProvenance(actualArchivedFrom) != normalizeNativeProvenance(wantArchivedFrom) ||
+					!reflect.DeepEqual(beforeFields, afterFields) {
+					return fail(fmt.Errorf("Backlogit %s changed deliberation body, metadata, or archive provenance for %s", command[0], entry.DeliberationID))
+				}
+			}
+		}
+		location, file, fm := LocateItemFile(root, entry.DeliberationID)
+		if location != "archive" || fm["status"] != "archived" || fm["archived_status"] != entry.TargetStatus {
+			return fail(fmt.Errorf("backlogit did not archive %s with archived_status %q (location=%s, status=%v, archived_status=%v)", entry.DeliberationID, entry.TargetStatus, location, fm["status"], fm["archived_status"]))
+		}
+		entry.Location, entry.FilePath, entry.CurrentStatus = location, file, "archived"
+		entry.ArchivedStatus = &entry.TargetStatus
+		entry.Action = "applied_" + entry.Action
+		plan.Entries[i] = entry
+		plan.AppliedCount++
+	}
+	return plan, nil
+}
+
+func dispositionStashBytes(root string) ([][]byte, error) {
+	var snapshots [][]byte
+	for _, rel := range []string{"stash.jsonl", "archive/stash.jsonl"} {
+		raw, _, err := ops.ReadContainedReviewFile(root, rel, 16<<20)
+		if err != nil && !os.IsNotExist(err) {
+			return nil, fmt.Errorf("read stash snapshot %s: %w", rel, err)
+		}
+		snapshots = append(snapshots, raw)
+	}
+	return snapshots, nil
+}
+
+func dispositionStableFields(fields map[string]any) map[string]any {
+	out := make(map[string]any, len(fields))
+	for k, v := range fields {
+		switch k {
+		case "status", "archived_status", "archived_from", "archived_at", "updated_at":
+		default:
+			out[k] = v
+		}
+	}
+	return out
+}
+
+func dispositionReconcileFields(fields map[string]any) map[string]any {
+	out := dispositionStableFields(fields)
+	if custom, ok := out["custom_fields"].(map[string]any); ok {
+		stable := make(map[string]any, len(custom))
+		for key, value := range custom {
+			switch key {
+			case "reconciled_at", "reconciliation_reason", "reconciliation_actor", "original_archived_status", "reconciliation_idempotency_key":
+			default:
+				stable[key] = value
+			}
+		}
+		if len(stable) == 0 {
+			delete(out, "custom_fields")
+		} else {
+			out["custom_fields"] = stable
+		}
+	}
+	return out
+}
+
+func applyFileDeliberationPlan(root string, plan DispositionPlanResult) (DispositionPlanResult, error) {
 	archiveDir := filepath.Join(root, "archive")
 	if err := os.MkdirAll(archiveDir, 0o755); err != nil {
 		return DispositionPlanResult{}, err
@@ -1594,7 +1925,7 @@ func ApplyLinkedDeliberationDispositions(workspace, shipmentID, targetTerminalSt
 
 	return DispositionPlanResult{
 		SchemaVersion: DispositionSchemaVersion,
-		ShipmentID:    shipmentID,
+		ShipmentID:    plan.ShipmentID,
 		DryRun:        false,
 		Entries:       updatedEntries,
 		AppliedCount:  appliedCount,

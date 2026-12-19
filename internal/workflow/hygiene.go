@@ -3,6 +3,8 @@ package workflow
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +17,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/softwaresalt/GSD/internal/backlogexec"
 	"github.com/softwaresalt/GSD/internal/backlogroot"
 	"github.com/softwaresalt/GSD/internal/gates"
 	"github.com/softwaresalt/GSD/internal/ops"
@@ -358,6 +361,42 @@ func workflowPathHasSegment(rel, segment string) bool {
 		}
 	}
 	return false
+}
+
+func isWorkflowIgnoredBacklogitBinary(workspace, rel string) (bool, error) {
+	name := path.Base(rel)
+	if (name != "backlogit" && name != "backlogit.exe") || !slices.Contains(backlogroot.CandidateNames, path.Dir(rel)) {
+		return false, nil
+	}
+	abs, err := ops.ResolveContainedPath(workspace, rel)
+	if err != nil {
+		return false, err
+	}
+	info, err := os.Lstat(filepath.Join(workspace, filepath.FromSlash(rel)))
+	if err != nil || !info.Mode().IsRegular() {
+		return false, err
+	}
+	f, err := os.Open(abs)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = f.Close() }()
+	if name == "backlogit.exe" {
+		digest := sha256.New()
+		if _, err := io.Copy(digest, f); err != nil {
+			return false, err
+		}
+		return hex.EncodeToString(digest.Sum(nil)) == backlogexec.PublishedWindowsAMD64SHA256, nil
+	}
+	var magic [4]byte
+	if _, err := io.ReadFull(f, magic[:]); err != nil {
+		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+			return false, nil
+		}
+		return false, err
+	}
+	// Linux Backlogit init installs this extensionless ELF alongside its data.
+	return string(magic[:]) == "\x7fELF", nil
 }
 
 func isWorkflowRootIgnoredRuntimeArtifact(workspace, rel string) (bool, error) {

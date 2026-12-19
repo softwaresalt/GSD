@@ -688,6 +688,13 @@ func validateWorkflowPrePRReusePrerequisites(
 			return pathCheck{}, false, nil
 		}
 		if ignored {
+			backlogitBinary, err := isWorkflowIgnoredBacklogitBinary(workspace, rel)
+			if err != nil {
+				return pathCheck{}, false, fmt.Errorf("check ignored Backlogit binary: %w", err)
+			}
+			if backlogitBinary {
+				return pathCheck{}, false, nil
+			}
 			rootRuntimeArtifact, err := isWorkflowRootIgnoredRuntimeArtifact(workspace, rel)
 			if err != nil {
 				return pathCheck{}, false, fmt.Errorf(

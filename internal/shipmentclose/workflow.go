@@ -11,11 +11,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"sort"
 	"strings"
 	"time"
 
+	"github.com/softwaresalt/GSD/internal/backlogexec"
 	"github.com/softwaresalt/GSD/internal/backlogroot"
 	"github.com/softwaresalt/GSD/internal/gates"
 	"github.com/softwaresalt/GSD/internal/ops"
@@ -892,24 +894,28 @@ func executeShipSubprocessDefault(argv []string, cwd string, timeout time.Durati
 
 // RunCascadeCloseOptions configures a mutating or detached cascade-close run.
 type RunCascadeCloseOptions struct {
-	Workspace             string
-	ShipmentID            string
-	FeatureID             string
-	MergeSHA              string
-	ClosureMode           string
-	LastCodeAffectingHead string
-	Message               string
-	Author                string
-	Resolved              ResolvedBinary
-	Timeout               int
-	CallerWaitSeconds     *int
-	Detach                bool
-	SessionTransitionFunc func(context.Context) error
-	RunID                 string
+	Workspace               string
+	ShipmentID              string
+	FeatureID               string
+	MergeSHA                string
+	ClosureMode             string
+	LastCodeAffectingHead   string
+	Message                 string
+	Author                  string
+	Resolved                ResolvedBinary
+	Timeout                 int
+	CallerWaitSeconds       *int
+	Detach                  bool
+	ApplyLinkedDispositions bool
+	SessionTransitionFunc   func(context.Context) error
+	RunID                   string
 }
 
 // RunCascadeClose executes the mutating (attached or detached) cascade-close workflow.
 func RunCascadeClose(opts RunCascadeCloseOptions) CascadeCloseOutcome {
+	if opts.Detach && opts.ApplyLinkedDispositions {
+		return closeBundleFailure(ExitInput, errors.New("detached close does not support linked deliberation dispositions"))
+	}
 	commandSHA := opts.MergeSHA
 	if opts.ClosureMode == "in_branch" {
 		if opts.Detach {
@@ -934,8 +940,12 @@ func RunCascadeClose(opts RunCascadeCloseOptions) CascadeCloseOutcome {
 		return CascadeCloseOutcome{ExitCode: ExitInput, Message: err.Error(), Failures: []string{err.Error()}}
 	}
 	if !opts.Detach && opts.CallerWaitSeconds != nil {
-		if *opts.CallerWaitSeconds < timeout+SupervisionMarginSeconds {
-			msg := fmt.Sprintf("--caller-wait (%ds) is shorter than --timeout + %ds (%ds); use a longer wait or --detach with --poll", *opts.CallerWaitSeconds, SupervisionMarginSeconds, timeout+SupervisionMarginSeconds)
+		margin := SupervisionMarginSeconds
+		if opts.ApplyLinkedDispositions {
+			margin += maxNativeDispositionSeconds
+		}
+		if *opts.CallerWaitSeconds < timeout+margin {
+			msg := fmt.Sprintf("--caller-wait (%ds) is shorter than --timeout + %ds (%ds)", *opts.CallerWaitSeconds, margin, timeout+margin)
 			return CascadeCloseOutcome{ExitCode: ExitInput, Message: msg, Failures: []string{msg}}
 		}
 	}
@@ -1028,6 +1038,14 @@ func RunCascadeClose(opts RunCascadeCloseOptions) CascadeCloseOutcome {
 	preSnaps := gates.CaptureMemberSnapshots(storageRoot, preClass.ManifestItemIDs)
 	classifierVerdict := classifierVerdictOf(preClass)
 	engineDec, probeLatency, probeErr := probeEngineSemantics(opts.Workspace, opts.Resolved.Path)
+	if opts.ApplyLinkedDispositions {
+		if probeErr != nil {
+			return closeBundleFailure(ExitInput, fmt.Errorf("probe workspace Backlogit for close: %w", probeErr))
+		}
+		if err := backlogexec.VerifyCloseBaseline(engineDec.Version, engineDec.Commit); err != nil {
+			return closeBundleFailure(ExitInput, err)
+		}
+	}
 	closeSel := gates.SelectClosePath(classifierVerdict, preClass.ReasonCode, engineDec)
 	delibPlan := gates.ComputeLinkedDeliberationDisposition(opts.Workspace, opts.ShipmentID, engineDec.EngineVerdict, storageRoot)
 	closeSel, corruptIDs := enforceLinkedDeliberationGate(closeSel, delibPlan)
@@ -1093,19 +1111,38 @@ func RunCascadeClose(opts RunCascadeCloseOptions) CascadeCloseOutcome {
 	}
 
 	// Revalidate classification, deliberation plan, and engine identity before invoking
+	reDec, _, reProbeErr := probeEngineSemantics(opts.Workspace, opts.Resolved.Path)
+	if reProbeErr != nil || !sameEngineIdentity(engineDec, reDec) {
+		return driftOutcome()
+	}
 	reClass := gates.EvaluateShipmentCascadeEligibility(opts.Workspace, opts.ShipmentID, "")
 	if !reClass.EligibleForCascadeShip || reClass.ReasonCode != preClass.ReasonCode {
 		return driftOutcome()
 	}
 	rePlan := gates.ComputeLinkedDeliberationDisposition(opts.Workspace, opts.ShipmentID, engineVerdict, storageRoot)
-	planBefore, _ := json.Marshal(delibPlan.ToMap())
-	planAfter, _ := json.Marshal(rePlan.ToMap())
-	if !bytes.Equal(planBefore, planAfter) {
+	if !reflect.DeepEqual(delibPlan, rePlan) {
 		return driftOutcome()
 	}
-	reDec, _, reProbeErr := probeEngineSemantics(opts.Workspace, opts.Resolved.Path)
-	if reProbeErr != nil || !sameEngineIdentity(engineDec, reDec) {
-		return driftOutcome()
+	overhead := cascadeFinalOverheadEstimate
+	if opts.ApplyLinkedDispositions {
+		digests := make(map[string]string, len(delibSnaps))
+		for _, snapshot := range delibSnaps {
+			digests[snapshot.ItemID] = snapshot.SHA256
+		}
+		for _, entry := range delibPlan.Entries {
+			if nativeDispositionCandidate(entry) &&
+				(entry.PlannedRecordSHA256() == "" || digests[entry.DeliberationID] != entry.PlannedRecordSHA256()) {
+				return driftOutcome()
+			}
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), engineProbeTimeout)
+		digest, reserve, err := preflightNativeDispositions(ctx, storageRoot, delibPlan, preClass.ManifestItemIDs)
+		cancel()
+		if err != nil {
+			return closeBundleFailure(ExitInput, fmt.Errorf("preflight backlog evidence before archival: %w", err))
+		}
+		preClose["outside_shipment_sha256"] = digest
+		overhead += reserve
 	}
 
 	if _, statErr := os.Stat(filepath.Join(opts.Workspace, ".git")); statErr == nil {
@@ -1115,6 +1152,9 @@ func RunCascadeClose(opts RunCascadeCloseOptions) CascadeCloseOutcome {
 	}
 
 	shipArgv := []string{opts.Resolved.Path, "shipment", "ship", opts.ShipmentID, "--sha", commandSHA, "--message", opts.Message, "--author", opts.Author}
+	if opts.ApplyLinkedDispositions {
+		shipArgv = append(shipArgv, "--no-update-check")
+	}
 	invokingRecord := map[string]any{
 		"schema_version":      1,
 		"run_id":              runID,
@@ -1131,9 +1171,17 @@ func RunCascadeClose(opts RunCascadeCloseOptions) CascadeCloseOutcome {
 		"argv_match":          true,
 		"pre_close":           preClose,
 	}
+	if opts.ApplyLinkedDispositions {
+		invokingRecord["linked_disposition_pending"] = true
+	}
 	applyClosureIdentity(invokingRecord, opts.ClosureMode, commandSHA, supersedesRunID)
-	if err := checkCascadeFinalSizeBudget(evPath, invokingRecord, preClose, cascadeFinalOverheadEstimate); err != nil {
+	if err := checkCascadeFinalSizeBudget(evPath, invokingRecord, preClose, overhead); err != nil {
 		return CascadeCloseOutcome{ExitCode: ExitInput, Message: err.Error(), Failures: []string{err.Error()}}
+	}
+	if opts.ApplyLinkedDispositions {
+		if err := VerifyBinarySHA256Func(opts.Resolved.Path, opts.Resolved.SHA256); err != nil {
+			return closeBundleFailure(ExitInput, fmt.Errorf("verify workspace Backlogit before archival: %w", err))
+		}
 	}
 	journal, jDir, err := CreateJournal(opts.Workspace, opts.ShipmentID, opts.FeatureID, commandSHA, mode, timeout, opts.CallerWaitSeconds, shipArgv)
 	if err != nil {
@@ -1368,6 +1416,15 @@ func executeSupervisedClose(s cascadeRunState) CascadeCloseOutcome {
 	}
 	applyClosureIdentity(postCloseRecord, opts.ClosureMode, shipArgv[5], s.supersedesRunID)
 	post := postCloseRecord["post_close"].(map[string]any)
+	if postVerdict == "pass" && opts.ApplyLinkedDispositions {
+		p := &nativeDispositionProgress{Backlog: filepath.Base(storageRoot), Plan: delibPlan}
+		post["postcondition_verdict"] = "fail"
+		postCloseRecord["mutation_state"] = "indeterminate"
+		postCloseRecord["tool"] = map[string]any{"binary_sha256": opts.Resolved.SHA256}
+		ctx, cancel := context.WithTimeout(context.Background(), nativeDispositionBudget(delibPlan))
+		defer cancel()
+		return finishNativeDispositions(ctx, opts, storageRoot, evPath, postCloseRecord, p, ops.ExecFixedArgv)
+	}
 	if postVerdict == "pass" && opts.SessionTransitionFunc != nil {
 		pendingPath, pendingErr := persistPendingCascadeTransition(opts, postCloseRecord, journal, jDir, nil)
 		if pendingErr != nil {
@@ -1580,6 +1637,11 @@ func resumePendingCascadeTransition(opts RunCascadeCloseOptions, evPath string, 
 	}
 	post := record["post_close"].(map[string]any)
 	transitionComplete := post["session_transition"] == "complete"
+	if opts.ApplyLinkedDispositions && ((!transitionComplete && post[nativeDispositionFinalKey] == nil) ||
+		(transitionComplete && post["linked_deliberation_disposition"] == nil)) {
+		return closeBundleFailureAt(ExitPostconditionFailed,
+			"older close evidence lacks verified linked dispositions; reconcile explicitly without replaying shipment archival", "post_close")
+	}
 	if !transitionComplete && opts.SessionTransitionFunc == nil {
 		message := "pending CASCADE transition requires a session transition callback on rerun"
 		return CascadeCloseOutcome{
@@ -1589,10 +1651,19 @@ func resumePendingCascadeTransition(opts RunCascadeCloseOptions, evPath string, 
 	}
 	written := evPath
 	if !transitionComplete {
+		if final := post[nativeDispositionFinalKey]; final != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), time.Duration(SupervisionMarginSeconds/2)*time.Second)
+			err := verifyFinalNativeDispositions(ctx, opts.Workspace, opts.ShipmentID, record, final)
+			cancel()
+			if err != nil {
+				return closeBundleFailureAt(ExitPostconditionFailed, "native closure proof changed before session finalization: "+err.Error(), "post_close")
+			}
+		}
 		if err := opts.SessionTransitionFunc(context.Background()); err != nil {
 			return finalizeCascadeTransitionFailure(opts, record, evPath, journal, jDir, err)
 		}
 		post["session_transition"] = "complete"
+		delete(post, nativeDispositionFinalKey)
 		delete(post, "session_transition_error")
 		delete(post, "failures")
 		record["completed_at"] = UTCNow()
@@ -2110,6 +2181,9 @@ func RecoverCascadeClose(workspaceRoot, shipmentID, featureID string, opts Recov
 		}
 	}
 	if hasPendingCascadeTransition(rec) {
+		if post, _ := rec["post_close"].(map[string]any); post[nativeDispositionFinalKey] != nil {
+			return recoverNativeDispositionLock(workspaceRoot, shipmentID, featureID, evPath, rec, opts)
+		}
 		return CascadeCloseOutcome{
 			ExitCode:             ExitPostconditionFailed,
 			Message:              "CASCADE mutation completed; session transition remains pending",
@@ -2125,6 +2199,16 @@ func RecoverCascadeClose(workspaceRoot, shipmentID, featureID string, opts Recov
 			Action:               strPtr("rerun_close_bundle_with_session_transition"),
 			DryRun:               opts.DryRun,
 			Failures:             postCloseFailures(rec),
+		}
+	}
+	if hasPendingNativeDispositions(rec) {
+		return recoverNativeDispositionLock(workspaceRoot, shipmentID, featureID, evPath, rec, opts)
+	}
+	if rec["phase"] == "invoking" && rec["linked_disposition_pending"] == true {
+		msg := "native close may still require linked deliberation disposition; shipment archival alone cannot prove completion"
+		return CascadeCloseOutcome{
+			ExitCode: ExitRecoveryRefused, Message: msg, EvidencePath: strPtr(evPath), JournalPath: strPtr(jDir),
+			DryRun: opts.DryRun, Failures: []string{msg},
 		}
 	}
 	if rec["phase"] != "invoking" {

@@ -30,6 +30,8 @@ const shipUsage = `Usage:
   gsd ship verify --shipment ID [--task ID | --linux-ci] [--session-id ID]
   gsd ship close SHIPMENT [--feature ID] [--dry-run] [--session-id ID]
                          [--merge-sha COMMIT | --anchor-sha COMMIT]
+                         [--allow-cascade --operator-reason REASON] [--timeout SECONDS]
+                         [--message SUBJECT] [--author EMAIL]
 
 All commands accept --workspace PATH and --json or --format toon|json|text.
 Start and verify also accept --base REF (default main).
@@ -56,7 +58,10 @@ func runShip(args []string, stdout, stderr io.Writer) int {
 			values["--owner-pid"] = true
 		} else {
 			values["--feature"], values["--merge-sha"], values["--anchor-sha"] = true, true, true
-			bools["--dry-run"] = true
+			values["--operator-reason"] = true
+			values["--timeout"] = true
+			values["--message"], values["--author"] = true, true
+			bools["--dry-run"], bools["--allow-cascade"] = true, true
 		}
 	case "verify":
 		values["--shipment"], values["--task"], values["--base"] = true, true, true
@@ -265,7 +270,7 @@ func claimWorkspaceShipment(ctx context.Context, workspace, shipment string) err
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	result, err := ops.ExecFixedArgv(ctx, ops.ExecSpec{
-		Allowlist: []string{binary.Path}, Argv: []string{binary.Path, "shipment", "claim", shipment},
+		Allowlist: []string{binary.Path}, Argv: []string{binary.Path, "--cwd", workspace, "--no-update-check", "shipment", "claim", shipment},
 		Dir: workspace, WorkspaceRoot: workspace, Env: gates.SanitizedGitEnv(),
 		MaxOutputBytes: 64 << 10,
 	})
@@ -373,6 +378,20 @@ func shipClose(ctx context.Context, workspace, shipment, sessionID string, flags
 	if dryRun {
 		args = append(args, "--dry-run")
 	}
+	if flags.bools["--allow-cascade"] {
+		args = append(args, "--allow-cascade")
+	}
+	if reason := flags.values["--operator-reason"]; reason != "" {
+		args = append(args, "--operator-reason", reason)
+	}
+	if timeout := flags.values["--timeout"]; timeout != "" {
+		args = append(args, "--timeout", timeout)
+	}
+	for _, name := range []string{"--message", "--author"} {
+		if value := flags.values[name]; value != "" {
+			args = append(args, name, value)
+		}
+	}
 	if mode == "combined" && merge != "" {
 		report.check("close_proof", nil, errors.New("combined mode closes in-branch; use --anchor-sha instead of --merge-sha"))
 		return
@@ -412,6 +431,16 @@ func shipClose(ctx context.Context, workspace, shipment, sessionID string, flags
 	var out, diagnostics bytes.Buffer
 	rc := workflow.RunWorkspaceCloseBundle(args, &out, &diagnostics)
 	reportWorkflowOutcome(report, "close_bundle", rc, &out, &diagnostics)
-	compaction, err := shipmentclose.CheckCompactContextThresholds(ctx, shipmentclose.CompactContextOptions{Workspace: workspace, Target: "all"})
-	report.check("compact_context", compaction, err)
+	if rc == 0 {
+		// Native close has its own execution budget and may outlast the
+		// outer Ship command's deadline. Compaction is a separate advisory.
+		compactionCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+		defer cancel()
+		compaction, err := shipmentclose.CheckCompactContextThresholds(compactionCtx, shipmentclose.CompactContextOptions{Workspace: workspace, Target: "all"})
+		if err != nil {
+			report.skip("compact_context", "closure succeeded; compaction scan unavailable: "+err.Error())
+		} else {
+			report.check("compact_context", compaction, nil)
+		}
+	}
 }

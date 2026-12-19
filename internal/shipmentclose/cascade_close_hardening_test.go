@@ -577,6 +577,27 @@ func TestRecoverPostconditionsOnlyRecordsHonestFactsAndCleansLock(t *testing.T) 
 	}
 }
 
+func TestRecoverDoesNotFinalizeNativeCloseWithUnverifiedDispositions(t *testing.T) {
+	f := newRecoverFixture(t)
+	rec := f.record(t)
+	rec["linked_disposition_pending"] = true
+	if _, err := WriteEvidenceRecord(f.tmp, "050-S", "050-F", rec); err != nil {
+		t.Fatal(err)
+	}
+	original := f.record(t)
+	for _, dryRun := range []bool{true, false} {
+		out := RecoverCascadeClose(f.tmp, "050-S", "050-F", RecoverOptions{
+			DryRun: dryRun, ConfirmEngineStopped: true,
+		})
+		if out.ExitCode != ExitRecoveryRefused || out.Recovered || !strings.Contains(out.Message, "linked deliberation disposition") {
+			t.Fatalf("recovery inferred completion from shipment archival: %+v", out)
+		}
+		if after := f.record(t); after["phase"] != original["phase"] || after["linked_disposition_pending"] != true {
+			t.Fatalf("recovery changed pending evidence: %+v", after)
+		}
+	}
+}
+
 func TestRecoverWithoutPriorLockLeavesNoLock(t *testing.T) {
 	f := newRecoverFixture(t)
 	out := RecoverCascadeClose(f.tmp, "050-S", "050-F", RecoverOptions{ConfirmEngineStopped: true})
