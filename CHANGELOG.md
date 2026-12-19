@@ -4,6 +4,11 @@
 
 ### Changed
 
+- **Facade-only operation consumers now import substrate owners directly (Phase 2, Milestone 3):** the
+  `backlogexec`, `tokenomics`, `version`, `docsonlycheck`, `outputshape`, `bundle`, `reviewescape`, `testgraph`,
+  `preprci`, `shipmentclose`, and `workflow` packages use `internal/safefs` and/or `internal/procexec` rather than
+  `internal/ops`. The compatibility facades remain until all remaining facade consumers migrate.
+
 - **Fixed-argv process executor extracted from `internal/ops` into `internal/procexec` (Phase 2, Milestone 3):**
   executable allowlisting, shell refusal, working-directory containment, environment and cancellation behavior,
   bounded output, and platform process-tree supervision now have a single lower-level owner. `internal/ops` keeps

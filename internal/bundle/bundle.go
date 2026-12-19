@@ -25,7 +25,7 @@ import (
 	"time"
 
 	"github.com/softwaresalt/GSD/internal/backlogroot"
-	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/safefs"
 )
 
 // DefaultBundleFilename is the canonical filename for the GSD content archive
@@ -668,7 +668,7 @@ func ResolveWorkspaceArchiveForVersion(dir, wantVersion string) (string, error) 
 			return "", fmt.Errorf("inspect workspace archive directory %s: %w", candidateDir, statErr)
 		}
 		if backlogroot.IsSymlinkOrReparsePoint(candidateDir) || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !info.IsDir() {
-			return "", fmt.Errorf("%w: refusing symlink, reparse point, or non-directory %s", ops.ErrPathEscape, candidateDir)
+			return "", fmt.Errorf("%w: refusing symlink, reparse point, or non-directory %s", safefs.ErrPathEscape, candidateDir)
 		}
 		archivePath, err := ResolveArchiveForVersion(candidateDir, wantVersion)
 		if errors.Is(err, ErrBundleAliasUnbound) {
@@ -921,7 +921,7 @@ func rejectSymlinkOrNonRegularZipCandidate(p string) error {
 		return nil
 	}
 	if isLink || err != nil || linfo.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !linfo.Mode().IsRegular() {
-		return fmt.Errorf("%w: refusing symlink, reparse point, or non-regular zip bundle %s", ops.ErrPathEscape, p)
+		return fmt.Errorf("%w: refusing symlink, reparse point, or non-regular zip bundle %s", safefs.ErrPathEscape, p)
 	}
 	return nil
 }
@@ -969,7 +969,7 @@ func Open(sourcePath string) (*Bundle, error) {
 		return nil, err
 	}
 	if backlogroot.IsSymlinkOrReparsePoint(abs) || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
-		return nil, fmt.Errorf("%w: refusing symlink or reparse point bundle source %s", ops.ErrPathEscape, abs)
+		return nil, fmt.Errorf("%w: refusing symlink or reparse point bundle source %s", safefs.ErrPathEscape, abs)
 	}
 	if info.Mode().IsRegular() && strings.HasSuffix(strings.ToLower(abs), ".zip") {
 		return openZipBundle(abs)
@@ -981,10 +981,10 @@ func Open(sourcePath string) (*Bundle, error) {
 		tInfo, err1 := os.Lstat(tmplDir)
 		sInfo, err2 := os.Lstat(schemaDir)
 		if err1 == nil && (backlogroot.IsSymlinkOrReparsePoint(tmplDir) || tInfo.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !tInfo.IsDir()) {
-			return nil, fmt.Errorf("%w: refusing symlink, reparse point, or non-directory %s", ops.ErrPathEscape, tmplDir)
+			return nil, fmt.Errorf("%w: refusing symlink, reparse point, or non-directory %s", safefs.ErrPathEscape, tmplDir)
 		}
 		if err2 == nil && (backlogroot.IsSymlinkOrReparsePoint(schemaDir) || sInfo.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !sInfo.IsDir()) {
-			return nil, fmt.Errorf("%w: refusing symlink, reparse point, or non-directory %s", ops.ErrPathEscape, schemaDir)
+			return nil, fmt.Errorf("%w: refusing symlink, reparse point, or non-directory %s", safefs.ErrPathEscape, schemaDir)
 		}
 		if err1 == nil && tInfo.IsDir() && !backlogroot.IsSymlinkOrReparsePoint(tmplDir) && tInfo.Mode()&(os.ModeSymlink|os.ModeIrregular) == 0 &&
 			err2 == nil && sInfo.IsDir() && !backlogroot.IsSymlinkOrReparsePoint(schemaDir) && sInfo.Mode()&(os.ModeSymlink|os.ModeIrregular) == 0 {
@@ -1013,7 +1013,7 @@ func openZipBundle(zipPath string) (*Bundle, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to open zip bundle %s: %w", clean, err)
 	}
-	if err := ops.InspectRegularSingleLinkFile(f); err != nil {
+	if err := safefs.InspectRegularSingleLinkFile(f); err != nil {
 		_ = f.Close()
 		return nil, fmt.Errorf("failed to verify zip bundle %s: %w", clean, err)
 	}

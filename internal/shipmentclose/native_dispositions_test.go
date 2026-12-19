@@ -17,7 +17,7 @@ import (
 
 	"github.com/softwaresalt/GSD/internal/backlogexec"
 	"github.com/softwaresalt/GSD/internal/gates"
-	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/procexec"
 )
 
 func TestNativeDispositionsResumeWithoutReplayingShipment(t *testing.T) {
@@ -121,12 +121,12 @@ func TestNativeDispositionsResumeWithoutReplayingShipment(t *testing.T) {
 			}
 			var commands []string
 			failAt := test.fail
-			run := func(_ context.Context, spec ops.ExecSpec) (ops.ExecResult, error) {
+			run := func(_ context.Context, spec procexec.ExecSpec) (procexec.ExecResult, error) {
 				args := spec.Argv[4:]
 				action := args[0]
 				switch action {
 				case "--log-level":
-					return ops.ExecResult{Stdout: []byte(`[{"active_links":0}]`)}, nil
+					return procexec.ExecResult{Stdout: []byte(`[{"active_links":0}]`)}, nil
 				case "move":
 					action = args[3]
 					write(queue, "100-DL", "artifact_type: deliberation\nstatus: "+action)
@@ -149,9 +149,9 @@ func TestNativeDispositionsResumeWithoutReplayingShipment(t *testing.T) {
 				}
 				commands = append(commands, action)
 				if action == failAt {
-					return ops.ExecResult{}, errors.New("simulated interrupted response")
+					return procexec.ExecResult{}, errors.New("simulated interrupted response")
 				}
-				return ops.ExecResult{}, nil
+				return procexec.ExecResult{}, nil
 			}
 			first := finishNativeDispositions(t.Context(), cascade, root, evPath, record, p, run)
 			wantCalls := 0
@@ -318,11 +318,11 @@ func (f *nativeCloseFixture) write(rel, content string) {
 	}
 }
 
-func (f *nativeCloseFixture) engine(_ context.Context, spec ops.ExecSpec) (ops.ExecResult, error) {
+func (f *nativeCloseFixture) engine(_ context.Context, spec procexec.ExecSpec) (procexec.ExecResult, error) {
 	f.t.Helper()
 	args := spec.Argv[4:]
 	if args[0] == "--log-level" {
-		return ops.ExecResult{Stdout: []byte(`[{"active_links":0}]`)}, nil
+		return procexec.ExecResult{Stdout: []byte(`[{"active_links":0}]`)}, nil
 	}
 	if record := loadEvidenceRecordMap(f.evidencePath()); !hasPendingNativeDispositions(record) {
 		f.t.Errorf("native command started without a durable pending checkpoint: %+v", record)
@@ -356,7 +356,7 @@ func (f *nativeCloseFixture) engine(_ context.Context, spec ops.ExecSpec) (ops.E
 	if f.onCommand != nil {
 		f.onCommand(action)
 	}
-	return ops.ExecResult{}, nil
+	return procexec.ExecResult{}, nil
 }
 
 func (f *nativeCloseFixture) evidencePath() string {

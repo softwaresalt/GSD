@@ -15,8 +15,9 @@ import (
 	"github.com/softwaresalt/GSD/internal/backlogroot"
 	"github.com/softwaresalt/GSD/internal/frontmatter"
 	"github.com/softwaresalt/GSD/internal/gates"
-	"github.com/softwaresalt/GSD/internal/ops"
 	"github.com/softwaresalt/GSD/internal/outputshape"
+	"github.com/softwaresalt/GSD/internal/procexec"
+	"github.com/softwaresalt/GSD/internal/safefs"
 	"github.com/softwaresalt/GSD/internal/shipmentclose"
 )
 
@@ -30,7 +31,7 @@ const (
 )
 
 var (
-	genericGateExecFixedArgv = ops.ExecFixedArgv
+	genericGateExecFixedArgv = procexec.ExecFixedArgv
 	genericGateHex40         = regexp.MustCompile(`^[0-9a-f]{40}$`)
 )
 
@@ -98,7 +99,7 @@ func RunGenericCIGates(ctx context.Context, workspace, mergeBase string) (Generi
 // CheckPendingMarkdown validates the index and worktree versions independently.
 func CheckPendingMarkdown(ctx context.Context, workspace string) error {
 	git := func(args ...string) ([]byte, error) {
-		result, err := ops.ExecFixedArgv(ctx, ops.ExecSpec{
+		result, err := procexec.ExecFixedArgv(ctx, procexec.ExecSpec{
 			Allowlist: []string{"git"}, Argv: append([]string{"git", "--no-optional-locks"}, args...),
 			Dir: workspace, WorkspaceRoot: workspace, Env: gates.SanitizedGitEnv(),
 			MaxOutputBytes: genericGateMaxBlobBytes,
@@ -132,7 +133,7 @@ func CheckPendingMarkdown(ctx context.Context, workspace string) error {
 			if layer.name == "staged" {
 				data, err = git("cat-file", "blob", ":"+rel)
 			} else {
-				data, _, err = ops.ReadContainedReviewFile(workspace, rel, genericGateMaxBlobBytes)
+				data, _, err = safefs.ReadContainedReviewFile(workspace, rel, genericGateMaxBlobBytes)
 			}
 			if err == nil {
 				err = checkMarkdown([]string{rel}, map[string][]byte{rel: data})
@@ -218,7 +219,7 @@ func changedTrackedFiles(ctx context.Context, workspace, mergeBase string, paths
 		args = append(args, "--diff-filter=ACMRT", mergeBase+"...HEAD", "--")
 		args = append(args, pathspec...)
 	}
-	result, err := genericGateExecFixedArgv(ctx, ops.ExecSpec{Allowlist: []string{"git"}, Argv: args, Dir: workspace, Env: gates.SanitizedGitEnv(), WorkspaceRoot: workspace})
+	result, err := genericGateExecFixedArgv(ctx, procexec.ExecSpec{Allowlist: []string{"git"}, Argv: args, Dir: workspace, Env: gates.SanitizedGitEnv(), WorkspaceRoot: workspace})
 	if err != nil {
 		return nil, err
 	}
@@ -279,7 +280,7 @@ func gitLineAttributesBatch(ctx context.Context, workspace string, paths []strin
 	}
 	for _, chunk := range chunks {
 		argv := append(append([]string{}, prefix...), chunk...)
-		result, err := genericGateExecFixedArgv(ctx, ops.ExecSpec{
+		result, err := genericGateExecFixedArgv(ctx, procexec.ExecSpec{
 			Allowlist: []string{"git"}, Argv: argv,
 			Dir: workspace, Env: gates.SanitizedGitEnv(), WorkspaceRoot: workspace,
 		})
@@ -371,7 +372,7 @@ func gitBlobOIDsBatch(ctx context.Context, workspace string, paths []string) (ma
 	}
 	for _, chunk := range chunks {
 		argv := append(append([]string{}, prefix...), chunk...)
-		execResult, err := genericGateExecFixedArgv(ctx, ops.ExecSpec{
+		execResult, err := genericGateExecFixedArgv(ctx, procexec.ExecSpec{
 			Allowlist: []string{"git"}, Argv: argv,
 			Dir: workspace, Env: gates.SanitizedGitEnv(), WorkspaceRoot: workspace,
 		})
@@ -453,7 +454,7 @@ func readGitBlobsByOID(ctx context.Context, workspace string, pathOIDs map[strin
 			input.WriteString(oid)
 			input.WriteByte('\n')
 		}
-		execResult, err := genericGateExecFixedArgv(ctx, ops.ExecSpec{
+		execResult, err := genericGateExecFixedArgv(ctx, procexec.ExecSpec{
 			Allowlist: []string{"git"}, Argv: prefix, Dir: workspace,
 			Env: gates.SanitizedGitEnv(), WorkspaceRoot: workspace,
 			Stdin: strings.NewReader(input.String()), MaxOutputBytes: genericGateMaxBatchOutputBytes,

@@ -19,8 +19,9 @@ import (
 	"github.com/softwaresalt/GSD/internal/backlogexec"
 	"github.com/softwaresalt/GSD/internal/backlogroot"
 	"github.com/softwaresalt/GSD/internal/gates"
-	"github.com/softwaresalt/GSD/internal/ops"
 	"github.com/softwaresalt/GSD/internal/outputshape"
+	"github.com/softwaresalt/GSD/internal/procexec"
+	"github.com/softwaresalt/GSD/internal/safefs"
 	"gopkg.in/yaml.v3"
 )
 
@@ -64,7 +65,7 @@ type CloseBundleOptions struct {
 	DryRun                  bool
 	Classification          *gates.CascadeEligibilityResult
 	SelectClosePath         func(gates.CascadeEligibilityResult) gates.ClosePathSelection
-	Exec                    func(context.Context, ops.ExecSpec) (ops.ExecResult, error)
+	Exec                    func(context.Context, procexec.ExecSpec) (procexec.ExecResult, error)
 	VerifyBinary            func(string, string) error
 	VerifyAfterEach         func(int) error
 	SessionTransitionFunc   func(context.Context) error
@@ -395,7 +396,7 @@ func classifyCloseSelection(ctx context.Context, opts CloseBundleOptions, classi
 func probeCloseBundleEngine(ctx context.Context, opts CloseBundleOptions, resolved ResolvedBinary) (gates.EngineSemanticsDecision, error) {
 	execFn := opts.Exec
 	if execFn == nil {
-		execFn = ops.ExecFixedArgv
+		execFn = procexec.ExecFixedArgv
 	}
 	argv := []string{resolved.Path, "version", "--no-update-check", "--format", "json"}
 	started := time.Now()
@@ -439,7 +440,7 @@ func runSafeCloseBundle(ctx context.Context, opts CloseBundleOptions, classifica
 	}
 	execFn := opts.Exec
 	if execFn == nil {
-		execFn = ops.ExecFixedArgv
+		execFn = procexec.ExecFixedArgv
 	}
 
 	runID := opts.RunID
@@ -773,7 +774,7 @@ func verifySafeCloseFinalState(opts CloseBundleOptions, storageRoot string, memb
 	return nil
 }
 
-func verifyArchiveDeletionBound(ctx context.Context, execFn func(context.Context, ops.ExecSpec) (ops.ExecResult, error), workspace string) error {
+func verifyArchiveDeletionBound(ctx context.Context, execFn func(context.Context, procexec.ExecSpec) (procexec.ExecResult, error), workspace string) error {
 	backlogDir, err := backlogroot.Resolve(workspace, nil)
 	if err != nil || !directoryExists(filepath.Join(workspace, ".git")) {
 		return nil
@@ -782,12 +783,12 @@ func verifyArchiveDeletionBound(ctx context.Context, execFn func(context.Context
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return errors.New("P-007 archive deletion check: backlog archive escapes workspace")
 	}
-	res, execErr := execFn(ctx, ops.ExecSpec{
+	res, execErr := execFn(ctx, procexec.ExecSpec{
 		Allowlist:      []string{"git"},
 		Argv:           []string{"git", "diff", "HEAD", "--name-only", "--diff-filter=D", "--", filepath.ToSlash(rel)},
 		Dir:            workspace,
 		Env:            gates.SanitizedGitEnv(),
-		MaxOutputBytes: ops.DefaultMaxExecOutputBytes,
+		MaxOutputBytes: procexec.DefaultMaxExecOutputBytes,
 		WorkspaceRoot:  workspace,
 	})
 	if execErr != nil {
@@ -934,18 +935,18 @@ func safeCloseCommandSHA(opts CloseBundleOptions) string {
 	return opts.MergeSHA
 }
 
-func runCloseBundleExec(ctx context.Context, execFn func(context.Context, ops.ExecSpec) (ops.ExecResult, error), workspace, resolvedPath string, argv []string) (ops.ExecResult, error) {
-	return execFn(ctx, ops.ExecSpec{
+func runCloseBundleExec(ctx context.Context, execFn func(context.Context, procexec.ExecSpec) (procexec.ExecResult, error), workspace, resolvedPath string, argv []string) (procexec.ExecResult, error) {
+	return execFn(ctx, procexec.ExecSpec{
 		Allowlist:      []string{resolvedPath},
 		Argv:           argv,
 		Dir:            workspace,
 		Env:            gates.SanitizedGitEnv(),
-		MaxOutputBytes: ops.DefaultMaxExecOutputBytes,
+		MaxOutputBytes: procexec.DefaultMaxExecOutputBytes,
 		WorkspaceRoot:  workspace,
 	})
 }
 
-func formatExecFailure(operation string, argv []string, result ops.ExecResult, err error) error {
+func formatExecFailure(operation string, argv []string, result procexec.ExecResult, err error) error {
 	diag := ""
 	if len(result.Stderr) > 0 {
 		diag = string(result.Stderr)
@@ -1010,7 +1011,7 @@ func reanchorCloseBundle(ctx context.Context, opts CloseBundleOptions) CascadeCl
 	}
 	execFn := opts.Exec
 	if execFn == nil {
-		execFn = ops.ExecFixedArgv
+		execFn = procexec.ExecFixedArgv
 	}
 	lock, err := AcquirePairLock(opts.Workspace, opts.ShipmentID, opts.FeatureID, opts.RunID, "reanchor_in_branch")
 	if err != nil {
@@ -1111,14 +1112,14 @@ func verifyCloseBundleAdmissionForReanchor(opts CloseBundleOptions) error {
 	return nil
 }
 
-func reanchorGitChecks(ctx context.Context, execFn func(context.Context, ops.ExecSpec) (ops.ExecResult, error), opts CloseBundleOptions) CascadeCloseOutcome {
-	spec := func(argv ...string) ops.ExecSpec {
-		return ops.ExecSpec{
+func reanchorGitChecks(ctx context.Context, execFn func(context.Context, procexec.ExecSpec) (procexec.ExecResult, error), opts CloseBundleOptions) CascadeCloseOutcome {
+	spec := func(argv ...string) procexec.ExecSpec {
+		return procexec.ExecSpec{
 			Allowlist:      []string{"git"},
 			Argv:           argv,
 			Dir:            opts.Workspace,
 			Env:            gates.SanitizedGitEnv(),
-			MaxOutputBytes: ops.DefaultMaxExecOutputBytes,
+			MaxOutputBytes: procexec.DefaultMaxExecOutputBytes,
 			WorkspaceRoot:  opts.Workspace,
 		}
 	}
@@ -1324,7 +1325,7 @@ func readSafeCloseFile(path string) ([]byte, fs.FileInfo, fs.FileInfo, error) {
 	if backlogroot.IsSymlinkOrReparsePoint(path) || !info.Mode().IsRegular() {
 		return nil, nil, nil, fmt.Errorf("%s is not a regular file", path)
 	}
-	raw, openedInfo, err := ops.ReadContainedReviewFile(filepath.Dir(path), filepath.Base(path), compactReadLimit)
+	raw, openedInfo, err := safefs.ReadContainedReviewFile(filepath.Dir(path), filepath.Base(path), compactReadLimit)
 	return raw, info, openedInfo, err
 }
 

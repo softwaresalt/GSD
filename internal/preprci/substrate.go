@@ -26,14 +26,15 @@ import (
 	"time"
 
 	"github.com/softwaresalt/GSD/internal/gates"
-	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/procexec"
+	"github.com/softwaresalt/GSD/internal/safefs"
 	"gopkg.in/yaml.v3"
 )
 
-type GuestExecSpec = ops.ExecSpec
+type GuestExecSpec = procexec.ExecSpec
 
 type GuestRunner interface {
-	Exec(context.Context, GuestExecSpec) (ops.ExecResult, error)
+	Exec(context.Context, GuestExecSpec) (procexec.ExecResult, error)
 }
 
 // GoGuestEnvironment describes the effective Go environment used by a Linux guest.
@@ -54,15 +55,15 @@ type linuxGuestGoEnvironmentProvider interface {
 
 type nativeLinuxGuestRunner struct{}
 
-var execGuestFixedArgv = ops.ExecFixedArgv
+var execGuestFixedArgv = procexec.ExecFixedArgv
 
 const (
 	guestCleanupTimeout       = 30 * time.Second
 	guestFingerprintOutputMax = 64 << 10
 )
 
-func (nativeLinuxGuestRunner) Exec(ctx context.Context, spec GuestExecSpec) (ops.ExecResult, error) {
-	return ops.ExecFixedArgv(ctx, spec)
+func (nativeLinuxGuestRunner) Exec(ctx context.Context, spec GuestExecSpec) (procexec.ExecResult, error) {
+	return procexec.ExecFixedArgv(ctx, spec)
 }
 
 func (r nativeLinuxGuestRunner) LinuxGoEnvironment(ctx context.Context, workspace string) (GoGuestEnvironment, error) {
@@ -75,33 +76,33 @@ type wslLinuxGuestRunner struct {
 	hostRoot   string
 }
 
-func (r wslLinuxGuestRunner) Exec(ctx context.Context, spec GuestExecSpec) (ops.ExecResult, error) {
+func (r wslLinuxGuestRunner) Exec(ctx context.Context, spec GuestExecSpec) (procexec.ExecResult, error) {
 	root, err := canonicalGuestSpecRoot(spec)
 	if err != nil {
-		return ops.ExecResult{}, err
+		return procexec.ExecResult{}, err
 	}
-	if _, err := ops.ResolveContainedPath(root, spec.Dir); err != nil {
-		return ops.ExecResult{}, err
+	if _, err := safefs.ResolveContainedPath(root, spec.Dir); err != nil {
+		return procexec.ExecResult{}, err
 	}
 	linuxRoot, err := windowsPathToWSL(root)
 	if err != nil {
-		return ops.ExecResult{}, err
+		return procexec.ExecResult{}, err
 	}
 	cacheRoot, err := prepareWSLGuestCacheRoot(r.hostRoot)
 	if err != nil {
-		return ops.ExecResult{}, err
+		return procexec.ExecResult{}, err
 	}
-	dir, err := ops.ResolveContainedPath(root, spec.Dir)
+	dir, err := safefs.ResolveContainedPath(root, spec.Dir)
 	if err != nil {
-		return ops.ExecResult{}, err
+		return procexec.ExecResult{}, err
 	}
 	rel, err := filepath.Rel(root, dir)
 	if err != nil {
-		return ops.ExecResult{}, err
+		return procexec.ExecResult{}, err
 	}
 	guestRoot := path.Join("/tmp", "gsd-ci-"+guestPathID(r.hostRoot))
 	guestDir := path.Join(guestRoot, filepath.ToSlash(rel))
-	copySpec := ops.ExecSpec{Allowlist: []string{r.executable}, Dir: r.hostRoot, Env: ChildEnvironment(r.hostRoot), WorkspaceRoot: r.hostRoot}
+	copySpec := procexec.ExecSpec{Allowlist: []string{r.executable}, Dir: r.hostRoot, Env: ChildEnvironment(r.hostRoot), WorkspaceRoot: r.hostRoot}
 	result, err := r.execWSL(ctx, copySpec, "--exec", "rm", "-rf", guestRoot)
 	if err != nil || result.ExitCode != 0 {
 		return result, guestCommandError("clear WSL snapshot", result, err)
@@ -124,7 +125,7 @@ func (r wslLinuxGuestRunner) Exec(ctx context.Context, spec GuestExecSpec) (ops.
 	argv = append(argv, "--cd", guestDir, "--exec", "env")
 	argv = append(argv, containedWSLGuestEnvironment(cacheRoot, guestRoot, spec.Env)...)
 	argv = append(argv, spec.Argv...)
-	return execGuestFixedArgv(ctx, ops.ExecSpec{
+	return execGuestFixedArgv(ctx, procexec.ExecSpec{
 		Allowlist: []string{r.executable}, Argv: argv, Dir: r.hostRoot,
 		Env: ChildEnvironment(r.hostRoot), WorkspaceRoot: r.hostRoot,
 	})
@@ -134,7 +135,7 @@ func (r wslLinuxGuestRunner) LinuxGoEnvironment(ctx context.Context, workspace s
 	return linuxGoEnvironmentFromRunner(ctx, workspace, r)
 }
 
-func (r wslLinuxGuestRunner) execWSL(ctx context.Context, spec ops.ExecSpec, args ...string) (ops.ExecResult, error) {
+func (r wslLinuxGuestRunner) execWSL(ctx context.Context, spec procexec.ExecSpec, args ...string) (procexec.ExecResult, error) {
 	argv := []string{r.executable}
 	if r.distro != "" {
 		argv = append(argv, "--distribution", r.distro)
@@ -150,23 +151,23 @@ type dockerLinuxGuestRunner struct {
 	hostRoot   string
 }
 
-func (r dockerLinuxGuestRunner) Exec(ctx context.Context, spec GuestExecSpec) (ops.ExecResult, error) {
+func (r dockerLinuxGuestRunner) Exec(ctx context.Context, spec GuestExecSpec) (procexec.ExecResult, error) {
 	root, err := canonicalGuestSpecRoot(spec)
 	if err != nil {
-		return ops.ExecResult{}, err
+		return procexec.ExecResult{}, err
 	}
 	identity, err := resolveDockerImage(ctx, r.hostRoot, &r)
 	if err != nil {
-		return ops.ExecResult{}, err
+		return procexec.ExecResult{}, err
 	}
 	r.image = identity
-	dir, err := ops.ResolveContainedPath(root, spec.Dir)
+	dir, err := safefs.ResolveContainedPath(root, spec.Dir)
 	if err != nil {
-		return ops.ExecResult{}, err
+		return procexec.ExecResult{}, err
 	}
 	rel, err := filepath.Rel(root, dir)
 	if err != nil {
-		return ops.ExecResult{}, err
+		return procexec.ExecResult{}, err
 	}
 	guestRoot := "/workspace"
 	guestDir := path.Join(guestRoot, filepath.ToSlash(rel))
@@ -180,7 +181,7 @@ func (r dockerLinuxGuestRunner) Exec(ctx context.Context, spec GuestExecSpec) (o
 	})
 	var copyNonce [8]byte
 	if _, err := rand.Read(copyNonce[:]); err != nil {
-		return ops.ExecResult{}, fmt.Errorf("name Docker copy container: %w", err)
+		return procexec.ExecResult{}, fmt.Errorf("name Docker copy container: %w", err)
 	}
 	copyContainer := volume + "-" + hex.EncodeToString(copyNonce[:])
 	result, err = r.execDocker(ctx, "create", "--name", copyContainer, "--mount", "type=volume,src="+volume+",dst=/workspace", r.image, "true")
@@ -208,7 +209,7 @@ func (r dockerLinuxGuestRunner) Exec(ctx context.Context, spec GuestExecSpec) (o
 	}
 	argv = append(argv, r.image)
 	argv = append(argv, spec.Argv...)
-	return execGuestFixedArgv(ctx, ops.ExecSpec{
+	return execGuestFixedArgv(ctx, procexec.ExecSpec{
 		Allowlist: []string{r.executable}, Argv: argv, Dir: r.hostRoot,
 		Env: ChildEnvironment(r.hostRoot), WorkspaceRoot: r.hostRoot,
 	})
@@ -218,9 +219,9 @@ func (r dockerLinuxGuestRunner) LinuxGoEnvironment(ctx context.Context, workspac
 	return linuxGoEnvironmentFromRunner(ctx, workspace, r)
 }
 
-func (r dockerLinuxGuestRunner) execDocker(ctx context.Context, args ...string) (ops.ExecResult, error) {
+func (r dockerLinuxGuestRunner) execDocker(ctx context.Context, args ...string) (procexec.ExecResult, error) {
 	argv := append([]string{r.executable}, args...)
-	return execGuestFixedArgv(ctx, ops.ExecSpec{
+	return execGuestFixedArgv(ctx, procexec.ExecSpec{
 		Allowlist: []string{r.executable}, Argv: argv, Dir: r.hostRoot,
 		Env: ChildEnvironment(r.hostRoot), WorkspaceRoot: r.hostRoot,
 	})
@@ -378,8 +379,8 @@ func inspectDockerImage(
 	ctx context.Context,
 	workspace string,
 	runner *dockerLinuxGuestRunner,
-) (ops.ExecResult, error) {
-	inspect, err := execGuestFixedArgv(ctx, ops.ExecSpec{
+) (procexec.ExecResult, error) {
+	inspect, err := execGuestFixedArgv(ctx, procexec.ExecSpec{
 		Allowlist: []string{runner.executable},
 		Argv: []string{
 			runner.executable, "image", "inspect", "--format",
@@ -395,7 +396,7 @@ func inspectDockerImage(
 	return inspect, nil
 }
 
-func dockerImageAbsent(result ops.ExecResult) bool {
+func dockerImageAbsent(result procexec.ExecResult) bool {
 	output := strings.ToLower(string(result.Stdout) + "\n" + string(result.Stderr))
 	return strings.Contains(output, "no such image") ||
 		strings.Contains(output, "no such object") ||
@@ -407,7 +408,7 @@ func pullDockerImage(
 	workspace string,
 	runner *dockerLinuxGuestRunner,
 ) error {
-	pull, err := execGuestFixedArgv(ctx, ops.ExecSpec{
+	pull, err := execGuestFixedArgv(ctx, procexec.ExecSpec{
 		Allowlist: []string{runner.executable},
 		Argv:      []string{runner.executable, "pull", runner.image},
 		Dir:       workspace, Env: ChildEnvironment(workspace), WorkspaceRoot: workspace,
@@ -658,7 +659,7 @@ func fingerprintGuestArgvProbe(
 	if len(argv) == 0 || strings.TrimSpace(argv[0]) == "" {
 		return fmt.Errorf("fingerprint %s: empty argv", label)
 	}
-	result, err := execGuestFixedArgv(ctx, ops.ExecSpec{
+	result, err := execGuestFixedArgv(ctx, procexec.ExecSpec{
 		Allowlist: []string{argv[0]}, Argv: argv, Dir: workspace,
 		Env: ChildEnvironment(workspace), WorkspaceRoot: workspace,
 		MaxOutputBytes: guestFingerprintOutputMax,
@@ -717,7 +718,7 @@ func guestPathID(root string) string {
 	return hex.EncodeToString(sum[:])[:16]
 }
 
-func guestCommandError(action string, result ops.ExecResult, err error) error {
+func guestCommandError(action string, result procexec.ExecResult, err error) error {
 	if err != nil {
 		return fmt.Errorf("%s: %w", action, err)
 	}
@@ -792,7 +793,7 @@ func containedWSLGuestCacheRoot(workspaceRoot string) string {
 }
 
 func prepareWSLGuestCacheRoot(workspaceRoot string) (string, error) {
-	physicalRoot, err := ops.ResolveContainedPath(workspaceRoot, ".")
+	physicalRoot, err := safefs.ResolveContainedPath(workspaceRoot, ".")
 	if err != nil {
 		return "", fmt.Errorf("pin WSL workspace cache root: %w", err)
 	}
@@ -804,14 +805,14 @@ func prepareWSLGuestCacheRoot(workspaceRoot string) (string, error) {
 		".gsd/runtime/preprci-wsl-cache",
 		guestPathID(workspaceRoot),
 	))
-	cacheRoot, err := ops.ResolveContainedPath(physicalRoot, cacheRel)
+	cacheRoot, err := safefs.ResolveContainedPath(physicalRoot, cacheRel)
 	if err != nil {
 		return "", fmt.Errorf("contain WSL guest cache: %w", err)
 	}
 	if err := os.MkdirAll(cacheRoot, 0o700); err != nil {
 		return "", fmt.Errorf("create WSL guest cache: %w", err)
 	}
-	if _, err = ops.ResolveContainedPath(physicalRoot, cacheRel); err != nil {
+	if _, err = safefs.ResolveContainedPath(physicalRoot, cacheRel); err != nil {
 		return "", fmt.Errorf("contain WSL guest cache: %w", err)
 	}
 	for _, child := range []string{
@@ -820,14 +821,14 @@ func prepareWSLGuestCacheRoot(workspaceRoot string) (string, error) {
 		filepath.Join("gopath"),
 	} {
 		childRel := filepath.Join(cacheRel, child)
-		childRoot, err := ops.ResolveContainedPath(physicalRoot, childRel)
+		childRoot, err := safefs.ResolveContainedPath(physicalRoot, childRel)
 		if err != nil {
 			return "", fmt.Errorf("contain WSL guest cache child %s: %w", filepath.ToSlash(child), err)
 		}
 		if err := os.MkdirAll(childRoot, 0o700); err != nil {
 			return "", fmt.Errorf("create WSL guest cache child %s: %w", filepath.ToSlash(child), err)
 		}
-		childRoot, err = ops.ResolveContainedPath(physicalRoot, childRel)
+		childRoot, err = safefs.ResolveContainedPath(physicalRoot, childRel)
 		if err != nil {
 			return "", fmt.Errorf("revalidate WSL guest cache child %s: %w", filepath.ToSlash(child), err)
 		}
@@ -891,7 +892,7 @@ func ResolveLinuxGuest(ctx context.Context, workspace string, cfg PrePRConfig) (
 			argv = append(argv, "--distribution", cfg.WSLDistro)
 		}
 		argv = append(argv, "--exec", "go", "version")
-		result, err := execGuestFixedArgv(ctx, ops.ExecSpec{
+		result, err := execGuestFixedArgv(ctx, procexec.ExecSpec{
 			Allowlist: []string{executable}, Argv: argv, Dir: workspace,
 			Env: ChildEnvironment(workspace), WorkspaceRoot: workspace,
 		})
@@ -905,7 +906,7 @@ func ResolveLinuxGuest(ctx context.Context, workspace string, cfg PrePRConfig) (
 		image = "golang:1.24-bookworm"
 	}
 	for _, executable := range []string{"docker.exe", "docker"} {
-		result, err := execGuestFixedArgv(ctx, ops.ExecSpec{
+		result, err := execGuestFixedArgv(ctx, procexec.ExecSpec{
 			Allowlist: []string{executable},
 			Argv:      []string{executable, "version", "--format", "{{.Server.Version}}"},
 			Dir:       workspace, Env: ChildEnvironment(workspace), WorkspaceRoot: workspace,
@@ -939,7 +940,7 @@ type PrePRConfig struct {
 }
 
 func LoadPrePRConfig(workspace string) (PrePRConfig, error) {
-	raw, _, err := ops.ReadContainedReviewFile(workspace, filepath.FromSlash(".gsd/config.yaml"), 4<<20)
+	raw, _, err := safefs.ReadContainedReviewFile(workspace, filepath.FromSlash(".gsd/config.yaml"), 4<<20)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return PrePRConfig{}, nil
@@ -1202,7 +1203,7 @@ const (
 	IsolatedLinuxUnavailable  = "ISOLATED_LINUX_UNAVAILABLE"
 )
 
-func ClassifyLinuxResult(executedInLinux bool, result ops.ExecResult, err error) string {
+func ClassifyLinuxResult(executedInLinux bool, result procexec.ExecResult, err error) string {
 	if !executedInLinux {
 		return IsolatedLinuxUnavailable
 	}
@@ -1231,7 +1232,7 @@ func CreateContainedSnapshot(ctx context.Context, workspace, ref string, cfg Pre
 		return "", fmt.Errorf("invalid git archive ref %q", ref)
 	}
 	tmpRoot := filepath.Join(workspace, ".gsd", "runtime", "tmp")
-	workspaceRoot, err := ops.ResolveContainedPath(workspace, ".")
+	workspaceRoot, err := safefs.ResolveContainedPath(workspace, ".")
 	if err != nil {
 		return "", fmt.Errorf("pin workspace: %w", err)
 	}
@@ -1244,7 +1245,7 @@ func CreateContainedSnapshot(ctx context.Context, workspace, ref string, cfg Pre
 		return "", fmt.Errorf("create runtime tmp: %w", err)
 	}
 	_ = root.Close()
-	tmpRoot, err = ops.ResolveContainedPath(workspaceRoot, tmpRoot)
+	tmpRoot, err = safefs.ResolveContainedPath(workspaceRoot, tmpRoot)
 	if err != nil {
 		return "", fmt.Errorf("contain runtime tmp: %w", err)
 	}
@@ -1270,7 +1271,7 @@ func CreateContainedSnapshot(ctx context.Context, workspace, ref string, cfg Pre
 			_ = rootRemoveAll(pinned, stem)
 		}
 	}()
-	result, err := ops.ExecFixedArgv(ctx, ops.ExecSpec{
+	result, err := procexec.ExecFixedArgv(ctx, procexec.ExecSpec{
 		Allowlist: []string{"git"}, Argv: []string{"git", "archive", "--format=tar", ref},
 		Dir: workspace, Env: ChildEnvironment(workspace), WorkspaceRoot: workspace, MaxOutputBytes: 512 << 20,
 	})
@@ -1337,7 +1338,7 @@ func initializeSnapshotRepository(ctx context.Context, root string) error {
 		{"git", "add", "-A"},
 		{"git", "commit", "-qm", "candidate snapshot"},
 	} {
-		result, err := ops.ExecFixedArgv(ctx, ops.ExecSpec{
+		result, err := procexec.ExecFixedArgv(ctx, procexec.ExecSpec{
 			Allowlist: []string{"git"}, Argv: argv, Dir: root,
 			Env: gates.SanitizedGitEnv(), WorkspaceRoot: root,
 		})
@@ -1414,11 +1415,11 @@ func extractTarContainedRoot(root *os.Root, tarRel, destRel string) error {
 
 func RemoveContainedSnapshot(workspace, snapshot string) error {
 	tmpRoot := filepath.Join(workspace, ".gsd", "runtime", "tmp")
-	contained, err := ops.ResolveContainedPath(workspace, snapshot)
+	contained, err := safefs.ResolveContainedPath(workspace, snapshot)
 	if err != nil {
 		return err
 	}
-	rootPath, err := ops.ResolveContainedPath(workspace, tmpRoot)
+	rootPath, err := safefs.ResolveContainedPath(workspace, tmpRoot)
 	if err != nil {
 		return err
 	}

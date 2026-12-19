@@ -17,8 +17,9 @@ import (
 
 	"github.com/softwaresalt/GSD/internal/backlogroot"
 	"github.com/softwaresalt/GSD/internal/gates"
-	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/procexec"
 	"github.com/softwaresalt/GSD/internal/review"
+	"github.com/softwaresalt/GSD/internal/safefs"
 )
 
 type workflowGitTreeEntry struct {
@@ -97,7 +98,7 @@ func workflowReadGitPathsAtRevision(
 			"ls-tree", "-z", revision, "--",
 		}
 		args = append(args, chunk...)
-		result, err := workflowExecFixedArgv(ctx, ops.ExecSpec{
+		result, err := workflowExecFixedArgv(ctx, procexec.ExecSpec{
 			Allowlist: []string{"git"}, Argv: args, Dir: workspace,
 			Env: gates.SanitizedGitEnv(), MaxOutputBytes: workflowReadLimit,
 			WorkspaceRoot: workspace,
@@ -169,7 +170,7 @@ func workflowReadGitBlobsByOID(
 			input.WriteString(oid)
 			input.WriteByte('\n')
 		}
-		result, err := workflowExecFixedArgv(ctx, ops.ExecSpec{
+		result, err := workflowExecFixedArgv(ctx, procexec.ExecSpec{
 			Allowlist: []string{"git"},
 			Argv: []string{
 				"git", "--no-optional-locks", "--literal-pathspecs",
@@ -484,7 +485,7 @@ func workflowReadWorkingTreeBatchState(
 	indexModes := make(map[string]string)
 	needsIndex := make([]string, 0, len(ordered))
 	for _, rel := range ordered {
-		abs, err := ops.ResolveContainedPath(workspace, rel)
+		abs, err := safefs.ResolveContainedPath(workspace, rel)
 		if err != nil {
 			return state, err
 		}
@@ -509,7 +510,7 @@ func workflowReadWorkingTreeBatchState(
 			"ls-files", "-s", "-z", "--",
 		}
 		args = append(args, chunk...)
-		result, err := workflowExecFixedArgv(ctx, ops.ExecSpec{
+		result, err := workflowExecFixedArgv(ctx, procexec.ExecSpec{
 			Allowlist: []string{"git"}, Argv: args, Dir: workspace,
 			Env: gates.SanitizedGitEnv(), MaxOutputBytes: workflowReadLimit,
 			WorkspaceRoot: workspace,
@@ -537,7 +538,7 @@ func workflowReadWorkingTreeBatchState(
 		if mode := state.Modes[rel]; mode != "" {
 			continue
 		}
-		abs, err := ops.ResolveContainedPath(workspace, rel)
+		abs, err := safefs.ResolveContainedPath(workspace, rel)
 		if err != nil {
 			return state, err
 		}
@@ -745,7 +746,7 @@ func validateWorkflowPrePRReusePrerequisites(
 		if isWorkflowIgnoredRuntimePath(rel) && !isWorkflowIgnoredSourceSniffPath(rel) {
 			return nil
 		}
-		root, err := ops.ResolveContainedPath(workspace, rel)
+		root, err := safefs.ResolveContainedPath(workspace, rel)
 		if err != nil {
 			return fmt.Errorf("resolve ignored untracked directory %s: %w", rel, err)
 		}
@@ -850,7 +851,7 @@ func validateWorkflowPrePRReusePrerequisites(
 				}{"index", entry.Mode, blob, ok})
 			}
 			if state.Exists[check.rel] {
-				blob, _, err := ops.ReadContainedReviewFile(
+				blob, _, err := safefs.ReadContainedReviewFile(
 					workspace, check.rel, workflowReadLimit,
 				)
 				if err != nil {
@@ -903,7 +904,7 @@ func resolveWorkflowBacklogCheckpointPrefix(workspace string) (string, error) {
 		return "", fmt.Errorf("normalize backlog root: %w", err)
 	}
 	prefix := path.Join(normalized, "checkpoints")
-	if _, err := ops.ResolveContainedPath(workspace, filepath.FromSlash(prefix)); err != nil {
+	if _, err := safefs.ResolveContainedPath(workspace, filepath.FromSlash(prefix)); err != nil {
 		return "", fmt.Errorf("contain checkpoint directory %s: %w", prefix, err)
 	}
 	checkpointAbs := filepath.Join(workspace, filepath.FromSlash(prefix))
@@ -934,7 +935,7 @@ func isWorkflowUntrackedBacklogCheckpointJSON(
 	if name == "" || strings.Contains(name, "/") || path.Ext(name) != ".json" {
 		return false, nil
 	}
-	if _, err := ops.ResolveContainedPath(workspace, filepath.FromSlash(normalized)); err != nil {
+	if _, err := safefs.ResolveContainedPath(workspace, filepath.FromSlash(normalized)); err != nil {
 		return false, fmt.Errorf("contain checkpoint path %s: %w", normalized, err)
 	}
 	info, err := os.Lstat(filepath.Join(workspace, filepath.FromSlash(normalized)))

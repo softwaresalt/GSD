@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/softwaresalt/GSD/internal/ops"
 	"github.com/softwaresalt/GSD/internal/preprci"
+	"github.com/softwaresalt/GSD/internal/procexec"
 	"github.com/softwaresalt/GSD/internal/session"
 	"github.com/softwaresalt/GSD/internal/shipmentclose"
 	"github.com/softwaresalt/GSD/internal/testgraph"
@@ -45,7 +45,7 @@ var (
 	fingerprintWorkflowLinuxGuest   = preprci.LinuxGuestFingerprint
 	workflowExecutionFingerprint    = workflowPrePRExecutionFingerprint
 	workflowPrePRFinalReuseRaceHook = func() {}
-	workflowExecFixedArgv           = ops.ExecFixedArgv
+	workflowExecFixedArgv           = procexec.ExecFixedArgv
 	workflowTemplateVariablePattern = regexp.MustCompile(`{{([A-Z0-9_]+)}}`)
 	runWorkflowVerifyWorkspaceFunc  = func(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return runWorkflowVerifyWorkspaceContext(ctx, args, stdout, stderr)

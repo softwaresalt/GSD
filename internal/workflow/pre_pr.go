@@ -19,9 +19,9 @@ import (
 
 	"github.com/softwaresalt/GSD/internal/backlogroot"
 	"github.com/softwaresalt/GSD/internal/docsonlycheck"
-	"github.com/softwaresalt/GSD/internal/ops"
 	"github.com/softwaresalt/GSD/internal/preprci"
 	"github.com/softwaresalt/GSD/internal/review"
+	"github.com/softwaresalt/GSD/internal/safefs"
 )
 
 func RunPrePR(args []string, stdout, stderr io.Writer) (exitCode int) {
@@ -765,7 +765,7 @@ func workflowGitBlobAt(
 }
 
 func workflowWorkingTreeFrontmatterBlob(workspace, rel string) ([]byte, error) {
-	abs, err := ops.ResolveContainedPath(workspace, rel)
+	abs, err := safefs.ResolveContainedPath(workspace, rel)
 	if err != nil {
 		return nil, err
 	}

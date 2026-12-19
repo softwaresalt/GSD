@@ -8,8 +8,8 @@ import (
 	"path/filepath"
 	"unicode/utf8"
 
-	"github.com/softwaresalt/GSD/internal/ops"
 	"github.com/softwaresalt/GSD/internal/outputshape"
+	"github.com/softwaresalt/GSD/internal/safefs"
 	"github.com/softwaresalt/GSD/internal/toon"
 )
 
@@ -138,7 +138,7 @@ func writeWorkflowTaskArtifacts(workspace, taskID string, digest any, receipt wo
 		return fmt.Errorf("verify task digest: %w", err)
 	}
 	digestPath := filepath.Join(workspace, ".gsd", "runtime", "task-digests", taskID+".toon")
-	if err := ops.AtomicWriteFile(digestPath, append(encoded, '\n'), 0o600); err != nil {
+	if err := safefs.AtomicWriteFile(digestPath, append(encoded, '\n'), 0o600); err != nil {
 		return err
 	}
 	return writeWorkflowJSON(workspace, filepath.Join(".gsd", "runtime", "receipts", "tasks", taskID+".json"), receipt)
@@ -150,18 +150,18 @@ func writeWorkflowJSON(workspace, rel string, value any) error {
 		return err
 	}
 	raw = append(raw, '\n')
-	resolved, err := ops.ResolveContainedPath(workspace, rel)
+	resolved, err := safefs.ResolveContainedPath(workspace, rel)
 	if err != nil {
 		return err
 	}
 	if err := os.MkdirAll(filepath.Dir(resolved), 0o700); err != nil {
 		return err
 	}
-	return ops.AtomicWriteFile(resolved, raw, 0o600)
+	return safefs.AtomicWriteFile(resolved, raw, 0o600)
 }
 
 func readWorkflowJSON(workspace, rel string, value any) error {
-	raw, _, err := ops.ReadContainedReviewFile(workspace, rel, workflowReadLimit)
+	raw, _, err := safefs.ReadContainedReviewFile(workspace, rel, workflowReadLimit)
 	if err != nil {
 		return err
 	}
@@ -172,14 +172,14 @@ func readWorkflowJSON(workspace, rel string, value any) error {
 }
 
 func readWorkflowBoundedReceiptJSON(workspace, rel string, value any) error {
-	raw, _, err := ops.ReadContainedReviewFile(workspace, rel, workflowReceiptMaxBytes)
+	raw, _, err := safefs.ReadContainedReviewFile(workspace, rel, workflowReceiptMaxBytes)
 	if err != nil {
 		return err
 	}
-	parsed := ops.ParseBoundedJSON(
+	parsed := safefs.ParseBoundedJSON(
 		raw,
 		rel,
-		ops.BoundedLimits{
+		safefs.BoundedLimits{
 			MaxBytes: workflowReceiptMaxBytes,
 			MaxDepth: workflowReceiptMaxDepth,
 		},
@@ -206,7 +206,7 @@ func AppendJSONL(workspace, rel string, value any) error {
 	if err != nil {
 		return err
 	}
-	resolved, err := ops.ResolveContainedPath(workspace, rel)
+	resolved, err := safefs.ResolveContainedPath(workspace, rel)
 	if err != nil {
 		return err
 	}
@@ -222,7 +222,7 @@ func AppendJSONL(workspace, rel string, value any) error {
 	if err != nil {
 		return err
 	}
-	if err := ops.InspectRegularSingleLinkFile(file); err != nil {
+	if err := safefs.InspectRegularSingleLinkFile(file); err != nil {
 		_ = file.Close()
 		return err
 	}

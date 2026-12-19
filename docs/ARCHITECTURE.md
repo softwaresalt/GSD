@@ -93,15 +93,18 @@ package.
 Dependency direction:
 
 ```text
-cli, gates, workflow, review, shipmentclose, checkpoint, ...
-                         |
-                         v
-                   internal/ops
-                    /         \
-                   v           v
-         internal/procexec -> internal/safefs -> internal/backlogroot (leaf)
-         (fixed-argv exec)    (containment, locks, standard library, x/sys
-                               atomic write, CAS)
+remaining ops consumers
+(contracts plus compatibility-facade selectors)
+                  |
+                  v
+            internal/ops
+             /       \
+            v         v
+  internal/procexec -> internal/safefs -> internal/backlogroot (leaf)
+  (fixed-argv exec)    (containment, locks, atomic write, CAS)
+
+migrated facade-only consumers ----------------> internal/procexec
+                                                and/or internal/safefs
 ```
 
 `internal/safefs` imports only the standard library, `golang.org/x/sys`, and the
@@ -115,12 +118,41 @@ the same values as in `internal/safefs`, so `errors.Is` and `errors.As` behave
 identically through either import path. New code should import `internal/safefs`
 directly; the facade is a compatibility surface, not a second implementation.
 
+The facade-only batch-1 consumers `internal/backlogexec`, `internal/bundle`,
+`internal/docsonlycheck`, `internal/outputshape`, `internal/preprci`,
+`internal/reviewescape`, `internal/shipmentclose`, `internal/testgraph`,
+`internal/tokenomics`, `internal/version`, and `internal/workflow` now import
+`internal/safefs` and/or `internal/procexec` directly and no longer import
+`internal/ops`.
+
 The fixed-argv subprocess executor now lives in `internal/procexec`; the
 verification runner and sleep-inhibition implementation remain in `internal/ops`.
 Existing callers keep compiling through the thin `internal/ops/exec_compat.go`
 facade, which aliases types and the shared output-limit constant, preserves the
 same sentinel values, and delegates `ExecFixedArgv`. Like `safefs_compat.go`, this
 facade is a compatibility surface to remove incrementally as callers migrate.
+
+Packages outside `internal/ops` that still use its compatibility facades are:
+
+| Package | Remaining facade owner(s) |
+|---|---|
+| `internal/checkpoint` | `safefs`, `procexec` |
+| `internal/cli` | `safefs`, `procexec` |
+| `internal/deploy` | `safefs`, `procexec` |
+| `internal/detectors/art` | `safefs` |
+| `internal/detectors/doc` | `safefs`, `procexec` |
+| `internal/detectors/par` | `safefs` |
+| `internal/eval/benchmark` | `safefs`, `procexec` |
+| `internal/gates` | `safefs`, `procexec` |
+| `internal/gitops` | `safefs`, `procexec` |
+| `internal/review` | `safefs`, `procexec` |
+| `internal/session` | `safefs`, `procexec` |
+| `internal/telemetry` | `safefs` |
+| `internal/verifyworkspace` | `safefs`, `procexec` |
+
+The compatibility facade files are deleted when this remaining-selector list is
+empty.
+
 `internal/safefs` still carries `IsProcessAlive` and `FindDescendantPIDs` for
 lock recovery and the question of their final owner remains open.
 

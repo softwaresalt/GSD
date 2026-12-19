@@ -11,7 +11,7 @@ import (
 
 	"github.com/softwaresalt/GSD/internal/backlogroot"
 	"github.com/softwaresalt/GSD/internal/gates"
-	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/procexec"
 )
 
 const (
@@ -143,7 +143,7 @@ func anyStrings(value any) []string {
 
 // This function never invokes the shipment command. Each write to the evidence
 // file advances the cursor only after the Backlogit postcondition was verified.
-func finishNativeDispositions(ctx context.Context, opts RunCascadeCloseOptions, root, evPath string, record map[string]any, p *nativeDispositionProgress, run func(context.Context, ops.ExecSpec) (ops.ExecResult, error)) CascadeCloseOutcome {
+func finishNativeDispositions(ctx context.Context, opts RunCascadeCloseOptions, root, evPath string, record map[string]any, p *nativeDispositionProgress, run func(context.Context, procexec.ExecSpec) (procexec.ExecResult, error)) CascadeCloseOutcome {
 	jDir := JournalDir(opts.Workspace, opts.ShipmentID, opts.FeatureID)
 	failed := func(err error) CascadeCloseOutcome {
 		message := shapeCloseBundleOutput("linked dispositions pending: "+Redact(err.Error()), opts.Workspace)
@@ -246,12 +246,12 @@ func finishNativeDispositions(ctx context.Context, opts RunCascadeCloseOptions, 
 				return failed(err)
 			}
 			single := gates.DispositionPlanResult{ShipmentID: opts.ShipmentID, Entries: []gates.DeliberationDispositionEntry{entry}}
-			checkedRun := func(ctx context.Context, spec ops.ExecSpec) (ops.ExecResult, error) {
+			checkedRun := func(ctx context.Context, spec procexec.ExecSpec) (procexec.ExecResult, error) {
 				if _, err := verifyDispositionBaseline(ctx, root, p.Effects, p.BaselineSHA, entry.DeliberationID, before, cache); err != nil {
-					return ops.ExecResult{}, err
+					return procexec.ExecResult{}, err
 				}
 				if err := checkStash(); err != nil {
-					return ops.ExecResult{}, err
+					return procexec.ExecResult{}, err
 				}
 				cache.invalidate()
 				result, runErr := run(ctx, spec)
@@ -570,7 +570,7 @@ func resumeNativeDispositions(ctx context.Context, opts CloseBundleOptions, evPa
 	defer cancel()
 	run := opts.Exec
 	if run == nil {
-		run = ops.ExecFixedArgv
+		run = procexec.ExecFixedArgv
 	}
 	return finishNativeDispositions(ctx, RunCascadeCloseOptions{
 		Workspace: opts.Workspace, ShipmentID: opts.ShipmentID, FeatureID: opts.FeatureID, MergeSHA: opts.MergeSHA,

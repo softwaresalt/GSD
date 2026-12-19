@@ -18,9 +18,9 @@ import (
 	"github.com/softwaresalt/GSD/internal/backlogexec"
 	"github.com/softwaresalt/GSD/internal/backlogroot"
 	"github.com/softwaresalt/GSD/internal/gates"
-	"github.com/softwaresalt/GSD/internal/ops"
 	"github.com/softwaresalt/GSD/internal/preprci"
 	"github.com/softwaresalt/GSD/internal/review"
+	"github.com/softwaresalt/GSD/internal/safefs"
 	"github.com/softwaresalt/GSD/internal/verifyworkspace"
 	"github.com/softwaresalt/GSD/internal/version"
 )
@@ -366,7 +366,7 @@ func isWorkflowIgnoredBacklogitBinary(workspace, rel string) (bool, error) {
 	if (name != "backlogit" && name != "backlogit.exe") || !slices.Contains(backlogroot.CandidateNames, path.Dir(rel)) {
 		return false, nil
 	}
-	abs, err := ops.ResolveContainedPath(workspace, rel)
+	abs, err := safefs.ResolveContainedPath(workspace, rel)
 	if err != nil {
 		return false, err
 	}
@@ -401,7 +401,7 @@ func isWorkflowRootIgnoredRuntimeArtifact(workspace, rel string) (bool, error) {
 	if !knownArtifact {
 		return false, nil
 	}
-	abs, err := ops.ResolveContainedPath(workspace, rel)
+	abs, err := safefs.ResolveContainedPath(workspace, rel)
 	if err != nil {
 		return false, fmt.Errorf("resolve %s: %w", rel, err)
 	}
@@ -483,7 +483,7 @@ func inspectWorkflowIgnoredSourceMarker(workspace, rel string) error {
 	if workflowIsKnownSourceExtension(path.Ext(strings.ToLower(rel))) {
 		return fmt.Errorf("code-relevant working tree is dirty: %s", rel)
 	}
-	parent, err := ops.ResolveContainedPath(workspace, filepath.FromSlash(path.Dir(rel)))
+	parent, err := safefs.ResolveContainedPath(workspace, filepath.FromSlash(path.Dir(rel)))
 	if err != nil {
 		return fmt.Errorf("resolve ignored runtime path %s: %w", rel, err)
 	}

@@ -16,7 +16,8 @@ import (
 	"strings"
 
 	"github.com/softwaresalt/GSD/internal/gates"
-	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/procexec"
+	"github.com/softwaresalt/GSD/internal/safefs"
 )
 
 const EscapeSchemaVersion = "1.0.0"
@@ -53,7 +54,7 @@ type HarvestSummary struct {
 }
 
 func indexPath(workspace string) (string, error) {
-	return ops.ResolveContainedPath(workspace, filepath.FromSlash(".gsd/continuous-learning/pr-escapes.json"))
+	return safefs.ResolveContainedPath(workspace, filepath.FromSlash(".gsd/continuous-learning/pr-escapes.json"))
 }
 
 func HarvestPREscapes(ctx context.Context, opts HarvestOptions) (EscapeIndex, HarvestSummary, error) {
@@ -68,7 +69,7 @@ func HarvestPREscapes(ctx context.Context, opts HarvestOptions) (EscapeIndex, Ha
 	if err != nil {
 		return EscapeIndex{}, HarvestSummary{}, err
 	}
-	parsed := ops.ParseBoundedJSON(raw, opts.InputJSON, ops.BoundedLimits{MaxBytes: 8 << 20, MaxDepth: 64})
+	parsed := safefs.ParseBoundedJSON(raw, opts.InputJSON, safefs.BoundedLimits{MaxBytes: 8 << 20, MaxDepth: 64})
 	if parsed.Quarantine != nil {
 		return EscapeIndex{}, HarvestSummary{}, fmt.Errorf("harvest JSON quarantined: %s", parsed.Quarantine.Reason)
 	}
@@ -101,7 +102,7 @@ func HarvestPREscapes(ctx context.Context, opts HarvestOptions) (EscapeIndex, Ha
 
 func harvestInput(ctx context.Context, opts HarvestOptions) ([]byte, error) {
 	if opts.InputJSON != "" {
-		data, _, err := ops.ReadContainedReviewFile(opts.Workspace, opts.InputJSON, 8<<20)
+		data, _, err := safefs.ReadContainedReviewFile(opts.Workspace, opts.InputJSON, 8<<20)
 		return data, err
 	}
 	gh := opts.GHPath
@@ -113,7 +114,7 @@ func harvestInput(ctx context.Context, opts HarvestOptions) ([]byte, error) {
 	}
 	query := `query($owner:String!,$repo:String!,$pr:Int!){repository(owner:$owner,name:$repo){pullRequest(number:$pr){reviewThreads(first:100){nodes{comments(first:100){nodes{id databaseId body path author{__typename login}}}}}reviews(last:100){nodes{id databaseId body state author{__typename login}}}comments(last:100){nodes{id databaseId body author{__typename login} authorAssociation}}}}}`
 	owner, repo, _ := strings.Cut(opts.Repo, "/")
-	result, err := ops.ExecFixedArgv(ctx, ops.ExecSpec{
+	result, err := procexec.ExecFixedArgv(ctx, procexec.ExecSpec{
 		Allowlist: []string{"gh"}, Argv: []string{gh, "api", "graphql", "-f", "query=" + query, "-f", "owner=" + owner, "-f", "repo=" + repo, "-F", "pr=" + strconv.Itoa(opts.PRNumber)},
 		Dir: opts.Workspace, Env: gates.SanitizedGitEnv(), WorkspaceRoot: opts.Workspace,
 	})
@@ -123,7 +124,7 @@ func harvestInput(ctx context.Context, opts HarvestOptions) ([]byte, error) {
 	if result.ExitCode != 0 {
 		return nil, fmt.Errorf("gh api: %s", strings.TrimSpace(string(result.Stderr)))
 	}
-	parsed := ops.ParseBoundedJSON(result.Stdout, "graphql harvest", ops.BoundedLimits{MaxBytes: 8 << 20, MaxDepth: 64})
+	parsed := safefs.ParseBoundedJSON(result.Stdout, "graphql harvest", safefs.BoundedLimits{MaxBytes: 8 << 20, MaxDepth: 64})
 	if parsed.Quarantine != nil {
 		return nil, fmt.Errorf("harvest GraphQL response quarantined: %s", parsed.Quarantine.Reason)
 	}
@@ -311,7 +312,7 @@ func enrichDispositionPermissions(ctx context.Context, opts HarvestOptions, gh, 
 		}
 	})
 	for login := range lookups {
-		result, err := ops.ExecFixedArgv(ctx, ops.ExecSpec{
+		result, err := procexec.ExecFixedArgv(ctx, procexec.ExecSpec{
 			Allowlist: []string{"gh"},
 			Argv:      []string{gh, "api", fmt.Sprintf("repos/%s/%s/collaborators/%s/permission", owner, repo, url.PathEscape(login))},
 			Dir:       opts.Workspace, Env: gates.SanitizedGitEnv(), WorkspaceRoot: opts.Workspace,

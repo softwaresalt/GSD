@@ -10,8 +10,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/softwaresalt/GSD/internal/ops"
 	"github.com/softwaresalt/GSD/internal/outputshape"
+	"github.com/softwaresalt/GSD/internal/safefs"
 )
 
 type EscapePromptSlice struct {
@@ -32,14 +32,14 @@ type GraduationProposal struct {
 }
 
 func ReadEscapeIndex(workspace string) (EscapeIndex, error) {
-	raw, _, err := ops.ReadContainedReviewFile(workspace, filepath.FromSlash(".gsd/continuous-learning/pr-escapes.json"), 8<<20)
+	raw, _, err := safefs.ReadContainedReviewFile(workspace, filepath.FromSlash(".gsd/continuous-learning/pr-escapes.json"), 8<<20)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return EscapeIndex{SchemaVersion: EscapeSchemaVersion}, nil
 		}
 		return EscapeIndex{}, err
 	}
-	parsed := ops.ParseBoundedJSON(raw, "pr-escapes.json", ops.BoundedLimits{MaxBytes: 8 << 20, MaxDepth: 32})
+	parsed := safefs.ParseBoundedJSON(raw, "pr-escapes.json", safefs.BoundedLimits{MaxBytes: 8 << 20, MaxDepth: 32})
 	if parsed.Quarantine != nil {
 		return EscapeIndex{}, fmt.Errorf("escape index quarantined: %s", parsed.Quarantine.Reason)
 	}
@@ -207,5 +207,5 @@ func writeIndex(path string, index EscapeIndex) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	return ops.AtomicWriteFile(path, data, 0o600)
+	return safefs.AtomicWriteFile(path, data, 0o600)
 }

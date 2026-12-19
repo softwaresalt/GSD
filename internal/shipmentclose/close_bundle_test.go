@@ -16,7 +16,7 @@ import (
 
 	"github.com/softwaresalt/GSD/internal/backlogexec"
 	"github.com/softwaresalt/GSD/internal/gates"
-	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/procexec"
 )
 
 func TestCloseBundleRequiresExplicitCascadeApproval(t *testing.T) {
@@ -169,9 +169,9 @@ func TestCloseBundleDryRunDoesNotMutate(t *testing.T) {
 		SelectClosePath: func(gates.CascadeEligibilityResult) gates.ClosePathSelection {
 			return gates.ClosePathSelection{SelectedClosePath: gates.ClosePathCascade}
 		},
-		Exec: func(context.Context, ops.ExecSpec) (ops.ExecResult, error) {
+		Exec: func(context.Context, procexec.ExecSpec) (procexec.ExecResult, error) {
 			t.Fatal("dry-run attempted a backlog mutation")
-			return ops.ExecResult{}, os.ErrInvalid
+			return procexec.ExecResult{}, os.ErrInvalid
 		},
 		SessionTransitionFunc: func(context.Context) error {
 			t.Fatal("dry-run attempted to transition the session")
@@ -210,9 +210,9 @@ func TestSafeCloseVerifyAfterEachHaltsOnDrift(t *testing.T) {
 			ManifestItemIDs: []string{"242.001-T", "242.002-T"},
 		},
 		VerifyBinary: func(string, string) error { return nil },
-		Exec: func(_ context.Context, spec ops.ExecSpec) (ops.ExecResult, error) {
+		Exec: func(_ context.Context, spec procexec.ExecSpec) (procexec.ExecResult, error) {
 			execCount++
-			return ops.ExecResult{ExitCode: 0}, nil
+			return procexec.ExecResult{ExitCode: 0}, nil
 		},
 		VerifyAfterEach: func(int) error {
 			return os.ErrInvalid
@@ -668,7 +668,7 @@ func TestSafeCloseRecoversDurableCompleteTransitionWithStaleJournal(t *testing.T
 					ShipmentID: "242-S", ManifestItemIDs: []string{"242.001-T"},
 				},
 				VerifyBinary: func(string, string) error { return nil },
-				Exec: func(ctx context.Context, spec ops.ExecSpec) (ops.ExecResult, error) {
+				Exec: func(ctx context.Context, spec procexec.ExecSpec) (procexec.ExecResult, error) {
 					execCount++
 					return safeExec(ctx, spec)
 				},
@@ -748,7 +748,7 @@ func TestVerifyArchiveDeletionBoundDetectsIndexAndWorktreeDeletions(t *testing.T
 		t.Fatal(err)
 	}
 
-	err := verifyArchiveDeletionBound(context.Background(), ops.ExecFixedArgv, workspace)
+	err := verifyArchiveDeletionBound(context.Background(), procexec.ExecFixedArgv, workspace)
 	if err == nil {
 		t.Fatal("archive deletion check passed with staged and unstaged tracked deletions")
 	}
@@ -807,12 +807,12 @@ func closeTestGit(t *testing.T, workspace string, args ...string) {
 func closeTestGitOutput(t *testing.T, workspace string, args ...string) string {
 	t.Helper()
 	argv := append([]string{"git"}, args...)
-	result, err := ops.ExecFixedArgv(context.Background(), ops.ExecSpec{
+	result, err := procexec.ExecFixedArgv(context.Background(), procexec.ExecSpec{
 		Allowlist:      []string{"git"},
 		Argv:           argv,
 		Dir:            workspace,
 		Env:            gates.SanitizedGitEnv(),
-		MaxOutputBytes: ops.DefaultMaxExecOutputBytes,
+		MaxOutputBytes: procexec.DefaultMaxExecOutputBytes,
 		WorkspaceRoot:  workspace,
 	})
 	if err != nil || result.ExitCode != 0 {
@@ -821,31 +821,31 @@ func closeTestGitOutput(t *testing.T, workspace string, args ...string) string {
 	return string(result.Stdout)
 }
 
-func closeTestSafeExec(t *testing.T, workspace string) func(context.Context, ops.ExecSpec) (ops.ExecResult, error) {
+func closeTestSafeExec(t *testing.T, workspace string) func(context.Context, procexec.ExecSpec) (procexec.ExecResult, error) {
 	t.Helper()
-	return func(_ context.Context, spec ops.ExecSpec) (ops.ExecResult, error) {
+	return func(_ context.Context, spec procexec.ExecSpec) (procexec.ExecResult, error) {
 		argv := spec.Argv
 		if len(argv) == 0 {
-			return ops.ExecResult{ExitCode: 2}, errors.New("empty argv")
+			return procexec.ExecResult{ExitCode: 2}, errors.New("empty argv")
 		}
 		if argv[0] == "git" {
-			return ops.ExecResult{ExitCode: 0}, nil
+			return procexec.ExecResult{ExitCode: 0}, nil
 		}
 		if len(argv) < 3 || argv[1] != "archive" && argv[1] != "move" {
-			return ops.ExecResult{ExitCode: 2}, fmt.Errorf("unexpected close argv %q", argv)
+			return procexec.ExecResult{ExitCode: 2}, fmt.Errorf("unexpected close argv %q", argv)
 		}
 		switch argv[1] {
 		case "move":
 			path := filepath.Join(workspace, ".backlogit", "queue", argv[2]+".md")
 			if err := closeTestSetFrontmatter(path, "status", argv[len(argv)-1], ""); err != nil {
-				return ops.ExecResult{ExitCode: 1}, err
+				return procexec.ExecResult{ExitCode: 1}, err
 			}
 		case "archive":
 			id := argv[2]
 			queuePath := filepath.Join(workspace, ".backlogit", "queue", id+".md")
 			archiveDir := filepath.Join(workspace, ".backlogit", "archive")
 			if err := os.MkdirAll(archiveDir, 0o755); err != nil {
-				return ops.ExecResult{ExitCode: 1}, err
+				return procexec.ExecResult{ExitCode: 1}, err
 			}
 			status := "archived"
 			archivedStatus := ""
@@ -854,13 +854,13 @@ func closeTestSafeExec(t *testing.T, workspace string) func(context.Context, ops
 				archivedStatus = "shipped"
 			}
 			if err := closeTestSetFrontmatter(queuePath, "status", status, archivedStatus); err != nil {
-				return ops.ExecResult{ExitCode: 1}, err
+				return procexec.ExecResult{ExitCode: 1}, err
 			}
 			if err := os.Rename(queuePath, filepath.Join(archiveDir, id+".md")); err != nil {
-				return ops.ExecResult{ExitCode: 1}, err
+				return procexec.ExecResult{ExitCode: 1}, err
 			}
 		}
-		return ops.ExecResult{ExitCode: 0}, nil
+		return procexec.ExecResult{ExitCode: 0}, nil
 	}
 }
 
@@ -908,13 +908,13 @@ func TestUnapprovedEligibleCascadeReturnsNonmutatingApprovalRequired(t *testing.
 			workspace := t.TempDir()
 			prepareCloseAdmissionWorkspace(t, workspace, []string{"242.001-T"})
 			var mutations []string
-			exec := func(_ context.Context, spec ops.ExecSpec) (ops.ExecResult, error) {
+			exec := func(_ context.Context, spec procexec.ExecSpec) (procexec.ExecResult, error) {
 				if len(spec.Argv) > 1 && spec.Argv[1] == "version" {
 					payload := fmt.Sprintf(`{"version":%q,"commit":%q}`, backlogexec.CloseVersion, backlogexec.CloseCommit)
-					return ops.ExecResult{Stdout: []byte(payload)}, nil
+					return procexec.ExecResult{Stdout: []byte(payload)}, nil
 				}
 				mutations = append(mutations, strings.Join(spec.Argv, " "))
-				return ops.ExecResult{ExitCode: 2}, errors.New("unapproved close reached the engine")
+				return procexec.ExecResult{ExitCode: 2}, errors.New("unapproved close reached the engine")
 			}
 			out := RunCloseBundle(context.Background(), CloseBundleOptions{
 				Workspace: workspace, ShipmentID: "242-S", FeatureID: "242-F", MergeSHA: strings.Repeat("a", 40),
@@ -971,13 +971,13 @@ func TestCloseBundleRefusesAnUncertifiedExecutableBeforeAnyMutation(t *testing.T
 			workspace := t.TempDir()
 			prepareCloseAdmissionWorkspace(t, workspace, []string{"242.001-T"})
 			var mutations []string
-			exec := func(_ context.Context, spec ops.ExecSpec) (ops.ExecResult, error) {
+			exec := func(_ context.Context, spec procexec.ExecSpec) (procexec.ExecResult, error) {
 				if len(spec.Argv) > 1 && spec.Argv[1] == "version" {
 					stdout, err := tt.version()
-					return ops.ExecResult{Stdout: stdout}, err
+					return procexec.ExecResult{Stdout: stdout}, err
 				}
 				mutations = append(mutations, strings.Join(spec.Argv, " "))
-				return ops.ExecResult{ExitCode: 2}, errors.New("uncertified engine reached")
+				return procexec.ExecResult{ExitCode: 2}, errors.New("uncertified engine reached")
 			}
 			out := RunCloseBundle(context.Background(), CloseBundleOptions{
 				Workspace: workspace, ShipmentID: "242-S", FeatureID: "242-F", MergeSHA: strings.Repeat("a", 40),

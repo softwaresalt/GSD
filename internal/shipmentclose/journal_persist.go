@@ -17,13 +17,13 @@ import (
 	"unicode/utf8"
 
 	"github.com/softwaresalt/GSD/internal/backlogroot"
-	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/safefs"
 )
 
 // NormalizeCloseJSONBytes normalizes serialized close JSON bytes for targetPath
-// using ops.NormalizeManagedTextBytesForPath.
+// using safefs.NormalizeManagedTextBytesForPath.
 func NormalizeCloseJSONBytes(targetPath string, data []byte) []byte {
-	return ops.NormalizeManagedTextBytesForPath(targetPath, data)
+	return safefs.NormalizeManagedTextBytesForPath(targetPath, data)
 }
 
 // Constants for journal and persistence.

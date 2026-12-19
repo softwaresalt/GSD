@@ -14,7 +14,8 @@ import (
 
 	"github.com/softwaresalt/GSD/internal/backlogroot"
 	"github.com/softwaresalt/GSD/internal/gates"
-	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/procexec"
+	"github.com/softwaresalt/GSD/internal/safefs"
 	"github.com/softwaresalt/GSD/internal/session"
 )
 
@@ -114,7 +115,7 @@ func workflowResolveHeadAndTree(ctx context.Context, workspace string) (string, 
 
 func workflowGitOutput(ctx context.Context, workspace string, args ...string) (string, error) {
 	argv := append([]string{"git"}, args...)
-	result, err := workflowExecFixedArgv(ctx, ops.ExecSpec{
+	result, err := workflowExecFixedArgv(ctx, procexec.ExecSpec{
 		Allowlist: []string{"git"}, Argv: argv, Dir: workspace, Env: gates.SanitizedGitEnv(),
 		MaxOutputBytes: 4 << 20, WorkspaceRoot: workspace,
 	})
@@ -205,7 +206,7 @@ func workflowMarkdownFrontmatter(raw []byte) ([]byte, error) {
 
 func workflowGitOutputBytes(ctx context.Context, workspace string, args ...string) ([]byte, error) {
 	argv := append([]string{"git"}, args...)
-	result, err := workflowExecFixedArgv(ctx, ops.ExecSpec{
+	result, err := workflowExecFixedArgv(ctx, procexec.ExecSpec{
 		Allowlist: []string{"git"}, Argv: argv, Dir: workspace, Env: gates.SanitizedGitEnv(),
 		MaxOutputBytes: workflowReadLimit, WorkspaceRoot: workspace,
 	})
@@ -326,7 +327,7 @@ func computeOwnedPathsDigestContext(
 }
 
 func SessionEnforcement(workspace string) (bool, error) {
-	raw, _, err := ops.ReadContainedReviewFile(workspace, filepath.Join(".gsd", "config.yaml"), 1<<20)
+	raw, _, err := safefs.ReadContainedReviewFile(workspace, filepath.Join(".gsd", "config.yaml"), 1<<20)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return false, nil
