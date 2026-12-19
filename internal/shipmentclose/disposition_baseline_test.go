@@ -1,6 +1,8 @@
 package shipmentclose
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -39,7 +41,7 @@ func TestDispositionBaselineBindsProtectedRecordsAndAllowlistsEngineRuntimeWrite
 			t.Fatal(err)
 		}
 	}
-	files, err := captureDispositionBaseline(t.Context(), root, []string{"050-S"})
+	files, err := captureDispositionBaseline(t.Context(), root, []string{"050-S"}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,7 +64,7 @@ func TestDispositionBaselineAllowlistsOnlyTheEngineBootstrapBinary(t *testing.T)
 	if err := os.WriteFile(filepath.Join(root, "backlogit"), append([]byte("\x7fELF"), make([]byte, maxBaselineFileBytes)...), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	files, err := captureDispositionBaseline(t.Context(), root, nil)
+	files, err := captureDispositionBaseline(t.Context(), root, nil, "")
 	if err != nil {
 		t.Fatalf("ELF bootstrap copy beside the backlog data must not be a protected record: %v", err)
 	}
@@ -75,10 +77,54 @@ func TestDispositionBaselineAllowlistsOnlyTheEngineBootstrapBinary(t *testing.T)
 		if err := os.WriteFile(filepath.Join(other, name), []byte(content), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		files, err := captureDispositionBaseline(t.Context(), other, nil)
+		files, err := captureDispositionBaseline(t.Context(), other, nil, "")
 		if err != nil || files[name] == "" {
 			t.Errorf("%s with unrecognized contents must stay a protected record: %v, %v", name, files, err)
 		}
+	}
+}
+
+func TestDispositionBaselineAllowlistsTheBootstrapCopyOfThePinnedExecutable(t *testing.T) {
+	// A pinned build other than the published Windows one, larger than a protected record may be.
+	pinnedBytes := append([]byte("another admitted build"), make([]byte, maxBaselineFileBytes+1)...)
+	sum := sha256.Sum256(pinnedBytes)
+	pinned := hex.EncodeToString(sum[:])
+
+	for _, name := range []string{"backlogit", "backlogit.exe"} {
+		root := t.TempDir()
+		if err := os.WriteFile(filepath.Join(root, name), pinnedBytes, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		files, err := captureDispositionBaseline(t.Context(), root, nil, pinned)
+		if err != nil {
+			t.Fatalf("%s equal to the pinned executable must not be a protected record: %v", name, err)
+		}
+		if _, bound := files[name]; bound {
+			t.Errorf("%s equal to the pinned executable must be allowlisted, not bound", name)
+		}
+
+		other := t.TempDir()
+		if err := os.WriteFile(filepath.Join(other, name), []byte("some other bytes"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if files, err := captureDispositionBaseline(t.Context(), other, nil, pinned); err != nil || files[name] == "" {
+			t.Errorf("%s with a different digest must stay a protected record: %v, %v", name, files, err)
+		}
+		if _, err := captureDispositionBaseline(t.Context(), root, nil, ""); err == nil || !strings.Contains(err.Error(), "BACKLOG_SIZE_UNSUPPORTED") {
+			t.Errorf("%s without a pinned digest must stay a protected record: %v", name, err)
+		}
+	}
+
+	nested := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(nested, "archive"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(nested, "archive", "backlogit.exe"), []byte("pinned"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pinnedSum := sha256.Sum256([]byte("pinned"))
+	if files, err := captureDispositionBaseline(t.Context(), nested, nil, hex.EncodeToString(pinnedSum[:])); err != nil || files["archive/backlogit.exe"] == "" {
+		t.Errorf("only a root-level bootstrap copy is allowlisted: %v, %v", files, err)
 	}
 }
 
@@ -102,7 +148,7 @@ func TestBaselineCaptureCostFitsTheSupportedBacklogMaximum(t *testing.T) {
 		best := time.Duration(1<<63 - 1)
 		for i := 0; i < 2; i++ {
 			started := time.Now()
-			if _, err := captureDispositionBaseline(t.Context(), root, nil); err != nil {
+			if _, err := captureDispositionBaseline(t.Context(), root, nil, ""); err != nil {
 				t.Fatal(err)
 			}
 			if elapsed := time.Since(started); elapsed < best {
@@ -152,11 +198,11 @@ func TestPreflightRefusesMoreDispositionsThanTheBudgetSupports(t *testing.T) {
 	for i := range plan.Entries {
 		plan.Entries[i] = gates.DeliberationDispositionEntry{DeliberationID: fmt.Sprintf("%03d-DL", i+1), Action: "transition_and_archive"}
 	}
-	if _, err := preflightNativeDispositions(t.Context(), root, plan, nil); err == nil || !strings.Contains(err.Error(), "BACKLOG_SIZE_UNSUPPORTED") {
+	if _, err := preflightNativeDispositions(t.Context(), root, plan, nil, ""); err == nil || !strings.Contains(err.Error(), "BACKLOG_SIZE_UNSUPPORTED") {
 		t.Fatalf("too many dispositions were admitted: %v", err)
 	}
 	plan.Entries = plan.Entries[:maxNativeDispositionCandidates]
-	if _, err := preflightNativeDispositions(t.Context(), root, plan, nil); err != nil {
+	if _, err := preflightNativeDispositions(t.Context(), root, plan, nil, ""); err != nil {
 		t.Fatalf("the supported number of dispositions was refused: %v", err)
 	}
 }
@@ -189,7 +235,7 @@ func TestPreflightRefusesOversizedDispositionEvidence(t *testing.T) {
 			DeliberationID: fmt.Sprintf("%03d-DL", i+1), Action: "transition_and_archive", Reason: strings.Repeat("d", 1024),
 		}
 	}
-	if _, err := preflightNativeDispositions(t.Context(), root, plan, nil); err == nil || !strings.Contains(err.Error(), "evidence budget") {
+	if _, err := preflightNativeDispositions(t.Context(), root, plan, nil, ""); err == nil || !strings.Contains(err.Error(), "evidence budget") {
 		t.Fatalf("oversized disposition proof was admitted: %v", err)
 	}
 	if planBudget := nativeDispositionBudget(plan); planBudget != maxNativeDispositionSeconds*time.Second {

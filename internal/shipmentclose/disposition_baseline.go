@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/softwaresalt/GSD/internal/backlogexec"
@@ -65,7 +66,7 @@ func nativeDispositionBudget(plan gates.DispositionPlanResult) time.Duration {
 	return time.Duration(seconds) * time.Second
 }
 
-func preflightNativeDispositions(ctx context.Context, root string, plan gates.DispositionPlanResult, members []string) (nativePreflight, error) {
+func preflightNativeDispositions(ctx context.Context, root string, plan gates.DispositionPlanResult, members []string, pinnedSHA string) (nativePreflight, error) {
 	// Reserve room for the durable progress and final disposition result.
 	// The artifact set contributes only a fixed-size digest to the evidence.
 	encoded, err := json.MarshalIndent(plan, "", "  ")
@@ -86,7 +87,7 @@ func preflightNativeDispositions(ctx context.Context, root string, plan gates.Di
 		return nativePreflight{}, backlogSizeUnsupported("%d linked deliberations need a disposition; the supported maximum is %d", candidates, maxNativeDispositionCandidates)
 	}
 	effects := nativeEffectIDs(plan, members)
-	files, err := captureDispositionBaseline(ctx, root, effects)
+	files, err := captureDispositionBaseline(ctx, root, effects, pinnedSHA)
 	if err != nil {
 		return nativePreflight{}, err
 	}
@@ -145,7 +146,7 @@ func backlogSizeUnsupported(format string, args ...any) error {
 }
 
 // captureDispositionBaseline binds every protected file under the backlog root to its digest.
-func captureDispositionBaseline(ctx context.Context, root string, effects []string) (map[string]string, error) {
+func captureDispositionBaseline(ctx context.Context, root string, effects []string, pinnedSHA string) (map[string]string, error) {
 	type pending struct {
 		rel  string
 		size int64
@@ -188,7 +189,7 @@ func captureDispositionBaseline(ctx context.Context, root string, effects []stri
 			return err
 		}
 		if info.Mode().IsRegular() {
-			bootstrap, err := isEngineBootstrapBinary(path, rel)
+			bootstrap, err := isEngineBootstrapBinary(path, rel, pinnedSHA)
 			if err != nil {
 				return err
 			}
@@ -229,22 +230,17 @@ func captureDispositionBaseline(ctx context.Context, root string, effects []stri
 	return files, nil
 }
 
-// isEngineBootstrapBinary recognizes the copy of the engine that the published Backlogit build installs
-// beside its data at init: the certified Windows build by digest, the Linux build by its ELF header. It is an
-// executable, not a protected record, and exceeds the per-record size bound.
-func isEngineBootstrapBinary(path, rel string) (bool, error) {
+// isEngineBootstrapBinary recognizes the copy of the engine that Backlogit installs beside its data at init:
+// the workspace-pinned certified executable by digest, the published Windows build by digest, and the Linux
+// build by its ELF header. It is an executable, not a protected record, and exceeds the per-record size bound.
+func isEngineBootstrapBinary(path, rel, pinnedSHA string) (bool, error) {
 	switch rel {
 	case "backlogit.exe":
-		f, err := os.Open(path)
+		digest, err := fileSHA256(path)
 		if err != nil {
 			return false, err
 		}
-		defer f.Close()
-		h := sha256.New()
-		if _, err := io.Copy(h, f); err != nil {
-			return false, err
-		}
-		return hex.EncodeToString(h.Sum(nil)) == backlogexec.PublishedWindowsAMD64SHA256, nil
+		return digest == backlogexec.PublishedWindowsAMD64SHA256 || isPinnedDigest(digest, pinnedSHA), nil
 	case "backlogit":
 		f, err := os.Open(path)
 		if err != nil {
@@ -252,15 +248,38 @@ func isEngineBootstrapBinary(path, rel string) (bool, error) {
 		}
 		defer f.Close()
 		var magic [4]byte
-		if _, err := io.ReadFull(f, magic[:]); err != nil {
-			if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
-				return false, nil
-			}
+		if _, err := io.ReadFull(f, magic[:]); err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+			return false, err
+		} else if err == nil && string(magic[:]) == "\x7fELF" {
+			return true, nil
+		}
+		if pinnedSHA == "" {
+			return false, nil
+		}
+		digest, err := fileSHA256(path)
+		if err != nil {
 			return false, err
 		}
-		return string(magic[:]) == "\x7fELF", nil
+		return isPinnedDigest(digest, pinnedSHA), nil
 	}
 	return false, nil
+}
+
+func isPinnedDigest(digest, pinnedSHA string) bool {
+	return pinnedSHA != "" && strings.EqualFold(digest, pinnedSHA)
+}
+
+func fileSHA256(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 func hashContainedFile(root *os.Root, rel string) (string, error) {
@@ -302,7 +321,11 @@ func dispositionOutsideShipmentSHA(files map[string]string, shipment string, mem
 
 // baselineCache reuses one capture while no Backlogit command has run since it was taken. The pair lock is
 // held and nothing but this process reads in between, so a repeated capture of the same state is redundant.
-type baselineCache struct{ files map[string]string }
+type baselineCache struct {
+	files map[string]string
+	// pinnedSHA is the SHA-256 of the workspace-pinned certified executable the close runs.
+	pinnedSHA string
+}
 
 func (c *baselineCache) store(files map[string]string) {
 	if c != nil {
@@ -318,10 +341,14 @@ func (c *baselineCache) invalidate() {
 }
 
 func (c *baselineCache) capture(ctx context.Context, root string, effects []string) (map[string]string, error) {
-	if c != nil && c.files != nil {
-		return maps.Clone(c.files), nil
+	pinned := ""
+	if c != nil {
+		pinned = c.pinnedSHA
+		if c.files != nil {
+			return maps.Clone(c.files), nil
+		}
 	}
-	files, err := captureDispositionBaseline(ctx, root, effects)
+	files, err := captureDispositionBaseline(ctx, root, effects, pinned)
 	if err == nil {
 		c.store(files)
 	}

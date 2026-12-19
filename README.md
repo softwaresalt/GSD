@@ -229,8 +229,12 @@ and explicit cascade approval. The durable checkpoint resumes only unfinished
 deliberations, never shipment archival. If a crash left a pair lock, first
 preview recovery and confirm the old Backlogit child has exited before
 releasing that lock. Evidence still in phase `invoking` cannot prove whether
-archival ran, so a rerun is refused with `OPERATOR_RECOVERY_REQUIRED`; use
-`gsd shipment cascade-close --recover`.
+archival ran, so a rerun is refused with `OPERATOR_RECOVERY_REQUIRED`. The close
+outcome is not provable, and GSD will not replay the close or infer completion;
+`gsd shipment cascade-close --recover` also refuses a record that carries
+pending linked dispositions. Inspect the shipment and its linked deliberations
+with the workspace-local `backlogit` CLI (`.bin/backlogit`), resolve it there,
+and do not retry the close blindly.
 
 To run the real-engine close tests (both commands, end to end) locally, point
 `GSD_TEST_BACKLOGIT` at the published `v1.13.0` executable for your platform,

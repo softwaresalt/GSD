@@ -102,6 +102,11 @@ func TestNativeDispositionsResumeWithoutReplayingShipment(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			baseline, err := captureDispositionBaseline(t.Context(), root, nativeEffectIDs(plan, nil), binary.SHA256)
+			if err != nil {
+				t.Fatal(err)
+			}
+			record["pre_close"].(map[string]any)["outside_shipment_sha256"] = dispositionOutsideShipmentSHA(baseline, "050-S", nil)
 			transitionCalls := 0
 			failSession := test.fail == "session"
 			cascade := RunCascadeCloseOptions{
@@ -667,4 +672,59 @@ func TestPreflightRejectsUnsupportedBacklogSizeBeforeAnyMutation(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestNativeDispositionInitializationFailsClosedWithoutTheOutsideShipmentDigest(t *testing.T) {
+	for name, outside := range map[string]any{"missing": nil, "empty": "", "not a string": 42} {
+		t.Run(name, func(t *testing.T) {
+			ws, queue, _ := linkedDeliberationWorkspace(t)
+			root := filepath.Dir(queue)
+			plan := gates.DispositionPlanResult{ShipmentID: "050-S"}
+			stash, err := gates.ObserveNativeStash(root, []string{"050-S"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			pre := map[string]any{"stash_observation": stash.ToMap()}
+			if outside != nil {
+				pre["outside_shipment_sha256"] = outside
+			}
+			record := map[string]any{
+				"pre_close": pre,
+				"post_close": map[string]any{"bundle": map[string]any{
+					"pre_deliberation_snapshots": []map[string]any{}, "pre_member_snapshots": []map[string]any{},
+				}},
+			}
+			err = initializeNativeDispositionProgress(t.Context(), root, &nativeDispositionProgress{Plan: plan}, record, &baselineCache{})
+			if err == nil || !strings.Contains(err.Error(), "outside-shipment digest") {
+				t.Fatalf("a close without a usable outside-shipment digest was not refused: %v", err)
+			}
+			_ = ws
+		})
+	}
+}
+
+func TestOperatorRecoveryMessageDoesNotPromiseAnUnavailableRecovery(t *testing.T) {
+	check := func(label, message string) {
+		t.Helper()
+		for _, want := range []string{"OPERATOR_RECOVERY_REQUIRED", ".bin/backlogit", "linked deliberations", "do not retry the close blindly"} {
+			if !strings.Contains(message, want) {
+				t.Errorf("%s message lacks %q: %s", label, want, message)
+			}
+		}
+		if strings.Contains(message, "cascade-close --recover") {
+			t.Errorf("%s message points to a recovery that refuses this record: %s", label, message)
+		}
+	}
+	check("close bundle", operatorRecoveryRequired("evidence.json").Message)
+
+	tmp, _, _ := engineProbeWorkspace(t)
+	writeEvidenceFixture(t, tmp, "invoking", map[string]any{"linked_disposition_pending": true})
+	out := RunCascadeClose(RunCascadeCloseOptions{
+		Workspace: tmp, ShipmentID: "050-S", FeatureID: "050-F", MergeSHA: strings.Repeat("b", 40),
+		Message: "Ship", Author: "ship", Resolved: testResolvedBinary(), Timeout: 60, ApplyLinkedDispositions: true,
+	})
+	if out.ExitCode != ExitLocked {
+		t.Fatalf("rerun over an invoking record = %+v", out)
+	}
+	check("cascade close", out.Message)
 }

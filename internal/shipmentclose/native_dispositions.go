@@ -91,12 +91,15 @@ func initializeNativeDispositionProgress(ctx context.Context, root string, p *na
 	if stash.SHA256 != wantSHA {
 		return fmt.Errorf("stash changed during the cascade (%s)", gates.StashLinkChange(anyStrings(want["links"]), stash.Links))
 	}
-	baseline, err := captureDispositionBaseline(ctx, root, effects)
+	wantOutside, _ := pre["outside_shipment_sha256"].(string)
+	if wantOutside == "" {
+		return errors.New("the pre-cascade outside-shipment digest is missing from the close evidence")
+	}
+	baseline, err := cache.capture(ctx, root, effects)
 	if err != nil {
 		return err
 	}
-	if pre["outside_shipment_sha256"] != nil &&
-		dispositionOutsideShipmentSHA(baseline, p.Plan.ShipmentID, memberIDs) != pre["outside_shipment_sha256"] {
+	if dispositionOutsideShipmentSHA(baseline, p.Plan.ShipmentID, memberIDs) != wantOutside {
 		return errors.New("backlog artifacts outside the shipment changed before disposition")
 	}
 	snapshots := make([]gates.NativeDispositionState, len(p.Plan.Entries))
@@ -157,7 +160,7 @@ func finishNativeDispositions(ctx context.Context, opts RunCascadeCloseOptions, 
 		return failed(errors.New("invalid native disposition checkpoint identity or cursor"))
 	}
 	post, _ := record["post_close"].(map[string]any)
-	cache := &baselineCache{}
+	cache := &baselineCache{pinnedSHA: opts.Resolved.SHA256}
 	if bundle, _ := post["bundle"].(map[string]any); bundle["passed"] != true {
 		return failed(errors.New("shipment archival is not verified; linked dispositions cannot start"))
 	}
@@ -369,7 +372,9 @@ func verifyFinalNativeDispositions(ctx context.Context, workspace, shipment stri
 	if err := verifyNativeArchive(root, shipment, record); err != nil {
 		return err
 	}
-	if _, err := verifyDispositionBaseline(ctx, root, p.Effects, p.BaselineSHA, "", gates.NativeDispositionState{}, nil); err != nil {
+	tool, _ := record["tool"].(map[string]any)
+	pinned, _ := tool["binary_sha256"].(string)
+	if _, err := verifyDispositionBaseline(ctx, root, p.Effects, p.BaselineSHA, "", gates.NativeDispositionState{}, &baselineCache{pinnedSHA: pinned}); err != nil {
 		return err
 	}
 	if stash, err := gates.NativeDispositionStashSHA(root); err != nil || stash != p.StashSHA {

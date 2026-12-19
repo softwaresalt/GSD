@@ -242,7 +242,7 @@ func RunCloseBundle(ctx context.Context, opts CloseBundleOptions) CascadeCloseOu
 				return closeBundleFailure(ExitInput, err)
 			}
 			preflightCtx, cancel := context.WithTimeout(ctx, engineProbeTimeout)
-			_, err = preflightNativeDispositions(preflightCtx, root, plan, classification.ManifestItemIDs)
+			_, err = preflightNativeDispositions(preflightCtx, root, plan, classification.ManifestItemIDs, resolved.SHA256)
 			cancel()
 			if err != nil {
 				return closeBundleFailure(ExitInput, fmt.Errorf("preflight backlog evidence before archival: %w", err))
@@ -311,14 +311,19 @@ func RunCloseBundle(ctx context.Context, opts CloseBundleOptions) CascadeCloseOu
 	return runSafeCloseBundle(ctx, opts, classification, selection)
 }
 
+// linkedCloseUnprovableGuidance is the operator guidance for a native close whose evidence is still in phase
+// invoking. Recovery refuses these records, so it must not be offered.
+const linkedCloseUnprovableGuidance = "GSD cannot recover this close automatically; inspect the shipment and its linked deliberations with " +
+	"the workspace-local backlogit CLI (.bin/backlogit) and resolve it there; do not retry the close blindly"
+
 // operatorRecoveryRequired refuses a close whose evidence is still in phase invoking: the archival may or may not
 // have run, so completion is never inferred and the shipment command is never replayed blindly.
 func operatorRecoveryRequired(evPath string) CascadeCloseOutcome {
-	message := "OPERATOR_RECOVERY_REQUIRED: existing evidence record is in phase invoking; whether the shipment archival ran cannot be proven, " +
-		"so completion was not inferred and the shipment was not replayed; run gsd shipment cascade-close --recover"
+	message := "OPERATOR_RECOVERY_REQUIRED: existing evidence record is in phase invoking; the close outcome is not provable, " +
+		"so completion was not inferred and the shipment was not replayed; " + linkedCloseUnprovableGuidance
 	return CascadeCloseOutcome{
 		ExitCode: ExitLocked, Message: message, EvidencePath: strPtr(evPath), PhaseWritten: strPtr("invoking"),
-		RecoveryAvailable: boolPtr(true), Failures: []string{message},
+		RecoveryAvailable: boolPtr(false), Failures: []string{message},
 	}
 }
 

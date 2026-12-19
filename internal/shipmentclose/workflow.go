@@ -1016,7 +1016,12 @@ func RunCascadeClose(opts RunCascadeCloseOptions) CascadeCloseOutcome {
 			recAvail, _ := EvaluateRecoveryAvailability(phase, false, nil, LivenessReport{}, nil)
 			message := fmt.Sprintf("existing evidence record is in phase %v", existing["phase"])
 			if phase == "invoking" {
-				message = "OPERATOR_RECOVERY_REQUIRED: " + message + "; run gsd shipment cascade-close --recover"
+				if existing["linked_disposition_pending"] == true {
+					recAvail = false // RecoverCascadeClose always refuses these records
+					message = "OPERATOR_RECOVERY_REQUIRED: " + message + "; the close outcome is not provable and completion was not inferred; " + linkedCloseUnprovableGuidance
+				} else {
+					message = "OPERATOR_RECOVERY_REQUIRED: " + message + "; run gsd shipment cascade-close --recover"
+				}
 			}
 			return CascadeCloseOutcome{
 				ExitCode:          ExitLocked,
@@ -1140,7 +1145,7 @@ func RunCascadeClose(opts RunCascadeCloseOptions) CascadeCloseOutcome {
 			}
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), engineProbeTimeout)
-		preflight, err := preflightNativeDispositions(ctx, storageRoot, delibPlan, preClass.ManifestItemIDs)
+		preflight, err := preflightNativeDispositions(ctx, storageRoot, delibPlan, preClass.ManifestItemIDs, opts.Resolved.SHA256)
 		cancel()
 		if err != nil {
 			return closeBundleFailure(ExitInput, fmt.Errorf("preflight backlog evidence before archival: %w", err))
