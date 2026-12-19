@@ -109,6 +109,8 @@ func TestWorktreeCleanlinessAmendmentStoreCarriesOnlyNewRecords(t *testing.T) {
 
 	cfWrite(t, dir, added, "{\"v\":1}\n")
 	cfWrite(t, dir, retained, "{\"v\":1}\n")
+	// In-progress atomic-write temporaries are never amendment records.
+	cfWrite(t, dir, ".gsd/checkpoints/amendments/.backlogit/old/.b.json.amendment.json.tmp.1a2b3c", "{")
 	c := wtCheck(dir)
 	if c.Token != TokenCarryForwardEligible || !reflect.DeepEqual(wtDetailStrings(t, c, "carry_forward_paths"), []string{added, retained}) {
 		t.Fatalf("new amendment records must be carried: %+v", c)

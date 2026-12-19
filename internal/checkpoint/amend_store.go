@@ -36,26 +36,39 @@ func generationAmendmentPath(root, targetRel, hash string) string {
 	return path.Join(amendmentDir, "generations", filepath.Base(root), targetRel, hash+".amendment.json")
 }
 
-func generationTargetFromPath(artifactPath string) (string, string, error) {
+// generationTargetFromDir derives the amendment target from the directory that
+// holds a retained file, independent of the file's own name, so even a
+// malformed retained filename marks the target's retained history as present.
+func generationTargetFromDir(artifactPath string) (string, string, error) {
 	for _, root := range backlogroot.CandidateNames {
 		prefix := path.Join(amendmentDir, "generations", root) + "/"
 		rel, ok := strings.CutPrefix(artifactPath, prefix)
-		if !ok || !strings.HasSuffix(rel, ".amendment.json") {
+		if !ok {
 			continue
 		}
-		rel = strings.TrimSuffix(rel, ".amendment.json")
 		index := strings.LastIndexByte(rel, '/')
 		if index < 1 {
 			break
 		}
-		digest := rel[index+1:]
-		if !validSHA256(digest) {
-			return "", "", errors.New("retained amendment filename is not a canonical SHA-256")
-		}
 		_, target, err := canonicalAmendmentTarget("archive/checkpoints/" + rel[:index])
-		return target, digest, err
+		return target, rel[index+1:], err
 	}
 	return "", "", errors.New("retained amendment path is invalid")
+}
+
+func generationTargetFromPath(artifactPath string) (string, string, error) {
+	target, name, err := generationTargetFromDir(artifactPath)
+	if err != nil {
+		return "", "", err
+	}
+	digest, ok := strings.CutSuffix(name, ".amendment.json")
+	if !ok {
+		return "", "", errors.New("retained amendment path is invalid")
+	}
+	if !validSHA256(digest) {
+		return "", "", errors.New("retained amendment filename is not a canonical SHA-256")
+	}
+	return target, digest, nil
 }
 
 func resolveCheckpointStore(workspace string) (string, error) {
@@ -120,25 +133,24 @@ func amendmentGenerationLookup(workspace, root, targetRel string) amendmentLooku
 	}
 }
 
-// requireAmendmentHead rejects retained generations that are neither part of
-// the verified chain nor a byte-identical copy of the current record, so a
-// rolled-back or forked current record cannot be mistaken for the head of the
-// history and a corrupt copy of the head cannot hide behind its hash name.
-func requireAmendmentHead(visited map[string]bool, head string, headBytes []byte, retained []string, lookup amendmentLookup) error {
+// requireAmendmentHead verifies every retained generation file. Each must be
+// named for a record in the verified history (the current head, the reached
+// legacy record, or a chain predecessor) and must hold exactly that record's
+// bytes, so a rolled-back or forked record cannot be mistaken for the head and
+// a corrupt copy cannot hide behind a hash name.
+func requireAmendmentHead(known map[string][]byte, retained []string, lookup amendmentLookup) error {
 	for _, file := range retained {
 		digest := strings.TrimSuffix(path.Base(file), ".amendment.json")
-		if !visited[digest] {
+		expected, ok := known[digest]
+		if !ok {
 			return fmt.Errorf("retained amendment %s is not part of the current amendment history", path.Base(file))
 		}
-		if digest != head {
-			continue
-		}
-		data, exists, err := lookup(head)
+		data, exists, err := lookup(digest)
 		if err != nil {
-			return fmt.Errorf("read retained copy of the current amendment: %w", err)
+			return fmt.Errorf("read retained amendment %s: %w", path.Base(file), err)
 		}
-		if !exists || sha256Hex(data) != head || !bytes.Equal(data, headBytes) {
-			return fmt.Errorf("retained copy %s of the current amendment is not byte-identical to it", path.Base(file))
+		if !exists || sha256Hex(data) != digest || !bytes.Equal(data, expected) {
+			return fmt.Errorf("retained amendment %s is not byte-identical to the record it names", path.Base(file))
 		}
 	}
 	return nil
@@ -153,7 +165,7 @@ func verifyAmendmentChain(workspace, root, target string, current AmendmentRecor
 		return nil, err
 	}
 	visited := map[string]bool{sha256Hex(currentBytes): true}
-	headHash := sha256Hex(currentBytes)
+	known := map[string][]byte{sha256Hex(currentBytes): currentBytes}
 	var guards []string
 	legacyHash := ""
 	if legacyExists {
@@ -185,6 +197,7 @@ func verifyAmendmentChain(workspace, root, target string, current AmendmentRecor
 		if sha256Hex(data) != hash {
 			return nil, fmt.Errorf("amendment predecessor %s changed", hash)
 		}
+		known[hash] = data
 		predecessor, err := decodeAndValidateAmendment(workspace, target, data)
 		if err != nil {
 			return nil, fmt.Errorf("amendment predecessor %s is invalid: %w", hash, err)
@@ -196,7 +209,7 @@ func verifyAmendmentChain(workspace, root, target string, current AmendmentRecor
 			return nil, fmt.Errorf("amendment predecessor %s is bound to a different target identity", hash)
 		}
 		if reachedLegacy {
-			return guards, requireAmendmentHead(visited, headHash, currentBytes, retained, lookup)
+			return guards, requireAmendmentHead(known, retained, lookup)
 		}
 		guards = append(guards, generationAmendmentPath(root, targetRel, hash))
 		hash = predecessor.SupersedesAmendmentSHA256
@@ -204,7 +217,7 @@ func verifyAmendmentChain(workspace, root, target string, current AmendmentRecor
 	if legacyExists {
 		return nil, errors.New("current amendment does not reach the existing historical amendment")
 	}
-	return guards, requireAmendmentHead(visited, headHash, currentBytes, retained, lookup)
+	return guards, requireAmendmentHead(known, retained, lookup)
 }
 
 // retainedAmendmentFiles returns every retained generation file for a target.

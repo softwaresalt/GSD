@@ -531,6 +531,39 @@ func readStoreGeneration(t *testing.T, ws, hint string) []byte {
 	return found
 }
 
+func TestAmendEveryRetainedFileIsVerifiedAgainstItsFilenameDigest(t *testing.T) {
+	ws := amendStoreFixture(t)
+	legacy := seedLegacyAmendment(t, ws, "historical", "")
+	mustApply(t, ws, storeSupersede("one"))
+	dir := filepath.Join(ws, ".gsd", "checkpoints", "amendments", "generations", ".backlogit", "old", "session.json")
+	duplicate := filepath.Join(dir, sha256Hex(legacy)+".amendment.json")
+	writeU8File(t, duplicate, []byte("{corrupt"))
+
+	rep, err := Scan(ws)
+	if err == nil && (rep.ExitCode() == 0 || (len(rep.Records) == 1 && rep.Records[0].CompatibilityState == CompatArchivedAmended)) {
+		t.Fatalf("a corrupt retained duplicate of the historical record was accepted or projected: %+v", rep)
+	}
+	identical := storeSupersede("one")
+	identical.Reason = "supersede to one"
+	if result := Amend(t.Context(), ws, identical); result.OK {
+		t.Fatal("identical apply accepted a corrupt retained duplicate of the historical record")
+	}
+	writeU8File(t, duplicate, legacy)
+	if rep, err := Scan(ws); err != nil || rep.ExitCode() != 0 {
+		t.Fatalf("an intact retained duplicate of the historical record must be tolerated: %+v %v", rep, err)
+	}
+}
+
+func TestScanMalformedRetainedFilenameStillWithholdsHistoricalProjection(t *testing.T) {
+	ws := amendStoreFixture(t)
+	seedLegacyAmendment(t, ws, "historical", "")
+	writeU8File(t, filepath.Join(ws, ".gsd", "checkpoints", "amendments", "generations", ".backlogit", "old", "session.json", "bad.amendment.json"), []byte("{}"))
+	rep, err := Scan(ws)
+	if err == nil && (rep.ExitCode() == 0 || (len(rep.Records) == 1 && (rep.Records[0].CompatibilityState == CompatArchivedAmended || rep.Records[0].AmendmentPath != ""))) {
+		t.Fatalf("a malformed retained file beside a missing head re-enabled the historical projection: %+v", rep)
+	}
+}
+
 func TestAmendFailedSupersessionLeavesNoRetainedGeneration(t *testing.T) {
 	ws := amendStoreFixture(t)
 	mustApply(t, ws, storeAmendRequest("one"))

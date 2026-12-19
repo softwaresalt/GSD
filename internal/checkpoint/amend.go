@@ -342,6 +342,9 @@ func Amend(ctx context.Context, workspace string, req AmendRequest) ops.Operatio
 		}
 		var casResult ops.CASWriteResult
 		if supersede {
+			// The retained predecessor is published before the new head, so a
+			// concurrent reader never sees a head whose predecessor is missing.
+			casConfig.PublishOrder = []string{retainedRel, amendmentRel}
 			var encoded []byte
 			err = ops.CASBatchWriteWithBackoff(ctx, workspace, []string{amendmentRel, retainedRel}, casConfig, func(pre map[string]ops.FilePreState) (map[string][]byte, error) {
 				currentState, retainedState := pre[amendmentRel], pre[retainedRel]

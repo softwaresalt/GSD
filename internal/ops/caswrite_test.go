@@ -296,6 +296,68 @@ func TestCASBatchWriteWithBackoff(t *testing.T) {
 	}
 }
 
+func TestCASBatchPublishOrderControlsWritesNotLocksAndRollsBack(t *testing.T) {
+	root := t.TempDir()
+	for _, dir := range []string{"a", "z"} {
+		if err := os.MkdirAll(filepath.Join(root, dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeCASFixture(t, root, "z/first.md", []byte("first"))
+	writeCASFixture(t, root, "a/second.md", []byte("second"))
+	targets := []string{"a/second.md", "z/first.md"}
+	candidates := func(map[string]FilePreState) (map[string][]byte, error) {
+		return map[string][]byte{"z/first.md": []byte("new first"), "a/second.md": []byte("new second")}, nil
+	}
+
+	var locks, syncs []string
+	oldLock, oldSync := testHookOnSharedLockPublished, syncParentDir
+	t.Cleanup(func() { testHookOnSharedLockPublished, syncParentDir = oldLock, oldSync })
+	testHookOnSharedLockPublished = func(lockPath string) { locks = append(locks, filepath.Base(filepath.Dir(lockPath))) }
+	syncParentDir = func(dir string) error {
+		if base := filepath.Base(dir); len(syncs) == 0 || syncs[len(syncs)-1] != base {
+			syncs = append(syncs, base)
+		}
+		return nil
+	}
+
+	cfg := CASBackoffConfig{PublishOrder: []string{"z/first.md", "a/second.md"}}
+	if err := CASBatchWriteWithBackoff(context.Background(), root, targets, cfg, candidates); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(locks, ","); got != "a,z" {
+		t.Fatalf("lock order must stay sorted: %s", got)
+	}
+	if got := strings.Join(syncs, ","); got != "z,a" {
+		t.Fatalf("writes must follow the publish order: %s", got)
+	}
+
+	writeCASFixture(t, root, "z/first.md", []byte("first"))
+	writeCASFixture(t, root, "a/second.md", []byte("second"))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	cancelled := false
+	syncParentDir = func(string) error {
+		if !cancelled && string(readCASFixture(t, root, "z/first.md")) == "new first" {
+			cancelled = true
+			cancel()
+		}
+		return nil
+	}
+	err := CASBatchWriteWithBackoff(ctx, root, targets, cfg, candidates)
+	if !cancelled || !errors.Is(err, context.Canceled) {
+		t.Fatalf("failure after the first write: cancelled=%v err=%v", cancelled, err)
+	}
+	if string(readCASFixture(t, root, "z/first.md")) != "first" || string(readCASFixture(t, root, "a/second.md")) != "second" {
+		t.Fatal("first published target was not rolled back")
+	}
+
+	cfg.PublishOrder = []string{"z/first.md"}
+	if err := CASBatchWriteWithBackoff(context.Background(), root, targets, cfg, candidates); err == nil {
+		t.Fatal("publish order that omits a target must be rejected")
+	}
+}
+
 func TestCASBatchPersistentLockPreservesAllTargets(t *testing.T) {
 	root := t.TempDir()
 	writeCASFixture(t, root, "a.md", []byte("a"))

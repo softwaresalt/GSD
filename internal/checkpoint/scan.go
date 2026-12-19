@@ -730,9 +730,14 @@ func classifyAmendments(workspace string, artifacts []scanArtifact, targets map[
 		artifact := &artifacts[index]
 		if artifact.area == scanAmendmentGenerations {
 			result := AmendmentResult{File: artifact.id, SchemaID: SchemaCheckpointAmendmentV1}
-			target, hash, err := generationTargetFromPath(artifact.id)
-			if err == nil {
+			// Presence is recorded from the directory alone, before any validation,
+			// so a malformed filename still marks the target's history as retained.
+			target, _, dirErr := generationTargetFromDir(artifact.id)
+			if dirErr == nil {
 				retainedFiles[target] = append(retainedFiles[target], artifact.id)
+			}
+			_, hash, err := generationTargetFromPath(artifact.id)
+			if err == nil {
 				_, err = decodeAndValidateAmendment(workspace, target, artifact.data)
 			}
 			if artifact.forced != nil || err != nil || artifact.recordType != RecordTypeAmendment || artifact.hash != hash {
@@ -839,10 +844,19 @@ func classifyAmendments(workspace string, artifacts []scanArtifact, targets map[
 		if currentPresent[target] {
 			continue
 		}
-		file := files[0]
+		file := ""
+		for _, candidate := range files {
+			if !failures[candidate] {
+				file = candidate
+				break
+			}
+		}
 		orphaned[target] = true
 		if targetRecord := targets[target]; targetRecord != nil {
 			targetRecord.integrity = true
+		}
+		if file == "" {
+			continue
 		}
 		results = append(results, AmendmentResult{
 			File: file, TargetPath: target, SchemaID: SchemaCheckpointAmendmentV1,

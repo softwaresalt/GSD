@@ -443,9 +443,14 @@ func CheckpointAmendmentCarryForwardSet(workspace string, entries []WorktreeEntr
 
 // CheckpointAmendmentNewRecord reports whether a status record is a NEW regular file in the checkpoint
 // amendment store (current or retained generations). Carry-forward is for new entries only, so a
-// modified, deleted or renamed tracked record never qualifies.
+// modified, deleted or renamed tracked record never qualifies. Only amendment record filenames
+// qualify; dot-prefixed atomic-write temporaries are never carried.
 func CheckpointAmendmentNewRecord(workspace string, e WorktreeEntry) bool {
 	if !isNewFileEntry(e) || !IsCheckpointAmendmentStorePath(e.Path) {
+		return false
+	}
+	leaf := e.Path[strings.LastIndexByte(e.Path, '/')+1:]
+	if strings.HasPrefix(leaf, ".") || !strings.HasSuffix(leaf, ".amendment.json") {
 		return false
 	}
 	return newRegularFileWithinCap(workspace, e.Path)
