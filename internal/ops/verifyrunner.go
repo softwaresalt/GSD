@@ -21,6 +21,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/softwaresalt/GSD/internal/procexec"
 	"github.com/softwaresalt/GSD/internal/safefs"
 )
 
@@ -167,7 +168,7 @@ func sanitizedVerifyGitEnv(resolvedWorkspaceRoot string) []string {
 
 func runVerifyGit(ctx context.Context, gitExe, resolvedWorkspaceRoot, dir string, args ...string) ([]byte, error) {
 	argv := append([]string{gitExe, "--no-optional-locks"}, args...)
-	res, err := ExecFixedArgv(ctx, ExecSpec{
+	res, err := procexec.ExecFixedArgv(ctx, procexec.ExecSpec{
 		Allowlist:      []string{gitExe},
 		Argv:           argv,
 		Dir:            dir,
@@ -851,27 +852,27 @@ func resolveAllowedExecPath(spec VerificationSpec, resolvedDir string) (string, 
 		}
 	}
 	if !allowed {
-		return "", fmt.Errorf("%w: %q", ErrExecNotAllowed, exe)
+		return "", fmt.Errorf("%w: %q", procexec.ErrExecNotAllowed, exe)
 	}
-	if isShell(exe) {
-		return "", fmt.Errorf("%w: %q", ErrExecShellForbidden, exe)
+	if procexec.IsShell(exe) {
+		return "", fmt.Errorf("%w: %q", procexec.ErrExecShellForbidden, exe)
 	}
 	if low := strings.ToLower(exe); strings.HasSuffix(low, ".bat") || strings.HasSuffix(low, ".cmd") {
-		return "", fmt.Errorf("%w: batch script %q", ErrExecShellForbidden, exe)
+		return "", fmt.Errorf("%w: batch script %q", procexec.ErrExecShellForbidden, exe)
 	}
 	execPath := exe
 	if !strings.ContainsAny(exe, `/\`) {
 		p, lerr := exec.LookPath(exe)
 		switch {
 		case errors.Is(lerr, exec.ErrDot), lerr == nil && !filepath.IsAbs(p):
-			return "", fmt.Errorf("%w: relative PATH resolution for %q", ErrExecNotAllowed, exe)
+			return "", fmt.Errorf("%w: relative PATH resolution for %q", procexec.ErrExecNotAllowed, exe)
 		case lerr == nil:
 			execPath = p
 		default:
 			return "", fmt.Errorf("resolve executable %q: %w", exe, lerr)
 		}
 	}
-	if err := rejectScriptExecutable(execPath, resolvedDir); err != nil {
+	if err := procexec.RejectScriptExecutable(execPath, resolvedDir); err != nil {
 		return "", err
 	}
 	return execPath, nil
@@ -973,7 +974,7 @@ func RunVerificationCommand(ctx context.Context, spec VerificationSpec) (Verific
 	if strings.TrimSpace(dir) == "" {
 		dir = "."
 	}
-	resolvedDir, err := validateWorkingDir(dir, resolvedWS)
+	resolvedDir, err := procexec.ValidateWorkingDir(dir, resolvedWS)
 	if err != nil {
 		receipt.FailureReason = err.Error()
 		return receipt, fmt.Errorf("%w: %v", ErrVerificationWorkdirInvalid, err)

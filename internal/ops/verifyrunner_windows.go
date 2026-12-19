@@ -14,6 +14,8 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+
+	"github.com/softwaresalt/GSD/internal/procexec"
 )
 
 func attemptBreakawayProcess(exe string) error {
@@ -30,11 +32,6 @@ func attemptBreakawayProcess(exe string) error {
 	return nil
 }
 
-var (
-	ntdllDLL            = windows.NewLazySystemDLL("ntdll.dll")
-	procNtResumeProcess = ntdllDLL.NewProc("NtResumeProcess")
-)
-
 func init() {
 	isWindowsReparsePointFunc = func(info os.FileInfo) bool {
 		data, ok := info.Sys().(*syscall.Win32FileAttributeData)
@@ -42,25 +39,6 @@ func init() {
 	}
 	platformSupervisedRunner = runWindowsJobSupervisedFixedArgv
 	attemptBreakawayProcessFunc = attemptBreakawayProcess
-}
-
-func resumeSuspendedProcess(procHandle windows.Handle) error {
-	r0, _, _ := procNtResumeProcess.Call(uintptr(procHandle))
-	if r0 != 0 {
-		return fmt.Errorf("NtResumeProcess returned NTSTATUS 0x%08x", uint32(r0))
-	}
-	return nil
-}
-
-type jobObjectBasicAccountingInformation struct {
-	TotalUserTime             int64
-	TotalKernelTime           int64
-	ThisPeriodTotalUserTime   int64
-	ThisPeriodTotalKernelTime int64
-	TotalPageFaultCount       uint32
-	TotalProcesses            uint32
-	ActiveProcesses           uint32
-	TotalTerminatedProcesses  uint32
 }
 
 func runWindowsJobSupervisedFixedArgv(runCtx context.Context, spec VerificationSpec, resolvedDir string, argv []string) (supervisedExecResult, error) {
@@ -87,7 +65,7 @@ func runWindowsJobSupervisedFixedArgv(runCtx context.Context, spec VerificationS
 
 	limit := spec.MaxOutputBytes
 	if limit <= 0 {
-		limit = DefaultMaxExecOutputBytes
+		limit = procexec.DefaultMaxExecOutputBytes
 	}
 	execCtx, cancel := context.WithCancel(runCtx)
 	defer cancel()
@@ -137,7 +115,7 @@ func runWindowsJobSupervisedFixedArgv(runCtx context.Context, spec VerificationS
 		_ = cmd.Wait()
 		return supervisedExecResult{Stdout: out.Bytes(), Stderr: errb.Bytes(), ExitCode: 1}, execCtx.Err()
 	}
-	if resumeErr := resumeSuspendedProcess(procHandle); resumeErr != nil {
+	if resumeErr := procexec.ResumeSuspendedProcess(procHandle); resumeErr != nil {
 		_ = windows.TerminateJobObject(job, 1)
 		_ = windows.CloseHandle(procHandle)
 		_ = cmd.Wait()
@@ -157,7 +135,7 @@ func runWindowsJobSupervisedFixedArgv(runCtx context.Context, spec VerificationS
 	var lastQueryErr error
 	drainDeadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(drainDeadline) {
-		var acct jobObjectBasicAccountingInformation
+		var acct procexec.JobObjectBasicAccountingInformation
 		var retLen uint32
 		qErr := windows.QueryInformationJobObject(
 			job,
@@ -177,7 +155,7 @@ func runWindowsJobSupervisedFixedArgv(runCtx context.Context, spec VerificationS
 
 	res := supervisedExecResult{Stdout: out.Bytes(), Stderr: errb.Bytes()}
 	if overflow.Load() {
-		return res, fmt.Errorf("%w: limit %d bytes", ErrExecOutputTooLarge, limit)
+		return res, fmt.Errorf("%w: limit %d bytes", procexec.ErrExecOutputTooLarge, limit)
 	}
 	if runCtx.Err() != nil {
 		return res, runCtx.Err()

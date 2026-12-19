@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/softwaresalt/GSD/internal/procexec"
 )
 
 const (
@@ -114,7 +116,7 @@ func handleGitDiffRead(ctx context.Context, params map[string]any) (OperationRes
 	}
 	res, err := gitReadRun(ctx, root, int64(limit)+1, argv...)
 	if err != nil {
-		saturated := errors.Is(err, ErrExecOutputTooLarge) && len(res.Stdout) > limit
+		saturated := errors.Is(err, procexec.ErrExecOutputTooLarge) && len(res.Stdout) > limit
 		if !saturated {
 			return OperationResult{}, fmt.Errorf("git diff: %w", err)
 		}
@@ -163,7 +165,7 @@ func handleGitShowBlobRead(ctx context.Context, params map[string]any) (Operatio
 	}
 	res, err := gitReadRun(ctx, root, int64(limit)+1, "cat-file", "blob", "--", oid+":"+name)
 	if err != nil {
-		saturated := errors.Is(err, ErrExecOutputTooLarge) && len(res.Stdout) > limit
+		saturated := errors.Is(err, procexec.ErrExecOutputTooLarge) && len(res.Stdout) > limit
 		if !saturated {
 			return OperationResult{}, fmt.Errorf("git show blob: %w", err)
 		}
@@ -351,9 +353,9 @@ func gitReadOutput(raw []byte, limit int) ([]byte, bool, bool) {
 	return raw, truncated, false
 }
 
-func gitReadRun(ctx context.Context, root string, maxOutputBytes int64, args ...string) (ExecResult, error) {
+func gitReadRun(ctx context.Context, root string, maxOutputBytes int64, args ...string) (procexec.ExecResult, error) {
 	argv := append([]string{"git", "--no-pager", "--no-optional-locks"}, args...)
-	return ExecFixedArgv(ctx, ExecSpec{
+	return procexec.ExecFixedArgv(ctx, procexec.ExecSpec{
 		Allowlist:      []string{"git"},
 		Argv:           argv,
 		Dir:            root,

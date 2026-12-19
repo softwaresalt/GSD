@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -61,5 +62,34 @@ func TestReadBoundedJSONAndVerifyClosedReportsCloseFailure(t *testing.T) {
 	_, cerr := ReadBoundedJSONAndVerifyClosed(validJSON, BoundedLimits{MaxBytes: 1024, MaxDepth: 16})
 	if !errors.Is(cerr, wantCloseErr) {
 		t.Fatalf("%s: ReadBoundedJSONAndVerifyClosed close error = %v, want %v", marker, cerr, wantCloseErr)
+	}
+}
+
+func TestBoundedReaderReleasesFileHandles(t *testing.T) {
+	const marker = "234.012-T:TestOpsBoundedReaderAndExecReleaseFileHandles"
+	tmp := t.TempDir()
+
+	validJSON := filepath.Join(tmp, "valid.json")
+	if err := os.WriteFile(validJSON, []byte(`{"ok":true}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res, err := ReadBoundedJSONAndVerifyClosed(validJSON, BoundedLimits{MaxBytes: 1024, MaxDepth: 16})
+	if err != nil || res.Quarantine != nil {
+		t.Fatalf("%s: ReadBoundedJSONAndVerifyClosed = %+v, %v", marker, res, err)
+	}
+	if err := os.Remove(validJSON); err != nil {
+		t.Fatalf("%s: os.Remove(validJSON) failed: %v", marker, err)
+	}
+
+	oversizedJSON := filepath.Join(tmp, "oversized.json")
+	if err := os.WriteFile(oversizedJSON, []byte(`{"data":"`+strings.Repeat("x", 2048)+`"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	overRes := ReadBoundedJSON(oversizedJSON, BoundedLimits{MaxBytes: 128, MaxDepth: 16})
+	if overRes.Quarantine == nil || overRes.Quarantine.Reason != QuarantineOversized {
+		t.Fatalf("%s: expected QuarantineOversized, got %+v", marker, overRes)
+	}
+	if err := os.Remove(oversizedJSON); err != nil {
+		t.Fatalf("%s: os.Remove(oversizedJSON) failed (handle leaked): %v", marker, err)
 	}
 }

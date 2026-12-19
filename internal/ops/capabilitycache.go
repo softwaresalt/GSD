@@ -15,6 +15,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/softwaresalt/GSD/internal/procexec"
 )
 
 // CapabilityCacheSchemaVersion identifies the durable projection format.
@@ -503,7 +505,7 @@ func ProbeWorkspaceLocalCapability(ctx context.Context, workspaceRoot, toolSurfa
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, capabilityProbeTimeout)
 	defer cancel()
-	result, err := ExecFixedArgv(probeCtx, ExecSpec{
+	result, err := procexec.ExecFixedArgv(probeCtx, procexec.ExecSpec{
 		Allowlist:      []string{executable},
 		Argv:           []string{executable, "--help"},
 		Dir:            ".",

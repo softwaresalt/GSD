@@ -1,4 +1,4 @@
-package ops
+package procexec
 
 import (
 	"bytes"
@@ -13,6 +13,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/softwaresalt/GSD/internal/safefs"
 )
 
 var (
@@ -71,7 +73,9 @@ type ExecResult struct {
 	ExitCode int
 }
 
-func isShell(exe string) bool {
+// IsShell reports whether exe names a shell interpreter, ignoring directory,
+// case, and a trailing ".exe".
+func IsShell(exe string) bool {
 	base := strings.ToLower(filepath.Base(strings.ReplaceAll(exe, `\`, "/")))
 	base = strings.TrimSuffix(base, ".exe")
 	return shellNames[base]
@@ -97,7 +101,7 @@ func ExecFixedArgv(ctx context.Context, spec ExecSpec) (ExecResult, error) {
 	if !allowed {
 		return ExecResult{}, fmt.Errorf("%w: %q", ErrExecNotAllowed, exe)
 	}
-	if isShell(exe) {
+	if IsShell(exe) {
 		return ExecResult{}, fmt.Errorf("%w: %q", ErrExecShellForbidden, exe)
 	}
 	if low := strings.ToLower(exe); strings.HasSuffix(low, ".bat") || strings.HasSuffix(low, ".cmd") {
@@ -119,11 +123,11 @@ func ExecFixedArgv(ctx context.Context, spec ExecSpec) (ExecResult, error) {
 	resolvedDir := ""
 	if spec.Dir != "" {
 		var derr error
-		if resolvedDir, derr = validateWorkingDir(spec.Dir, spec.WorkspaceRoot); derr != nil {
+		if resolvedDir, derr = ValidateWorkingDir(spec.Dir, spec.WorkspaceRoot); derr != nil {
 			return ExecResult{}, derr
 		}
 	}
-	if err := rejectScriptExecutable(execPath, resolvedDir); err != nil {
+	if err := RejectScriptExecutable(execPath, resolvedDir); err != nil {
 		return ExecResult{}, err
 	}
 	if err := ctx.Err(); err != nil {
@@ -207,17 +211,17 @@ func (b *boundedBuffer) Bytes() []byte {
 	return append([]byte(nil), b.buf.Bytes()...)
 }
 
-// validateWorkingDir resolves dir to the canonical absolute directory the child
+// ValidateWorkingDir resolves dir to the canonical absolute directory the child
 // will run in. With a workspaceRoot, dir (relative dirs are taken relative to
 // the root) must resolve inside it; without one it is canonicalized against
 // the process's current directory. A ".." that follows a symlink is refused
 // because lexical and OS resolution would disagree. The returned path, never
 // the raw dir, must be assigned to cmd.Dir.
-func validateWorkingDir(dir, workspaceRoot string) (string, error) {
+func ValidateWorkingDir(dir, workspaceRoot string) (string, error) {
 	base := ""
 	// Failures of Abs/Getwd/EvalSymlinks here only leave base empty: base merely
 	// seeds the lexical ".."-after-link walk, and a real failure fails closed
-	// later in ResolveContainedPath / filepath.Abs / EvalSymlinks / os.Stat.
+	// later in safefs.ResolveContainedPath / filepath.Abs / EvalSymlinks / os.Stat.
 	if workspaceRoot != "" {
 		if abs, err := filepath.Abs(workspaceRoot); err == nil {
 			base, _ = filepath.EvalSymlinks(abs)
@@ -230,7 +234,7 @@ func validateWorkingDir(dir, workspaceRoot string) (string, error) {
 	}
 	var resolved string
 	if workspaceRoot != "" {
-		r, err := ResolveContainedPath(workspaceRoot, dir)
+		r, err := safefs.ResolveContainedPath(workspaceRoot, dir)
 		if err != nil {
 			return "", fmt.Errorf("exec: working directory: %w", err)
 		}
@@ -265,7 +269,7 @@ func rejectDotDotAfterLink(base, dir string) error {
 			continue
 		case "..":
 			if sawLink {
-				return fmt.Errorf("%w: ambiguous working directory %q (\"..\" after a symlink)", ErrPathEscape, dir)
+				return fmt.Errorf("%w: ambiguous working directory %q (\"..\" after a symlink)", safefs.ErrPathEscape, dir)
 			}
 			cur = filepath.Dir(cur)
 			continue
@@ -278,10 +282,10 @@ func rejectDotDotAfterLink(base, dir string) error {
 	return nil
 }
 
-// rejectScriptExecutable resolves exe the way the OS would and rejects shell
+// RejectScriptExecutable resolves exe the way the OS would and rejects shell
 // and batch targets, including extensionless "#!" scripts. A resolved regular
 // file whose first bytes cannot be read fails closed.
-func rejectScriptExecutable(exe, dir string) error {
+func RejectScriptExecutable(exe, dir string) error {
 	var resolved string
 	if strings.ContainsAny(exe, `/\`) {
 		// Join cleans ".." lexically while the OS resolves it after symlinks,
@@ -306,7 +310,7 @@ func rejectScriptExecutable(exe, dir string) error {
 	} else {
 		return nil
 	}
-	if isShell(resolved) {
+	if IsShell(resolved) {
 		return fmt.Errorf("%w: %q", ErrExecShellForbidden, exe)
 	}
 	if low := strings.ToLower(resolved); strings.HasSuffix(low, ".bat") || strings.HasSuffix(low, ".cmd") {
