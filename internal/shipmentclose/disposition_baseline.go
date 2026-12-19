@@ -78,7 +78,10 @@ func preflightNativeDispositions(ctx context.Context, root string, plan gates.Di
 	}
 	reserve := 4*len(encoded) + 4096*len(plan.Entries)
 	if reserve > MaxEvidenceJSONBytes/2 {
-		return nativePreflight{}, fmt.Errorf("linked-disposition evidence budget exceeds %d bytes before archival", MaxEvidenceJSONBytes/2)
+		return nativePreflight{}, backlogSizeUnsupported(
+			"projected linked-disposition evidence budget is %d bytes; allowed maximum is %d bytes",
+			reserve, MaxEvidenceJSONBytes/2,
+		)
 	}
 	candidates := 0
 	for _, entry := range plan.Entries {
@@ -92,6 +95,17 @@ func preflightNativeDispositions(ctx context.Context, root string, plan gates.Di
 	// The post-close audit records every entry, retained ones included, so all of them are bounded.
 	if len(plan.Entries) > maxNativeAuditEntries {
 		return nativePreflight{}, backlogSizeUnsupported("%d linked deliberations need an audit entry; the supported maximum is %d", len(plan.Entries), maxNativeAuditEntries)
+	}
+	auditReserve, err := projectNativeDispositionAuditSize(ctx, root, plan)
+	if err != nil {
+		return nativePreflight{}, err
+	}
+	reserve += auditReserve
+	if reserve > MaxEvidenceJSONBytes {
+		return nativePreflight{}, backlogSizeUnsupported(
+			"projected linked-disposition evidence budget is %d bytes; allowed maximum is %d bytes",
+			reserve, MaxEvidenceJSONBytes,
+		)
 	}
 	effects := nativeEffectIDs(plan, members)
 	files, err := captureDispositionBaseline(ctx, root, effects, pinnedSHA)

@@ -120,3 +120,136 @@ func TestPreflightBoundsEveryAuditEntryIncludingRetainedOnes(t *testing.T) {
 		t.Fatalf("the supported number of audit entries was refused: %v", err)
 	}
 }
+
+func retainedAuditReferrerFixture(t *testing.T, referrerCount, referrerPadding int) (*nativeCloseFixture, gates.DispositionPlanResult, []string) {
+	t.Helper()
+	f := newNativeCloseFixture(t)
+	ids := make([]string, maxNativeAuditEntries)
+	for i := range ids {
+		ids[i] = fmt.Sprintf("%03d-DL", 100+i)
+		f.write("queue/"+ids[i]+".md", "---\nid: "+ids[i]+"\nartifact_type: deliberation\nstatus: Completed\n---\nDL\n")
+	}
+	var shipment strings.Builder
+	shipment.WriteString("---\nid: 050-S\nartifact_type: shipment\nstatus: shipped\ncustom_fields:\n  items:\n    - 050.001-T\n  linked_deliberations:\n")
+	for _, id := range ids {
+		shipment.WriteString("    - " + id + "\n")
+	}
+	shipment.WriteString("---\nBody\n")
+	f.write("queue/050-S.md", shipment.String())
+
+	refs := make([]string, referrerCount)
+	for i := range refs {
+		refs[i] = fmt.Sprintf("7%05d-%sT", i, strings.Repeat("R", referrerPadding))
+		f.write("queue/"+refs[i]+".md", "---\nid: "+refs[i]+"\nartifact_type: task\nstatus: queued\n---\n"+strings.Join(ids, " ")+"\n")
+	}
+
+	plan := gates.ComputeLinkedDeliberationDisposition(f.ws, "050-S", gates.EngineVerdictVerified, f.root)
+	if len(plan.Entries) != len(ids) {
+		t.Fatalf("plan contains %d entries, want %d: %+v", len(plan.Entries), len(ids), plan)
+	}
+	for _, entry := range plan.Entries {
+		if entry.Action != "retained" {
+			t.Fatalf("entry %s action = %q, want retained: %s", entry.DeliberationID, entry.Action, entry.Reason)
+		}
+	}
+	return f, plan, refs
+}
+
+func TestPreflightRejectsOversizedNativeAuditBeforeMutation(t *testing.T) {
+	f, _, _ := retainedAuditReferrerFixture(t, 2300, 48)
+	engineCalls := 0
+	origEngine := nativeDispositionExec
+	t.Cleanup(func() { nativeDispositionExec = origEngine })
+	nativeDispositionExec = func(ctx context.Context, spec ops.ExecSpec) (ops.ExecResult, error) {
+		engineCalls++
+		return origEngine(ctx, spec)
+	}
+
+	out := f.closeRun()
+	if out.ExitCode != ExitInput || !strings.Contains(out.Message, "BACKLOG_SIZE_UNSUPPORTED") ||
+		!strings.Contains(out.Message, "projected") || !strings.Contains(out.Message, "allowed") {
+		t.Fatalf("oversized audit outcome = %+v", out)
+	}
+	if *f.ship != 0 || engineCalls != 0 {
+		t.Fatalf("oversized audit invoked shipment ship %d time(s) and linked-disposition engine %d time(s)", *f.ship, engineCalls)
+	}
+	if _, err := os.Stat(f.evidencePath()); !os.IsNotExist(err) {
+		t.Fatalf("oversized audit wrote evidence: %v", err)
+	}
+	if _, err := os.Stat(f.jDir()); !os.IsNotExist(err) {
+		t.Fatalf("oversized audit wrote journal: %v", err)
+	}
+}
+
+func TestNativeAuditJustUnderCapPersistsEveryReferrer(t *testing.T) {
+	f, _, refs := retainedAuditReferrerFixture(t, 1800, 0)
+	out := f.closeRun()
+	if out.ExitCode != ExitOK {
+		t.Fatalf("near-cap audit outcome = %+v", out)
+	}
+	raw, err := os.ReadFile(f.evidencePath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(raw) >= MaxEvidenceJSONBytes {
+		t.Fatalf("persisted evidence = %d bytes, want under %d", len(raw), MaxEvidenceJSONBytes)
+	}
+	post, _ := loadEvidenceRecordMap(f.evidencePath())["post_close"].(map[string]any)
+	auditRaw, err := json.Marshal(post[nativeDispositionAuditKey])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var audit struct {
+		Entries []struct {
+			IDs []string `json:"live_referrer_ids"`
+		} `json:"entries"`
+	}
+	if err := json.Unmarshal(auditRaw, &audit); err != nil {
+		t.Fatal(err)
+	}
+	if len(audit.Entries) != maxNativeAuditEntries {
+		t.Fatalf("persisted %d audit entries, want %d", len(audit.Entries), maxNativeAuditEntries)
+	}
+	for entryIndex, entry := range audit.Entries {
+		if len(entry.IDs) != len(refs) {
+			t.Fatalf("audit entry %d persisted %d referrers, want %d", entryIndex, len(entry.IDs), len(refs))
+		}
+		for i, got := range entry.IDs {
+			if got != refs[i] {
+				t.Fatalf("audit entry %d referrer %d = %q, want %q", entryIndex, i, got, refs[i])
+			}
+		}
+	}
+}
+
+func TestNativeAuditProjectionIsAnUpperBound(t *testing.T) {
+	f, plan, _ := retainedAuditReferrerFixture(t, 900, 0)
+	indexBuilds := 0
+	orig := newReferrerIndex
+	t.Cleanup(func() { newReferrerIndex = orig })
+	newReferrerIndex = func(ctx context.Context, root, shipment string) (*gates.DeliberationReferrerIndex, error) {
+		indexBuilds++
+		return orig(ctx, root, shipment)
+	}
+	preflight, err := preflightNativeDispositions(t.Context(), f.root, plan, nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if indexBuilds != 1 {
+		t.Fatalf("preflight built %d referrer indexes, want exactly 1", indexBuilds)
+	}
+	out := f.closeRun()
+	if out.ExitCode != ExitOK {
+		t.Fatalf("mid-size audit outcome = %+v", out)
+	}
+	record := loadEvidenceRecordMap(f.evidencePath())
+	post, _ := record["post_close"].(map[string]any)
+	envelope := map[string]any{"post_close": map[string]any{nativeDispositionAuditKey: post[nativeDispositionAuditKey]}}
+	serialized, err := json.MarshalIndent(envelope, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(serialized) > preflight.Reserve {
+		t.Fatalf("serialized audit = %d bytes, exceeds preflight projection reserve %d bytes", len(serialized), preflight.Reserve)
+	}
+}

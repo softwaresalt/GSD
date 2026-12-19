@@ -2,6 +2,7 @@ package shipmentclose
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -412,15 +413,53 @@ func buildNativeDispositionAudit(ctx context.Context, root string, p *nativeDisp
 			postSHA = state.RecordSHA256
 		}
 		referrers, complete := index.Referrers(entry.DeliberationID)
-		entries = append(entries, map[string]any{
-			"deliberation_id": entry.DeliberationID, "action": entry.Action, "outcome": string(entry.Outcome),
-			"pre_record_sha256": p.PreDigests[entry.DeliberationID], "post_record_sha256": postSHA,
-			"live_referrer_ids": referrers, "live_referrer_count": len(referrers), "referrer_scan_complete": complete,
-		})
+		entries = append(entries, nativeDispositionAuditEntry(
+			entry, p.PreDigests[entry.DeliberationID], postSHA, referrers, complete,
+		))
 	}
+	return nativeDispositionAuditMap(p.Plan.ShipmentID, UTCNow(), entries), nil
+}
+
+func nativeDispositionAuditEntry(entry gates.DeliberationDispositionEntry, preSHA, postSHA string, referrers []string, complete bool) map[string]any {
 	return map[string]any{
-		"schema_version": 1, "shipment_id": p.Plan.ShipmentID, "recorded_at": UTCNow(), "entries": entries,
-	}, nil
+		"deliberation_id": entry.DeliberationID, "action": entry.Action, "outcome": string(entry.Outcome),
+		"pre_record_sha256": preSHA, "post_record_sha256": postSHA,
+		"live_referrer_ids": referrers, "live_referrer_count": len(referrers), "referrer_scan_complete": complete,
+	}
+}
+
+func nativeDispositionAuditMap(shipmentID, recordedAt string, entries []map[string]any) map[string]any {
+	return map[string]any{
+		"schema_version": 1, "shipment_id": shipmentID, "recorded_at": recordedAt, "entries": entries,
+	}
+}
+
+// projectNativeDispositionAuditSize builds the live-referrer index once and conservatively serializes the
+// audit with full-size digests. The envelope matches the audit's nesting in the final evidence record, so the
+// result includes the referrer IDs, digests, and per-entry JSON framing and is an upper bound on the audit's
+// contribution to post_close.
+func projectNativeDispositionAuditSize(ctx context.Context, root string, plan gates.DispositionPlanResult) (int, error) {
+	index, err := newReferrerIndex(ctx, root, plan.ShipmentID)
+	if err != nil {
+		return 0, fmt.Errorf("index live deliberation referrers for evidence projection: %w", err)
+	}
+	upperDigest := strings.Repeat("0", sha256.Size*2)
+	entries := make([]map[string]any, 0, len(plan.Entries))
+	for _, entry := range plan.Entries {
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
+		referrers, complete := index.Referrers(entry.DeliberationID)
+		entries = append(entries, nativeDispositionAuditEntry(entry, upperDigest, upperDigest, referrers, complete))
+	}
+	audit := nativeDispositionAuditMap(plan.ShipmentID, UTCNow(), entries)
+	encoded, err := json.MarshalIndent(map[string]any{
+		"post_close": map[string]any{nativeDispositionAuditKey: audit},
+	}, "", "  ")
+	if err != nil {
+		return 0, err
+	}
+	return len(encoded) + 1, nil
 }
 
 // checkNativeAudit requires one audit entry per planned deliberation whose digests match the verified progress.

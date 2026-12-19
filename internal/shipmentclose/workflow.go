@@ -183,7 +183,10 @@ func checkCascadeFinalSizeBudget(evPath string, invokingRecord map[string]any, p
 	const finalDiagnosticHeadroom = 256 * 1024
 	projected := len(invBytes) + 2*len(preBytes) + bundleOverheadEstimate + finalDiagnosticHeadroom
 	if projected > MaxEvidenceJSONBytes {
-		return fmt.Errorf("projected post_close evidence record (%d bytes) exceeds %d-byte limit; refusing to invoke shipment ship", projected, MaxEvidenceJSONBytes)
+		return backlogSizeUnsupported(
+			"projected post_close evidence record is %d bytes; allowed maximum is %d bytes; refusing to invoke shipment ship",
+			projected, MaxEvidenceJSONBytes,
+		)
 	}
 	return nil
 }
