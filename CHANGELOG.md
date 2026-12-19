@@ -4,6 +4,15 @@
 
 ### Changed
 
+- **Operation-substrate facade migration batch 2 (Phase 2, Milestone 3):** the
+  `detectors/par`, `detectors/art`, `detectors/doc`, `eval/benchmark`,
+  `telemetry`, `gitops`, `session`, and `verifyworkspace` packages now use
+  `internal/safefs` and/or `internal/procexec` directly for former facade names.
+  Files that still consume operation contracts, registry APIs, capability-cache
+  state, lifecycle recording, or verification policy retain `internal/ops` for
+  those non-facade APIs. Remaining facade consumers are `checkpoint`, `cli`,
+  `deploy`, `gates`, and `review`.
+
 - **Facade-only operation consumers now import substrate owners directly (Phase 2, Milestone 3):** the
   `backlogexec`, `tokenomics`, `version`, `docsonlycheck`, `outputshape`, `bundle`, `reviewescape`, `testgraph`,
   `preprci`, `shipmentclose`, and `workflow` packages use `internal/safefs` and/or `internal/procexec` rather than
