@@ -10,7 +10,7 @@ import (
 	"strings"
 
 	"github.com/softwaresalt/GSD/internal/jsonschema"
-	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/safefs"
 )
 
 // supportedSchemaVersion is the only schema_version this implementation understands.
@@ -68,7 +68,7 @@ func ValidateDispositionSidecarForWorkspace(workspace string, data []byte) Outco
 }
 
 func validateDispositionSidecar(workspace string, data []byte) Outcome {
-	res := ops.ParseBoundedJSON(data, "", ops.BoundedLimits{})
+	res := safefs.ParseBoundedJSON(data, "", safefs.BoundedLimits{})
 	if res.Quarantine != nil {
 		return historicalMalformed("disposition sidecar is unparseable")
 	}
@@ -135,7 +135,7 @@ func ClassifyBytes(data []byte, origin Origin) Outcome {
 // ClassifyBytesForWorkspace applies the same decision procedure using the
 // workspace-pinned checkpoint catalog for historical payloads.
 func ClassifyBytesForWorkspace(workspace string, data []byte, origin Origin) Outcome {
-	res := ops.ParseBoundedJSON(data, "", ops.BoundedLimits{})
+	res := safefs.ParseBoundedJSON(data, "", safefs.BoundedLimits{})
 	if q := res.Quarantine; q != nil {
 		if origin == OriginHistorical {
 			return historicalMalformed("historical record is unparseable")

@@ -20,6 +20,7 @@ import (
 	"github.com/softwaresalt/GSD/internal/backlogroot"
 	"github.com/softwaresalt/GSD/internal/jsonschema"
 	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/safefs"
 	"github.com/softwaresalt/GSD/schemas"
 )
 
@@ -332,7 +333,7 @@ func Amend(ctx context.Context, workspace string, req AmendRequest) ops.Operatio
 			}
 		}
 		noop := false
-		casConfig := ops.CASBackoffConfig{
+		casConfig := safefs.CASBackoffConfig{
 			MaxReadBytes:          scanLimits.MaxBytes,
 			BeforeCheck2:          testHookBeforeAmendPublication,
 			AdditionalGuards:      guards,
@@ -340,13 +341,13 @@ func Amend(ctx context.Context, workspace string, req AmendRequest) ops.Operatio
 			AdditionalGuardSHA256: hashes,
 			AdditionalGuardAbsent: absent,
 		}
-		var casResult ops.CASWriteResult
+		var casResult safefs.CASWriteResult
 		if supersede {
 			// The retained predecessor is published before the new head, so a
 			// concurrent reader never sees a head whose predecessor is missing.
 			casConfig.PublishOrder = []string{retainedRel, amendmentRel}
 			var encoded []byte
-			err = ops.CASBatchWriteWithBackoff(ctx, workspace, []string{amendmentRel, retainedRel}, casConfig, func(pre map[string]ops.FilePreState) (map[string][]byte, error) {
+			err = safefs.CASBatchWriteWithBackoff(ctx, workspace, []string{amendmentRel, retainedRel}, casConfig, func(pre map[string]safefs.FilePreState) (map[string][]byte, error) {
 				currentState, retainedState := pre[amendmentRel], pre[retainedRel]
 				if !currentState.Exists || sha256Hex(currentState.RawBytes) != sha256Hex(existing) ||
 					(retainedState.Exists && !bytes.Equal(retainedState.RawBytes, existing)) {
@@ -365,13 +366,13 @@ func Amend(ctx context.Context, workspace string, req AmendRequest) ops.Operatio
 			if err == nil {
 				// The batch published exactly encoded under its locks; re-reading
 				// the head here would race a later valid supersession.
-				casResult = ops.CASWriteResult{SHA256Hex: sha256Hex(encoded), RawBytes: encoded}
+				casResult = safefs.CASWriteResult{SHA256Hex: sha256Hex(encoded), RawBytes: encoded}
 			}
 		} else {
-			casResult, err = ops.CASWriteWithBackoff(ctx, workspace, casTarget, casConfig, func(pre ops.FilePreState) ([]byte, error) {
+			casResult, err = safefs.CASWriteWithBackoff(ctx, workspace, casTarget, casConfig, func(pre safefs.FilePreState) ([]byte, error) {
 				if legacyNoop {
 					noop = true
-					return nil, ops.ErrCASNoop
+					return nil, safefs.ErrCASNoop
 				}
 				if pre.Exists != current || (pre.Exists && sha256Hex(pre.RawBytes) != sha256Hex(existing)) {
 					return nil, errAmendmentPredecessorChanged
@@ -386,7 +387,7 @@ func Amend(ctx context.Context, workspace string, req AmendRequest) ops.Operatio
 				}
 				noop = isNoop
 				if isNoop {
-					return nil, ops.ErrCASNoop
+					return nil, safefs.ErrCASNoop
 				}
 				return encoded, nil
 			})
@@ -640,7 +641,7 @@ func resolveAmendSidecarPairSet(root, sidecarPath string, data []byte) (amendSid
 }
 
 func readAmendTarget(root, rel string) ([]byte, error) {
-	if _, err := ops.ResolveContainedPath(root, rel); err != nil {
+	if _, err := safefs.ResolveContainedPath(root, rel); err != nil {
 		return nil, err
 	}
 	contained, err := os.OpenRoot(root)
@@ -711,7 +712,7 @@ func inspectExistingFilePath(root *os.Root, rel string) (fs.FileInfo, error) {
 }
 
 func inspectOutputPath(root, rel string, create bool) error {
-	if _, err := ops.ResolveContainedPath(root, rel); err != nil {
+	if _, err := safefs.ResolveContainedPath(root, rel); err != nil {
 		return err
 	}
 	parts, err := safeSlashSegments(rel)
@@ -846,7 +847,7 @@ func loadCatalogSchema(workspace, relSchemaPath string) ([]byte, error) {
 	}
 	parts := append([]string{".gsd", "schemas", "checkpoints"}, segments...)
 	candidate := filepath.Join(append([]string{absWS}, parts...)...)
-	if _, err := ops.ResolveContainedPath(absWS, candidate); err != nil {
+	if _, err := safefs.ResolveContainedPath(absWS, candidate); err != nil {
 		return nil, err
 	}
 	cur := absWS

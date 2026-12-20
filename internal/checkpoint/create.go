@@ -14,6 +14,8 @@ import (
 
 	"github.com/softwaresalt/GSD/internal/backlogroot"
 	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/procexec"
+	"github.com/softwaresalt/GSD/internal/safefs"
 )
 
 // Bounds applied to the parsed create payload, each independently.
@@ -45,21 +47,21 @@ const (
 
 // Runner executes the delegated official backlogit create call with a FIXED
 // argument vector. It is replaceable only so tests can observe the call.
-type Runner func(ctx context.Context, workspace string, argv []string) (ops.ExecResult, error)
+type Runner func(ctx context.Context, workspace string, argv []string) (procexec.ExecResult, error)
 
-func defaultRunner(ctx context.Context, workspace string, argv []string) (ops.ExecResult, error) {
+func defaultRunner(ctx context.Context, workspace string, argv []string) (procexec.ExecResult, error) {
 	if len(argv) == 0 {
-		return ops.ExecResult{}, errors.New("empty argv")
+		return procexec.ExecResult{}, errors.New("empty argv")
 	}
 	// Resolve the executable BEFORE the exec guard so a PATH/PATHEXT resolution to a
 	// batch shim (backlogit.cmd/.bat, which would start cmd.exe) is judged by the
 	// guard on its real name and refused.
 	exe, err := exec.LookPath(argv[0])
 	if err != nil {
-		return ops.ExecResult{}, fmt.Errorf("%s is not on PATH", argv[0])
+		return procexec.ExecResult{}, fmt.Errorf("%s is not on PATH", argv[0])
 	}
 	resolved := append([]string{exe}, argv[1:]...)
-	return ops.ExecFixedArgv(ctx, ops.ExecSpec{Allowlist: []string{exe}, Argv: resolved, Dir: workspace})
+	return procexec.ExecFixedArgv(ctx, procexec.ExecSpec{Allowlist: []string{exe}, Argv: resolved, Dir: workspace})
 }
 
 var activeRunner Runner = defaultRunner
@@ -108,12 +110,12 @@ func Create(ctx context.Context, workspace string, req CreateRequest) ops.Operat
 	if len(data) > MaxSerializedBytes {
 		return refuse(CodeBoundSize, "payload is %d bytes; maximum serialized size is %d", len(data), MaxSerializedBytes)
 	}
-	parsed := ops.ParseBoundedJSON(data, "", ops.BoundedLimits{MaxBytes: MaxSerializedBytes, MaxDepth: MaxNestingDepth})
+	parsed := safefs.ParseBoundedJSON(data, "", safefs.BoundedLimits{MaxBytes: MaxSerializedBytes, MaxDepth: MaxNestingDepth})
 	if q := parsed.Quarantine; q != nil {
 		switch q.Reason {
-		case ops.QuarantineOversized:
+		case safefs.QuarantineOversized:
 			return refuse(CodeBoundSize, "payload exceeds the maximum serialized size of %d bytes", MaxSerializedBytes)
-		case ops.QuarantineTooDeep:
+		case safefs.QuarantineTooDeep:
 			return refuse(CodeBoundDepth, "payload nesting exceeds the maximum depth of %d", MaxNestingDepth)
 		}
 		return refuse(string(TokenRecordMalformed), "payload is not a parseable JSON document (%s)", q.Reason)
@@ -189,7 +191,7 @@ func readContainedFile(workspace, path string) ([]byte, *ops.OperationResult) {
 	if strings.TrimSpace(path) == "" {
 		return reject(CodePathRejected, "the file path is empty")
 	}
-	if _, err := ops.ResolveContainedPath(workspace, path); err != nil {
+	if _, err := safefs.ResolveContainedPath(workspace, path); err != nil {
 		return reject(CodePathRejected, "the file path is not workspace-contained")
 	}
 	absWS, err := filepath.Abs(workspace)

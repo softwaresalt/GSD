@@ -18,6 +18,7 @@ import (
 
 	"github.com/softwaresalt/GSD/internal/backlogroot"
 	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/safefs"
 	"gopkg.in/yaml.v3"
 )
 
@@ -33,7 +34,7 @@ const (
 )
 
 // scanLimits bound each historical record read.
-var scanLimits = ops.BoundedLimits{MaxBytes: 1 << 20, MaxDepth: 64}
+var scanLimits = safefs.BoundedLimits{MaxBytes: 1 << 20, MaxDepth: 64}
 
 var testHookBeforeScanStoreOpen func(string)
 

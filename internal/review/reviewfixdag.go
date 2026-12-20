@@ -20,7 +20,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/safefs"
 )
 
 const (
@@ -1147,11 +1147,11 @@ func reviewExtensionAuditContains(
 	workspaceRoot string,
 	decision ReviewCycleBudgetDecision,
 ) (bool, error) {
-	root, err := ops.ResolveContainedPath(workspaceRoot, ".")
+	root, err := safefs.ResolveContainedPath(workspaceRoot, ".")
 	if err != nil {
 		return false, fmt.Errorf("review fix DAG: resolve audit workspace: %w", err)
 	}
-	auditPath, err := ops.ResolveContainedPath(
+	auditPath, err := safefs.ResolveContainedPath(
 		root,
 		filepath.Join(".gsd", "gates", "remediation-extension-audit.jsonl"),
 	)
@@ -1349,7 +1349,7 @@ func WriteReviewCycleReceipt(
 		_ = lockRoot.Close()
 	}()
 	lockLeaf := reviewReceiptLockLeaf(root, relPath)
-	release, err := ops.AcquireRootedFileLock(lockRoot, lockLeaf)
+	release, err := safefs.AcquireRootedFileLock(lockRoot, lockLeaf)
 	if err != nil {
 		return "", fmt.Errorf("review receipt: acquire lock: %w", err)
 	}
@@ -1375,7 +1375,7 @@ func WriteReviewCycleReceipt(
 		return "", fmt.Errorf("review receipt: marshal: %w", err)
 	}
 	raw = append(raw, '\n')
-	if err := ops.AtomicWriteManagedTextForRelPath(receiptPath, filepath.ToSlash(relPath), raw, 0o644); err != nil {
+	if err := safefs.AtomicWriteManagedTextForRelPath(receiptPath, filepath.ToSlash(relPath), raw, 0o644); err != nil {
 		return "", fmt.Errorf("review receipt: write: %w", err)
 	}
 	return receiptPath, nil
@@ -1409,7 +1409,7 @@ func RecordReviewCycleBudgetTransition(
 	}
 	defer func() { _ = lockRoot.Close() }()
 	lockLeaf := reviewReceiptLockLeaf(root, relPath)
-	release, err := ops.AcquireRootedFileLock(lockRoot, lockLeaf)
+	release, err := safefs.AcquireRootedFileLock(lockRoot, lockLeaf)
 	if err != nil {
 		return "", ReviewCycleBudgetDecision{}, fmt.Errorf("review receipt: acquire lock: %w", err)
 	}
@@ -1463,7 +1463,7 @@ func RecordReviewCycleBudgetTransition(
 		return "", ReviewCycleBudgetDecision{}, fmt.Errorf("review receipt: marshal: %w", err)
 	}
 	raw = append(raw, '\n')
-	if err := ops.AtomicWriteManagedTextForRelPath(receiptPath, filepath.ToSlash(relPath), raw, 0o644); err != nil {
+	if err := safefs.AtomicWriteManagedTextForRelPath(receiptPath, filepath.ToSlash(relPath), raw, 0o644); err != nil {
 		return "", ReviewCycleBudgetDecision{}, fmt.Errorf("review receipt: write: %w", err)
 	}
 	return receiptPath, decision, nil
@@ -1507,7 +1507,7 @@ type reviewExtensionAuditRecord struct {
 
 func writeReviewExtensionAudit(root string, decision ReviewCycleBudgetDecision) error {
 	relDir := filepath.Join(".gsd", "gates")
-	auditDir, err := ops.ResolveContainedPath(root, relDir)
+	auditDir, err := safefs.ResolveContainedPath(root, relDir)
 	if err != nil {
 		return fmt.Errorf("review receipt: resolve audit directory: %w", err)
 	}
@@ -1515,7 +1515,7 @@ func writeReviewExtensionAudit(root string, decision ReviewCycleBudgetDecision) 
 		return fmt.Errorf("review receipt: create audit directory: %w", err)
 	}
 	lockRelDir := filepath.Join(".gsd", "runtime", "locks")
-	lockDir, err := ops.ResolveContainedPath(root, lockRelDir)
+	lockDir, err := safefs.ResolveContainedPath(root, lockRelDir)
 	if err != nil {
 		return fmt.Errorf("review receipt: resolve extension audit lock directory: %w", err)
 	}
@@ -1529,24 +1529,24 @@ func writeReviewExtensionAudit(root string, decision ReviewCycleBudgetDecision) 
 	defer func() { _ = auditRoot.Close() }()
 	var release func()
 	for attempt := 0; attempt < 500; attempt++ {
-		release, err = ops.AcquirePersistentRootedFileLock(
+		release, err = safefs.AcquirePersistentRootedFileLock(
 			auditRoot,
 			"remediation-extension-audit.lock",
 		)
 		if err == nil {
 			break
 		}
-		if !errors.Is(err, ops.ErrRecordingActive) {
+		if !errors.Is(err, safefs.ErrRecordingActive) {
 			return fmt.Errorf("review receipt: acquire extension audit lock: %w", err)
 		}
 		time.Sleep(2 * time.Millisecond)
 	}
 	if release == nil {
-		return fmt.Errorf("review receipt: acquire extension audit lock: %w", ops.ErrRecordingActive)
+		return fmt.Errorf("review receipt: acquire extension audit lock: %w", safefs.ErrRecordingActive)
 	}
 	defer release()
 	relPath := filepath.Join(relDir, "remediation-extension-audit.jsonl")
-	auditPath, err := ops.ResolveContainedPath(root, relPath)
+	auditPath, err := safefs.ResolveContainedPath(root, relPath)
 	if err != nil {
 		return fmt.Errorf("review receipt: resolve extension audit: %w", err)
 	}
@@ -1588,7 +1588,7 @@ func writeReviewExtensionAudit(root string, decision ReviewCycleBudgetDecision) 
 	}
 	updated = append(updated, recordRaw...)
 	updated = append(updated, '\n')
-	if err := ops.AtomicWriteManagedTextForRelPath(auditPath, filepath.ToSlash(relPath), updated, 0o644); err != nil {
+	if err := safefs.AtomicWriteManagedTextForRelPath(auditPath, filepath.ToSlash(relPath), updated, 0o644); err != nil {
 		return fmt.Errorf("review receipt: write extension audit: %w", err)
 	}
 	return nil
@@ -1617,7 +1617,7 @@ func ReadReviewCycleReceipt(
 		_ = lockRoot.Close()
 	}()
 	lockLeaf := reviewReceiptLockLeaf(root, relPath)
-	release, err := ops.AcquireRootedFileLock(lockRoot, lockLeaf)
+	release, err := safefs.AcquireRootedFileLock(lockRoot, lockLeaf)
 	if err != nil {
 		return ReviewCycleReceipt{}, fmt.Errorf("review receipt: acquire lock: %w", err)
 	}
@@ -1765,7 +1765,7 @@ func reflectSlicePrefix(previous, next []string) bool {
 }
 
 func reviewReceiptPaths(workspaceRoot, shipmentID string) (root, receiptDir, receiptPath, relPath string, err error) {
-	root, err = ops.ResolveContainedPath(workspaceRoot, ".")
+	root, err = safefs.ResolveContainedPath(workspaceRoot, ".")
 	if err != nil {
 		return "", "", "", "", fmt.Errorf("review receipt: workspace root: %w", err)
 	}
@@ -1773,7 +1773,7 @@ func reviewReceiptPaths(workspaceRoot, shipmentID string) (root, receiptDir, rec
 		return "", "", "", "", fmt.Errorf("review receipt: shipment %q is not a safe path component", shipmentID)
 	}
 	relPath = filepath.Join(".gsd", "runtime", "receipts", "review", shipmentID+".json")
-	receiptPath, err = ops.ResolveContainedPath(root, relPath)
+	receiptPath, err = safefs.ResolveContainedPath(root, relPath)
 	if err != nil {
 		return "", "", "", "", fmt.Errorf("review receipt: receipt path: %w", err)
 	}
@@ -1790,14 +1790,14 @@ func ensureReviewReceiptDir(root, receiptDir string) error {
 	current := root
 	for _, part := range parts {
 		current = filepath.Join(current, part)
-		resolved, err := ops.ResolveContainedPath(root, current)
+		resolved, err := safefs.ResolveContainedPath(root, current)
 		if err != nil {
 			return fmt.Errorf("review receipt: contained directory %q: %w", part, err)
 		}
 		if err := os.MkdirAll(resolved, 0o755); err != nil {
 			return fmt.Errorf("review receipt: create directory %q: %w", part, err)
 		}
-		resolved, err = ops.ResolveContainedPath(root, current)
+		resolved, err = safefs.ResolveContainedPath(root, current)
 		if err != nil {
 			return fmt.Errorf("review receipt: verify directory %q: %w", part, err)
 		}
