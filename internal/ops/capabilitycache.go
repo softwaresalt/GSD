@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/softwaresalt/GSD/internal/procexec"
+	"github.com/softwaresalt/GSD/internal/safefs"
 )
 
 // CapabilityCacheSchemaVersion identifies the durable projection format.
@@ -271,11 +272,11 @@ func (cache *PhaseCapabilityCache) probeCapabilityGeneration(ctx context.Context
 	var release func()
 	var err error
 	for attempt := 1; ; attempt++ {
-		release, err = AcquireRootedFileLock(runtimeRoot, capabilityProbeLockLeaf)
+		release, err = safefs.AcquireRootedFileLock(runtimeRoot, capabilityProbeLockLeaf)
 		if err == nil {
 			break
 		}
-		if !errors.Is(err, ErrRecordingActive) {
+		if !errors.Is(err, safefs.ErrRecordingActive) {
 			return CompactSurfaceProjection{}, err
 		}
 		doc, err := readCapabilityDocument(root)
@@ -295,7 +296,7 @@ func (cache *PhaseCapabilityCache) probeCapabilityGeneration(ctx context.Context
 			}
 			return reusedProjection, nil
 		}
-		if sleepErr := WaitCASRetry(lockCtx, CASBackoffConfig{}, attempt); sleepErr != nil {
+		if sleepErr := safefs.WaitCASRetry(lockCtx, safefs.CASBackoffConfig{}, attempt); sleepErr != nil {
 			return CompactSurfaceProjection{}, fmt.Errorf("capability cache: lock contention: %w", sleepErr)
 		}
 	}
@@ -562,7 +563,7 @@ func resolveWorkspaceCapabilityExecutable(root, toolName string) (string, string
 		leaf += ".exe"
 	}
 	relative := filepath.Join(".bin", leaf)
-	resolved, err := ResolveContainedPath(root, relative)
+	resolved, err := safefs.ResolveContainedPath(root, relative)
 	if err != nil {
 		return "", "", fmt.Errorf("capability local probe: resolve %s: %w", relative, err)
 	}
@@ -644,7 +645,7 @@ func RunMandatoryIndexSync(ctx context.Context, workspaceRoot string, syncFn fun
 	if err != nil {
 		return err
 	}
-	if _, err := ResolveContainedPath(root, "."); err != nil {
+	if _, err := safefs.ResolveContainedPath(root, "."); err != nil {
 		return fmt.Errorf("mandatory index sync root: %w", err)
 	}
 	if err := syncFn(ctx); err != nil {
@@ -864,7 +865,7 @@ func resolveCapabilityRoot(workspaceRoot string) (string, error) {
 	if err != nil || !info.IsDir() {
 		return "", errors.New("capability cache: workspace root is not a directory")
 	}
-	contained, err := ResolveContainedPath(real, ".")
+	contained, err := safefs.ResolveContainedPath(real, ".")
 	if err != nil {
 		return "", fmt.Errorf("capability cache root containment: %w", err)
 	}
@@ -919,7 +920,7 @@ func ensureCapabilityRuntime(root string) (*os.Root, error) {
 
 func readCapabilityDocument(root string) (capabilityCacheDocument, error) {
 	empty := newCapabilityDocument()
-	state, err := CaptureFilePreState(root, DefaultCapabilityHealthCacheRelPath)
+	state, err := safefs.CaptureFilePreState(root, DefaultCapabilityHealthCacheRelPath)
 	if err != nil {
 		return empty, fmt.Errorf("capability cache read: %w", err)
 	}
@@ -946,7 +947,7 @@ func recordCapabilityMutation(ctx context.Context, root string, mutate func(*cap
 	if mutate == nil {
 		return errors.New("capability cache mutation is required")
 	}
-	_, err := CASWriteWithBackoff(ctx, root, DefaultCapabilityHealthCacheRelPath, CASBackoffConfig{}, func(pre FilePreState) ([]byte, error) {
+	_, err := safefs.CASWriteWithBackoff(ctx, root, DefaultCapabilityHealthCacheRelPath, safefs.CASBackoffConfig{}, func(pre safefs.FilePreState) ([]byte, error) {
 		doc := newCapabilityDocument()
 		if pre.Exists {
 			if pre.Size > capabilityCacheMaxBytes {

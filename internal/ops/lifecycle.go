@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/softwaresalt/GSD/internal/safefs"
 )
 
 // LifecycleSchemaVersion is the schema_version for process-lifecycle JSONL records.
@@ -91,7 +93,7 @@ func rejectLinkOrReparseInRoot(root *os.Root, name string) (os.FileInfo, error) 
 		return nil, err
 	}
 	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("%w: non-regular file %s", ErrPathEscape, name)
+		return nil, fmt.Errorf("%w: non-regular file %s", safefs.ErrPathEscape, name)
 	}
 	return info, nil
 }
@@ -111,32 +113,32 @@ func openVerifiedSubRoot(parent *os.Root, name string, createIfMissing bool) (*o
 		return nil, nil, err
 	}
 	if info.Mode()&os.ModeSymlink != 0 || info.Mode()&os.ModeIrregular != 0 || !info.IsDir() {
-		return nil, nil, fmt.Errorf("%w: %s is not a regular directory", ErrPathEscape, name)
+		return nil, nil, fmt.Errorf("%w: %s is not a regular directory", safefs.ErrPathEscape, name)
 	}
 	sub, err := parent.OpenRoot(name)
 	if err != nil {
-		return nil, nil, fmt.Errorf("%w: open root %s: %v", ErrPathEscape, name, err)
+		return nil, nil, fmt.Errorf("%w: open root %s: %v", safefs.ErrPathEscape, name, err)
 	}
 	dotStat, err := sub.Stat(".")
 	if err != nil || !os.SameFile(info, dotStat) {
 		_ = sub.Close()
-		return nil, nil, fmt.Errorf("%w: directory identity mismatch on %s", ErrPathEscape, name)
+		return nil, nil, fmt.Errorf("%w: directory identity mismatch on %s", safefs.ErrPathEscape, name)
 	}
 	return sub, dotStat, nil
 }
 
 func acquireLifecycleLock(lockAbs string) (func(), error) {
 	for i := 0; i < lifecycleLockRetryAttempts; i++ {
-		rel, err := AcquireFileLock(lockAbs)
+		rel, err := safefs.AcquireFileLock(lockAbs)
 		if err == nil {
 			return rel, nil
 		}
-		if !errors.Is(err, ErrRecordingActive) {
+		if !errors.Is(err, safefs.ErrRecordingActive) {
 			return nil, err
 		}
 		time.Sleep(lifecycleLockRetryDelay)
 	}
-	return nil, fmt.Errorf("lifecycle telemetry: lock contention timeout on %s: %w", lockAbs, ErrRecordingActive)
+	return nil, fmt.Errorf("lifecycle telemetry: lock contention timeout on %s: %w", lockAbs, safefs.ErrRecordingActive)
 }
 
 // RecordAndReadProcessLifecycleEvents records ev in workspace and reads back all recorded events
@@ -206,7 +208,7 @@ func recordProcessLifecycleEventWithReadback(workspace string, ev ProcessLifecyc
 
 	// Verify the runtime directory path was not swapped while acquiring the lock.
 	if curRtInfo, lerr := gsdRoot.Lstat("runtime"); lerr != nil || !os.SameFile(rtDotStat, curRtInfo) {
-		return nil, fmt.Errorf("%w: runtime directory changed during lock acquisition", ErrPathEscape)
+		return nil, fmt.Errorf("%w: runtime directory changed during lock acquisition", safefs.ErrPathEscape)
 	}
 
 	const logName = "process-lifecycle.jsonl"
@@ -231,7 +233,7 @@ func recordProcessLifecycleEventWithReadback(workspace string, ev ProcessLifecyc
 		if err != nil {
 			return nil, fmt.Errorf("lifecycle telemetry: open log for rotation: %w", err)
 		}
-		if err := InspectRegularSingleLinkFile(srcFile); err != nil {
+		if err := safefs.InspectRegularSingleLinkFile(srcFile); err != nil {
 			_ = srcFile.Close()
 			return nil, err
 		}
@@ -242,9 +244,9 @@ func recordProcessLifecycleEventWithReadback(workspace string, ev ProcessLifecyc
 		}
 		rotFile, err := rtRoot.OpenFile(rotName, os.O_CREATE|os.O_WRONLY, 0o600)
 		if err != nil {
-			return nil, fmt.Errorf("%w: open rotated lifecycle log: %v", ErrPathEscape, err)
+			return nil, fmt.Errorf("%w: open rotated lifecycle log: %v", safefs.ErrPathEscape, err)
 		}
-		if err := InspectRegularSingleLinkFile(rotFile); err != nil {
+		if err := safefs.InspectRegularSingleLinkFile(rotFile); err != nil {
 			_ = rotFile.Close()
 			return nil, err
 		}
@@ -263,7 +265,7 @@ func recordProcessLifecycleEventWithReadback(workspace string, ev ProcessLifecyc
 		if err := rotFile.Close(); err != nil {
 			return nil, fmt.Errorf("lifecycle telemetry: close rotated log: %w", err)
 		}
-		if err := SyncDirectoryDurable(runtimeDir); err != nil {
+		if err := safefs.SyncDirectoryDurable(runtimeDir); err != nil {
 			return nil, err
 		}
 		needTruncate = true
@@ -275,21 +277,21 @@ func recordProcessLifecycleEventWithReadback(workspace string, ev ProcessLifecyc
 	}
 	f, err := rtRoot.OpenFile(logName, openFlags, 0o600)
 	if err != nil {
-		return nil, fmt.Errorf("%w: open lifecycle log: %v", ErrPathEscape, err)
+		return nil, fmt.Errorf("%w: open lifecycle log: %v", safefs.ErrPathEscape, err)
 	}
-	if err := InspectRegularSingleLinkFile(f); err != nil {
+	if err := safefs.InspectRegularSingleLinkFile(f); err != nil {
 		_ = f.Close()
 		return nil, err
 	}
 	fdStat, err := f.Stat()
 	if err != nil || !fdStat.Mode().IsRegular() {
 		_ = f.Close()
-		return nil, fmt.Errorf("%w: opened lifecycle log is not a regular file", ErrPathEscape)
+		return nil, fmt.Errorf("%w: opened lifecycle log is not a regular file", safefs.ErrPathEscape)
 	}
 	pathStat, err := rtRoot.Lstat(logName)
 	if err != nil || pathStat.Mode()&os.ModeSymlink != 0 || !pathStat.Mode().IsRegular() || !os.SameFile(fdStat, pathStat) {
 		_ = f.Close()
-		return nil, fmt.Errorf("%w: lifecycle log changed or is not regular", ErrPathEscape)
+		return nil, fmt.Errorf("%w: lifecycle log changed or is not regular", safefs.ErrPathEscape)
 	}
 	if needTruncate {
 		if err := f.Truncate(0); err != nil {
@@ -308,7 +310,7 @@ func recordProcessLifecycleEventWithReadback(workspace string, ev ProcessLifecyc
 	if err := f.Close(); err != nil {
 		return nil, fmt.Errorf("lifecycle telemetry: close log: %w", err)
 	}
-	if err := SyncDirectoryDurable(runtimeDir); err != nil {
+	if err := safefs.SyncDirectoryDurable(runtimeDir); err != nil {
 		return nil, err
 	}
 	if !readback {
@@ -316,9 +318,9 @@ func recordProcessLifecycleEventWithReadback(workspace string, ev ProcessLifecyc
 	}
 	rf, err := rtRoot.Open(logName)
 	if err != nil {
-		return nil, fmt.Errorf("%w: open lifecycle log for readback: %v", ErrPathEscape, err)
+		return nil, fmt.Errorf("%w: open lifecycle log for readback: %v", safefs.ErrPathEscape, err)
 	}
-	if err := InspectRegularSingleLinkFile(rf); err != nil {
+	if err := safefs.InspectRegularSingleLinkFile(rf); err != nil {
 		_ = rf.Close()
 		return nil, err
 	}

@@ -15,6 +15,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/softwaresalt/GSD/internal/safefs"
 )
 
 func TestVerifyRunnerChildHelper(t *testing.T) {
@@ -262,7 +264,7 @@ func TestRunVerificationCommandRejectsVacuousCapturesPanicsAndBindsTreeDigest(t 
 		}
 		symSHA := strings.TrimSpace(string(outHash))
 		runVerifyTestGit(t, ws120, "update-index", "--add", "--cacheinfo", "120000,"+symSHA+",pkg/sym")
-		if _, _, err := ComputeWorkspaceTreeDigest(ctx, ws120); !errors.Is(err, ErrPathEscape) {
+		if _, _, err := ComputeWorkspaceTreeDigest(ctx, ws120); !errors.Is(err, safefs.ErrPathEscape) {
 			t.Fatalf("%s: expected ErrPathEscape for tracked 120000 entry, got %v", marker, err)
 		}
 
@@ -271,7 +273,7 @@ func TestRunVerificationCommandRejectsVacuousCapturesPanicsAndBindsTreeDigest(t 
 		if err := os.Symlink(filepath.Join(wsSym, "pkg", "main.go"), filepath.Join(wsSym, "untracked-link.go")); err != nil {
 			t.Logf("symlink skipped: %v", err)
 		} else {
-			if _, _, err := ComputeWorkspaceTreeDigest(ctx, wsSym); !errors.Is(err, ErrPathEscape) {
+			if _, _, err := ComputeWorkspaceTreeDigest(ctx, wsSym); !errors.Is(err, safefs.ErrPathEscape) {
 				t.Fatalf("%s: expected ErrPathEscape for untracked symlink, got %v", marker, err)
 			}
 		}
@@ -314,7 +316,7 @@ func TestRunVerificationCommandRejectsVacuousCapturesPanicsAndBindsTreeDigest(t 
 			_ = os.Remove(pkgDir)
 			_ = os.Rename(origPkg, pkgDir)
 			swapped = false
-			if !errors.Is(swapErr, ErrPathEscape) {
+			if !errors.Is(swapErr, safefs.ErrPathEscape) {
 				t.Fatalf("%s: expected ErrPathEscape on ancestor swap-and-restore, got %v", marker, swapErr)
 			}
 		}
@@ -365,7 +367,7 @@ func TestRunVerificationCommandRejectsVacuousCapturesPanicsAndBindsTreeDigest(t 
 		// core.worktree mismatch fails with ErrPathEscape.
 		altWT := t.TempDir()
 		runVerifyTestGit(t, subAbs, "config", "core.worktree", altWT)
-		if _, _, err := ComputeWorkspaceTreeDigest(ctx, parent); !errors.Is(err, ErrPathEscape) {
+		if _, _, err := ComputeWorkspaceTreeDigest(ctx, parent); !errors.Is(err, safefs.ErrPathEscape) {
 			t.Fatalf("%s: expected ErrPathEscape on core.worktree mismatch, got %v", marker, err)
 		}
 		runVerifyTestGit(t, subAbs, "config", "--unset", "core.worktree")
@@ -380,7 +382,7 @@ func TestRunVerificationCommandRejectsVacuousCapturesPanicsAndBindsTreeDigest(t 
 			}
 			_, _, gitdirErr := ComputeWorkspaceTreeDigest(ctx, parent)
 			_ = os.WriteFile(dotGitPath, origDotGit, 0o644)
-			if !errors.Is(gitdirErr, ErrPathEscape) {
+			if !errors.Is(gitdirErr, safefs.ErrPathEscape) {
 				t.Fatalf("%s: expected ErrPathEscape for external gitdir:, got %v", marker, gitdirErr)
 			}
 		}
@@ -415,7 +417,7 @@ func TestRunVerificationCommandRejectsVacuousCapturesPanicsAndBindsTreeDigest(t 
 			_ = os.Remove(subAbs)
 			_ = os.Rename(origSub, subAbs)
 			swapped = false
-			if !errors.Is(subSwapErr, ErrPathEscape) {
+			if !errors.Is(subSwapErr, safefs.ErrPathEscape) {
 				t.Fatalf("%s: expected ErrPathEscape on submodule dir swap, got %v", marker, subSwapErr)
 			}
 		}
@@ -558,7 +560,7 @@ func TestRunVerificationCommandRejectsVacuousCapturesPanicsAndBindsTreeDigest(t 
 			if pidRaw, rerr := os.ReadFile(grandchildPIDFile); rerr == nil {
 				var gpid int
 				_, _ = fmt.Sscanf(strings.TrimSpace(string(pidRaw)), "%d", &gpid)
-				if gpid > 0 && IsProcessAlive(gpid) {
+				if gpid > 0 && safefs.IsProcessAlive(gpid) {
 					t.Fatalf("%s: grandchild PID %d survived Windows Job Object termination", marker, gpid)
 				}
 			}
