@@ -77,6 +77,14 @@ evidence supplied the explicitly declared fallback. The configured Stage model
 route was not honored. Persona coverage was inline under declared dispatch
 degradation; no independent or cross-model consensus is claimed.
 
+An additional manual `cadence-check --phase pre_claim` diagnostic was not an
+installed Stage, Ship, build-feature or PR-lifecycle requirement. It rejected
+the first candidate-HEAD anchor, then the branch-local review anchor because
+that helper requires an ancestor of `origin/main`. No third attempt, upstream
+ref mutation, push or gate bypass was performed. This does not replace the
+passing required Stage admission and `pre_approval` cadence simulation; do not
+claim that the separate upstream-anchor helper passed.
+
 Invoke a fresh Ship session for `259-S` on the selected branch. Ship owns
 test-first implementation, canonical verification, runtime diagnostic evidence,
 one combined Draft PR, in-branch closure, ready transition and P-009 merge.
