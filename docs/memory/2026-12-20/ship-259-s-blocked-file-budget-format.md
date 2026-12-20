@@ -43,12 +43,17 @@ Replace the table with exactly:
 
 then remove the stray empty `file-budget` marker block, commit, and resume Ship from `gsd workflow task-finish`.
 
-## Resolution (2026-12-20T19:15:00Z)
+## Resolution
+
+Recorded after the resolving commits below; chronology: `666941d` (Stage repair), `7cf760d` (claim state
+carried forward), `5e30568` (revert), leaf snapshot captured at `5e30568`, `8c79660` (re-applied implementation).
 
 * Stage repaired the budget through `backlogit update --description` and filed follow-up stash `33FF1749`
   (schema-validated `custom_fields.allowed_files`) as a separate work unit; commit `666941d`.
-* Ship carried the CLI-produced claim state forward (`chore(backlog): carry forward 259-S claim state ...`).
-* `task-finish` still requires a readable, unchanged File Budget at the change boundary and a pre-dispatch leaf
+* Ship carried the CLI-produced claim state forward in `7cf760d`.
+* `task-finish` requires a readable, unchanged File Budget at the change boundary and a pre-dispatch leaf
   snapshot for code tasks. The implementation commit `f84cef3` predated the readable budget, so Ship re-ran dispatch
-  without rewriting history: revert `f84cef3`, capture the leaf snapshot at the readable-budget head, then
-  cherry-pick the identical implementation commit.
+  without rewriting history: revert `f84cef3` (`5e30568`), capture the leaf snapshot, then cherry-pick the
+  identical implementation (`8c79660`). `8c79660`, not `f84cef3`, is the implementation commit on the branch.
+* Task 251.009-T was completed and now lives at `.backlogit/archive/251.009-T.md`; the queue path cited above is
+  historical.
