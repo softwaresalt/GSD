@@ -19,6 +19,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/softwaresalt/GSD/internal/backlogexec"
 	"github.com/softwaresalt/GSD/internal/backlogroot"
@@ -4704,15 +4705,28 @@ func TestWorkflowZeroEdgeFlakeRetry(t *testing.T) {
 		})
 	})
 
-	t.Run("RetryFailurePreservesOriginalAndRetryDiagnostics", func(t *testing.T) {
+	type retryFailureObservation struct {
+		diagnostic  string
+		fragment    string
+		excerpt     string
+		packagePath string
+		retryStdout []byte
+	}
+	runRetryFailure := func(
+		t *testing.T,
+		module string,
+		retryStdout func(string) []byte,
+		retryStderr []byte,
+	) retryFailureObservation {
+		t.Helper()
 		workspace := t.TempDir()
 		writeWorkflowHarnessFile(
 			t,
 			workspace,
 			"go.mod",
-			"module example.invalid/diagnostics\n\ngo 1.24.0\n",
+			"module "+module+"\n\ngo 1.24.0\n",
 		)
-		packagePath := "example.invalid/diagnostics/internal/untouched"
+		packagePath := module + "/internal/untouched"
 		originalStdout := []byte(strings.Join([]string{
 			`{"Action":"output","Package":"` + packagePath + `","Test":"TestOriginalFailure","Output":"original assertion failed\n"}`,
 			`{"Action":"fail","Package":"` + packagePath + `","Test":"TestOriginalFailure"}`,
@@ -4724,12 +4738,16 @@ func TestWorkflowZeroEdgeFlakeRetry(t *testing.T) {
 			Stderr:   []byte("original stderr diagnostic"),
 		}
 		retryCause := fmt.Errorf("retry guest unavailable")
+		retryOutput := []byte(
+			`{"Action":"fail","Package":"` + packagePath + `"}` + "\n",
+		)
+		if retryStdout != nil {
+			retryOutput = retryStdout(packagePath)
+		}
 		retryResult := procexec.ExecResult{
 			ExitCode: 1,
-			Stdout: []byte(
-				`{"Action":"fail","Package":"` + packagePath + `"}` + "\n",
-			),
-			Stderr: []byte("retry stderr diagnostic"),
+			Stdout:   retryOutput,
+			Stderr:   retryStderr,
 		}
 		calls := 0
 		runner := workflowGuestFunc(func(
@@ -4761,26 +4779,249 @@ func TestWorkflowZeroEdgeFlakeRetry(t *testing.T) {
 			t.Fatalf("retry cause was not preserved: %v", err)
 		}
 		diagnostic := err.Error()
-		for _, want := range []string{
-			"retry guest unavailable",
-			packagePath,
-			"TestOriginalFailure",
-			"original assertion failed",
-		} {
-			if !strings.Contains(diagnostic, want) {
-				t.Fatalf("retry error missing %q: %s", want, diagnostic)
-			}
-		}
 		if len(diagnostic) > 6<<10 {
 			t.Fatalf("retry error was not bounded: len=%d", len(diagnostic))
 		}
+		const stderrLabel = "retry stderr: "
+		fragmentStart := strings.Index(diagnostic, "retry failure diagnostics")
+		if fragmentStart < 0 {
+			t.Fatalf("retry diagnostic fragment is missing: %s", diagnostic)
+		}
+		fragmentEndOffset := strings.Index(diagnostic[fragmentStart:], "\n")
+		if fragmentEndOffset < 0 {
+			t.Fatalf("retry diagnostic fragment is not terminated: %s", diagnostic)
+		}
+		fragment := diagnostic[fragmentStart : fragmentStart+fragmentEndOffset]
+		stderrStart := strings.Index(fragment, stderrLabel)
+		if stderrStart < 0 {
+			t.Fatalf("retry diagnostic missing labelled stderr: %s", fragment)
+		}
+		excerpt := fragment[stderrStart+len(stderrLabel):]
+		if !strings.HasSuffix(fragment, stderrLabel+excerpt) {
+			t.Fatalf("retry diagnostic did not retain the full stderr suffix: %s", fragment)
+		}
+		if !utf8.ValidString(fragment) {
+			t.Fatalf("retry diagnostic fragment is not valid UTF-8: %q", fragment)
+		}
+		if !utf8.ValidString(excerpt) {
+			t.Fatalf("retry stderr is not valid UTF-8: %q", excerpt)
+		}
+		if len(excerpt) > 768 {
+			t.Fatalf("retry stderr excerpt exceeds 768 bytes: len=%d", len(excerpt))
+		}
+		if len(fragment) > 1536 {
+			t.Fatalf("retry diagnostic fragment exceeds 1536 bytes: len=%d", len(fragment))
+		}
 		if calls != 2 {
 			t.Fatalf("retry calls=%d, want initial plus retry", calls)
+		}
+		if recovering.recovered {
+			t.Fatal("retry execution error was reported as recovered")
 		}
 		if got.ExitCode != original.ExitCode ||
 			!slices.Equal(got.Stdout, original.Stdout) ||
 			!slices.Equal(got.Stderr, original.Stderr) {
 			t.Fatalf("retry failure lost the original result: got=%#v want=%#v", got, original)
+		}
+
+		return retryFailureObservation{
+			diagnostic:  diagnostic,
+			fragment:    fragment,
+			excerpt:     excerpt,
+			packagePath: packagePath,
+			retryStdout: retryOutput,
+		}
+	}
+
+	t.Run("RetryFailurePreservesOriginalAndRetryDiagnostics", func(t *testing.T) {
+		observation := runRetryFailure(
+			t,
+			"example.invalid/diagnostics",
+			nil,
+			[]byte("retry stderr diagnostic"),
+		)
+		for _, want := range []string{
+			"retry guest unavailable",
+			observation.packagePath,
+			"TestOriginalFailure",
+			"original assertion failed",
+			"original stderr diagnostic",
+			"retry stderr diagnostic",
+		} {
+			if !strings.Contains(observation.diagnostic, want) {
+				t.Fatalf("retry error missing %q: %s", want, observation.diagnostic)
+			}
+		}
+	})
+
+	t.Run("RetryFailureStderrIsRedactedUTF8SafeAndBounded", func(t *testing.T) {
+		straddlePrefix := strings.Repeat("a", 749) + ":"
+		straddleSecret := "ghp_" + strings.Repeat("s", 40)
+		straddleStderr := straddlePrefix + straddleSecret + strings.Repeat("z", 100)
+		utf8Secret := "ghp_" + strings.Repeat("s", 40)
+		utf8Stderr := utf8Secret + ":" + strings.Repeat("a", 756) + "界" + strings.Repeat("z", 100)
+		maxStderr := strings.Repeat("m", 900)
+
+		tests := []struct {
+			name        string
+			stderr      []byte
+			retryStdout func(string) []byte
+			precheck    func(*testing.T)
+			check       func(*testing.T, retryFailureObservation)
+		}{
+			{
+				name:   "OversizedMetadataAndMaxStderr",
+				stderr: []byte(maxStderr),
+				retryStdout: func(packagePath string) []byte {
+					var stdout strings.Builder
+					for _, output := range []string{
+						strings.Repeat("a", 1024),
+						strings.Repeat("b", 1024),
+						strings.Repeat("c", 1024),
+					} {
+						fmt.Fprintf(
+							&stdout,
+							"{\"Action\":\"output\",\"Package\":%q,\"Output\":%q}\n",
+							packagePath,
+							output,
+						)
+					}
+					fmt.Fprintf(
+						&stdout,
+						"{\"Action\":\"fail\",\"Package\":%q}\n",
+						packagePath,
+					)
+					return []byte(stdout.String())
+				},
+				check: func(t *testing.T, observation retryFailureObservation) {
+					summary, err := preprci.ParseGoTestJSON(observation.retryStdout)
+					if err != nil {
+						t.Fatalf("parse retry stdout fixture: %v", err)
+					}
+					if len(summary.FailedPackageOutput[observation.packagePath]) <= 2<<10 {
+						t.Fatalf(
+							"retry package output fixture is too small: len=%d",
+							len(summary.FailedPackageOutput[observation.packagePath]),
+						)
+					}
+					wantExcerpt := strings.Repeat("m", 768)
+					if observation.excerpt != wantExcerpt {
+						t.Fatalf(
+							"retry stderr excerpt was not preserved at its maximum length: len=%d",
+							len(observation.excerpt),
+						)
+					}
+					if !strings.HasSuffix(observation.fragment, "retry stderr: "+wantExcerpt) {
+						t.Fatal("retry diagnostic did not end with the full labelled stderr excerpt")
+					}
+				},
+			},
+			{
+				name:   "RedactsBeforeTruncationAtSecretBoundary",
+				stderr: []byte(straddleStderr),
+				precheck: func(t *testing.T) {
+					secretStart := len(straddlePrefix)
+					secretEnd := secretStart + len(straddleSecret)
+					if secretStart >= 768 || secretEnd <= 768 {
+						t.Fatal("straddling secret fixture does not cross the 768-byte boundary")
+					}
+					redacted := preprci.RedactOutput([]byte(straddleStderr))
+					if strings.Contains(redacted, straddleSecret) || !strings.Contains(redacted, "[REDACTED]") {
+						t.Fatal("straddling secret is not recognized by the redactor")
+					}
+				},
+				check: func(t *testing.T, observation retryFailureObservation) {
+					if strings.Contains(observation.excerpt, "ghp_") {
+						t.Fatalf("retry stderr leaked the secret prefix: %q", observation.excerpt)
+					}
+					if strings.Contains(observation.excerpt, "sss") {
+						t.Fatalf("retry stderr leaked a partial secret body: %q", observation.excerpt)
+					}
+				},
+			},
+			{
+				name:   "UTF8TruncationBoundary",
+				stderr: []byte(utf8Stderr),
+				precheck: func(t *testing.T) {
+					redacted := preprci.RedactOutput([]byte(utf8Stderr))
+					if strings.Contains(redacted, utf8Secret) {
+						t.Fatal("retry stderr fixture secret is not recognized by the redactor")
+					}
+					if len(redacted) <= 768 {
+						t.Fatalf("retry stderr fixture is too short: len=%d", len(redacted))
+					}
+					if utf8.ValidString(redacted[:768]) {
+						t.Fatal("retry stderr fixture does not split a UTF-8 rune at the 768-byte boundary")
+					}
+				},
+				check: func(t *testing.T, observation retryFailureObservation) {
+					if strings.Contains(observation.excerpt, utf8Secret) {
+						t.Fatalf("retry stderr leaked secret: %q", observation.excerpt)
+					}
+				},
+			},
+			{
+				name: "NilStderrUsesEmptyMarker",
+				check: func(t *testing.T, observation retryFailureObservation) {
+					if observation.excerpt != "<empty>" {
+						t.Fatalf("nil retry stderr excerpt=%q, want <empty>", observation.excerpt)
+					}
+				},
+			},
+			{
+				name:   "EmptyStderrUsesEmptyMarker",
+				stderr: []byte{},
+				check: func(t *testing.T, observation retryFailureObservation) {
+					if observation.excerpt != "<empty>" {
+						t.Fatalf("empty retry stderr excerpt=%q, want <empty>", observation.excerpt)
+					}
+				},
+			},
+			{
+				name:   "WhitespaceStderrUsesEmptyMarker",
+				stderr: []byte(" \t\r\n"),
+				check: func(t *testing.T, observation retryFailureObservation) {
+					if observation.excerpt != "<empty>" {
+						t.Fatalf("whitespace retry stderr excerpt=%q, want <empty>", observation.excerpt)
+					}
+				},
+			},
+			{
+				name:   "LargeWhitespaceStderrUsesEmptyMarker",
+				stderr: []byte(strings.Repeat(" \t\n", 70000)),
+				check: func(t *testing.T, observation retryFailureObservation) {
+					if observation.excerpt != "<empty>" {
+						t.Fatalf("large whitespace retry stderr excerpt=%q, want <empty>", observation.excerpt)
+					}
+				},
+			},
+			{
+				name:   "EscapesCRLF",
+				stderr: []byte("a\r\nb\nc"),
+				check: func(t *testing.T, observation retryFailureObservation) {
+					const want = `a\r\nb\nc`
+					if observation.excerpt != want {
+						t.Fatalf("escaped retry stderr excerpt=%q, want %q", observation.excerpt, want)
+					}
+					if strings.ContainsAny(observation.fragment, "\r\n") {
+						t.Fatalf("retry diagnostic fragment contains a raw newline: %q", observation.fragment)
+					}
+				},
+			},
+		}
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				if tc.precheck != nil {
+					tc.precheck(t)
+				}
+				observation := runRetryFailure(
+					t,
+					"example.invalid/bounded-diagnostics",
+					tc.retryStdout,
+					tc.stderr,
+				)
+				tc.check(t, observation)
+			})
 		}
 	})
 

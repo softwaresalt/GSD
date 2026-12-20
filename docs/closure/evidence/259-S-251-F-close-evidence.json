@@ -1,0 +1,445 @@
+{
+  "captured_at": "2026-12-20T22:56:40.169352Z",
+  "classifier_verdict": "CASCADE",
+  "closure_mode": "in_branch",
+  "completed_at": "2026-12-20T22:57:55.808210Z",
+  "engine_verdict": "VERIFIED",
+  "feature_id": "251-F",
+  "invocation": {
+    "duration_ms": 70243.97,
+    "exit_code": 0,
+    "finished_at": "2026-12-20T22:57:50.470774Z",
+    "started_at": "2026-12-20T22:56:40.222851Z",
+    "stderr_truncated": false,
+    "stdout_truncated": false,
+    "timed_out": false
+  },
+  "last_code_affecting_head": "3363237b7defae15d32bba61ff4fccc1a66e46c5",
+  "merge_commit_sha": null,
+  "mutation_state": "completed",
+  "phase": "post_close",
+  "post_close": {
+    "bundle": {
+      "command_duration_ms": 70243.97,
+      "command_executed": [
+        "C:\\Source\\GitHub\\GSD\\.bin\\backlogit.exe",
+        "shipment",
+        "ship",
+        "259-S",
+        "--sha",
+        "3363237b7defae15d32bba61ff4fccc1a66e46c5",
+        "--message",
+        "[REDACTED_MESSAGE]",
+        "--author",
+        "software.salt@gmail.com",
+        "--no-update-check"
+      ],
+      "command_exit_code": 0,
+      "command_stderr_snippet": "time=2026-12-20T14:56:40.310-08:00 level=INFO msg=\"shipment command invoked\" operation=shipment-ship shipment_id=259-S\ntime=2026-12-20T14:56:40.314-08:00 level=INFO msg=\"INFO config loaded package=config workspace=C:\\\\Source\\\\GitHub\\\\GSD\\\\.backlogit\"\ntime=2026-12-20T14:56:40.333-08:00 level=INFO msg=\"workspace initialized\" storage_root=C:\\Source\\GitHub\\GSD\\.backlogit auto_recover=true duration_ms=23\nvalidating member 1/2: 251-F (skipped: not a task or subtask member)\nvalidating member 2/2: 251.009-T\nvalidating member 1/2: 251-F (skipped: not a task or subtask member)\nvalidating member 2/2: 251.009-T\ntime=2026-12-20T14:57:01.979-08:00 level=INFO msg=\"shipment status changed\" shipment_id=259-S new_status=shipped\ntime=2026-12-20T14:57:01.992-08:00 level=INFO msg=\"index may be stale after mutation\" item_id=259-S artifact_type=shipment\ntime=2026-12-20T14:57:23.932-08:00 level=INFO msg=\"index may be stale after mutation\" item_id=251.009-T artifact_type=task\ntime=2026-12-20T14:57:33.951-08:00 level=INFO msg=\"index may be stale after mutation\" item_id=251-F artifact_type=feature\ntime=2026-12-20T14:57:44.423-08:00 level=INFO msg=\"index may be stale after mutation\" item_id=259-S artifact_type=shipment\ntime=2026-12-20T14:57:44.462-08:00 level=INFO msg=\"index may be stale after mutation\" item_id=259-S artifact_type=shipment",
+      "command_timed_out": false,
+      "deliberation_plan": {
+        "applied_count": 0,
+        "dry_run": true,
+        "entries": [
+          {
+            "action": "retained",
+            "archived_status": null,
+            "current_status": "queued",
+            "deliberation_id": "047-DL",
+            "file_path": "C:\\Source\\GitHub\\GSD\\.backlogit\\queue\\047-DL.md",
+            "link_sources": [
+              "description"
+            ],
+            "linked_via_items": [
+              "259-S",
+              "251-F",
+              "251.009-T"
+            ],
+            "location": "queue",
+            "outcome": "retained_description_mention",
+            "reason": "Deliberation '047-DL' is only mentioned in description/references ([description]), not linked via source_deliberation_id; retained.",
+            "reason_code": "retained_description_mention",
+            "target_status": "Harvested"
+          }
+        ],
+        "missing_count": 0,
+        "noop_count": 0,
+        "schema_version": "1.0.0",
+        "shipment_id": "259-S"
+      },
+      "engine_simulation": {
+        "archive_resident_done": [
+          "251.009-T"
+        ],
+        "expanded_children_checked": [],
+        "ignored_dependency_links": [],
+        "inert_already_archived": [],
+        "inert_non_cascade_status": [
+          "251-F"
+        ],
+        "shipment_id": "259-S",
+        "would_mutate_items": [
+          "251.009-T"
+        ]
+      },
+      "failure_diagnosis_code": "NONE",
+      "member_mutations_detected": [],
+      "passed": true,
+      "post_deliberation_snapshots": [
+        {
+          "archived_status": null,
+          "item_id": "047-DL",
+          "location": "queue",
+          "sha256": "1ddb45ba552c0e3c194c81ad12c11b9ee4f58411bccc43039b455705bd8e9b49",
+          "status": "queued"
+        }
+      ],
+      "post_member_snapshots": [
+        {
+          "archived_status": "done",
+          "item_id": "251-F",
+          "location": "archive",
+          "sha256": "d992a0cb16623da2d7da9916b057892f35d80434a05e977807a1469a12f629f8",
+          "status": "archived"
+        },
+        {
+          "archived_status": "done",
+          "item_id": "251.009-T",
+          "location": "archive",
+          "sha256": "2081fcfe1253a2cf83c55bdc734f0c6a671e370cbc14ac84119f6eec0e82cadc",
+          "status": "archived"
+        }
+      ],
+      "post_out_of_manifest_snapshots": [],
+      "post_shipment_archived_status": "shipped",
+      "post_shipment_location": "archive",
+      "post_shipment_sha256": "aec91dd608e91b2a87b66d1a9db448ea542970d90fee1419ac81683fd36fae0e",
+      "post_shipment_status": "archived",
+      "pre_classification": {
+        "all_reason_codes": [
+          "ELIGIBLE_CASCADE_SHIP"
+        ],
+        "diagnostics": [],
+        "eligible_for_cascade_ship": true,
+        "linked_deliberation_ids": [
+          "047-DL"
+        ],
+        "manifest_item_ids": [
+          "251-F",
+          "251.009-T"
+        ],
+        "members": [
+          {
+            "archived_status": null,
+            "artifact_type": "feature",
+            "blocking_reasons": [],
+            "children": [],
+            "engine_inert": true,
+            "item_id": "251-F",
+            "location": "queue",
+            "parent_id": null,
+            "status": "active"
+          },
+          {
+            "archived_status": null,
+            "artifact_type": "task",
+            "blocking_reasons": [],
+            "children": [],
+            "engine_inert": true,
+            "item_id": "251.009-T",
+            "location": "archive",
+            "parent_id": "251-F",
+            "status": "done"
+          }
+        ],
+        "out_of_manifest_descendant_ids": [],
+        "qualifying_feature_ids": [
+          "251-F"
+        ],
+        "reason_code": "ELIGIBLE_CASCADE_SHIP",
+        "recommended_closure_path": "cascade_ship_shipment",
+        "schema_version": "1.0.0",
+        "shipment_archived_status": null,
+        "shipment_id": "259-S",
+        "shipment_location": "queue",
+        "shipment_status": "active",
+        "summary": "Shipment 259-S is in queue/ with status=\"active\" while all 2 manifest member(s) are engine-inert; P-015 narrow backlogit_ship_shipment exception is eligible.",
+        "unsafe_extra_live_children": []
+      },
+      "pre_deliberation_snapshots": [
+        {
+          "archived_status": null,
+          "item_id": "047-DL",
+          "location": "queue",
+          "sha256": "1ddb45ba552c0e3c194c81ad12c11b9ee4f58411bccc43039b455705bd8e9b49",
+          "status": "queued"
+        }
+      ],
+      "pre_member_snapshots": [
+        {
+          "archived_status": null,
+          "item_id": "251-F",
+          "location": "queue",
+          "sha256": "8ee891fb59e4540d8fec7b71c6766f3adb164a74e10796f0da648c3a744d08e0",
+          "status": "active"
+        },
+        {
+          "archived_status": null,
+          "item_id": "251.009-T",
+          "location": "archive",
+          "sha256": "a4d57283f5163b7d720068c64bf380b36ca65490250af6433bf69b2d34888677",
+          "status": "done"
+        }
+      ],
+      "pre_out_of_manifest_snapshots": [],
+      "pre_shipment_sha256": "a585e5b2e1d1a5974672a53c78515a72e30149b60dbc6fecaa2fb03e4bbb3559",
+      "remediation_steps": [],
+      "schema_version": "1.0.0",
+      "shipment_id": "259-S",
+      "status": "PASS",
+      "summary": "P-015 cascade closure verified for 259-S: shipment archived with archived_status='shipped' and all 2 member(s) verified in archive (2 transitioned/normalized, 0 pre-archived byte-identical; 0 unexpected mutations).",
+      "verification_mode": "execute_cascade_ship",
+      "verified_at_utc": "2026-12-20T22:57:50Z"
+    },
+    "linked_deliberation_audit": {
+      "entries": [
+        {
+          "action": "retained",
+          "deliberation_id": "047-DL",
+          "live_referrer_count": 0,
+          "live_referrer_ids": [],
+          "outcome": "retained_description_mention",
+          "post_record_sha256": "1ddb45ba552c0e3c194c81ad12c11b9ee4f58411bccc43039b455705bd8e9b49",
+          "pre_record_sha256": "1ddb45ba552c0e3c194c81ad12c11b9ee4f58411bccc43039b455705bd8e9b49",
+          "referrer_scan_complete": true
+        }
+      ],
+      "recorded_at": "2026-12-20T22:57:53.220643Z",
+      "schema_version": 1,
+      "shipment_id": "259-S"
+    },
+    "linked_deliberation_disposition": {
+      "applied_count": 0,
+      "dry_run": false,
+      "entries": [
+        {
+          "action": "retained",
+          "archived_status": null,
+          "current_status": "queued",
+          "deliberation_id": "047-DL",
+          "file_path": "C:\\Source\\GitHub\\GSD\\.backlogit\\queue\\047-DL.md",
+          "link_sources": [
+            "description"
+          ],
+          "linked_via_items": [
+            "259-S",
+            "251-F",
+            "251.009-T"
+          ],
+          "location": "queue",
+          "outcome": "retained_description_mention",
+          "reason": "Deliberation '047-DL' is only mentioned in description/references ([description]), not linked via source_deliberation_id; retained.",
+          "reason_code": "retained_description_mention",
+          "target_status": "Harvested"
+        }
+      ],
+      "missing_count": 0,
+      "noop_count": 0,
+      "schema_version": "1.0.0",
+      "shipment_id": "259-S"
+    },
+    "parse_error": null,
+    "postcondition_verdict": "pass",
+    "session_transition": "complete"
+  },
+  "pre_close": {
+    "authorize_validity_seconds": 120,
+    "authorize_window_seconds": 180,
+    "captured_at": "2026-12-20T22:56:24.877252Z",
+    "classifier_verdict": "CASCADE",
+    "close_path_selection": {
+      "classifier_verdict": "CASCADE",
+      "engine_verdict": "VERIFIED",
+      "reason_code": "ELIGIBLE_CASCADE_SHIP",
+      "selected_close_path": "cascade"
+    },
+    "deliberation_plan": {
+      "applied_count": 0,
+      "dry_run": true,
+      "entries": [
+        {
+          "action": "retained",
+          "archived_status": null,
+          "current_status": "queued",
+          "deliberation_id": "047-DL",
+          "file_path": "C:\\Source\\GitHub\\GSD\\.backlogit\\queue\\047-DL.md",
+          "link_sources": [
+            "description"
+          ],
+          "linked_via_items": [
+            "259-S",
+            "251-F",
+            "251.009-T"
+          ],
+          "location": "queue",
+          "outcome": "retained_description_mention",
+          "reason": "Deliberation '047-DL' is only mentioned in description/references ([description]), not linked via source_deliberation_id; retained.",
+          "reason_code": "retained_description_mention",
+          "target_status": "Harvested"
+        }
+      ],
+      "missing_count": 0,
+      "noop_count": 0,
+      "schema_version": "1.0.0",
+      "shipment_id": "259-S"
+    },
+    "engine_semantics": {
+      "commit": "5d47e8d",
+      "engine_verdict": "VERIFIED",
+      "minor_line": "1.13",
+      "probe_surface": "cli",
+      "reason_code": "ENGINE_SEMANTICS_VERIFIED",
+      "verified_minor_lines": [
+        "1.13+"
+      ],
+      "version": "1.13.0"
+    },
+    "engine_simulation": {
+      "archive_resident_done": [
+        "251.009-T"
+      ],
+      "expanded_children_checked": [],
+      "ignored_dependency_links": [],
+      "inert_already_archived": [],
+      "inert_non_cascade_status": [
+        "251-F"
+      ],
+      "shipment_id": "259-S",
+      "would_mutate_items": [
+        "251.009-T"
+      ]
+    },
+    "linked_deliberation_disposition": {
+      "applied_count": 0,
+      "dry_run": true,
+      "entries": [
+        {
+          "action": "retained",
+          "archived_status": null,
+          "current_status": "queued",
+          "deliberation_id": "047-DL",
+          "file_path": "C:\\Source\\GitHub\\GSD\\.backlogit\\queue\\047-DL.md",
+          "link_sources": [
+            "description"
+          ],
+          "linked_via_items": [
+            "259-S",
+            "251-F",
+            "251.009-T"
+          ],
+          "location": "queue",
+          "outcome": "retained_description_mention",
+          "reason": "Deliberation '047-DL' is only mentioned in description/references ([description]), not linked via source_deliberation_id; retained.",
+          "reason_code": "retained_description_mention",
+          "target_status": "Harvested"
+        }
+      ],
+      "missing_count": 0,
+      "noop_count": 0,
+      "schema_version": "1.0.0",
+      "shipment_id": "259-S"
+    },
+    "manifest_members": [
+      {
+        "archived_status": null,
+        "item_id": "251-F",
+        "location": "queue",
+        "sha256": "8ee891fb59e4540d8fec7b71c6766f3adb164a74e10796f0da648c3a744d08e0",
+        "status": "active"
+      },
+      {
+        "archived_status": null,
+        "item_id": "251.009-T",
+        "location": "archive",
+        "sha256": "a4d57283f5163b7d720068c64bf380b36ca65490250af6433bf69b2d34888677",
+        "status": "done"
+      }
+    ],
+    "observation_set": [],
+    "out_of_manifest_descendants": [],
+    "outside_shipment_sha256": "4703c9695e29fd42eaa10b8bed1e73d84136671dc749b5da62cc96feb8c1af71",
+    "pre_classification": {
+      "all_reason_codes": [
+        "ELIGIBLE_CASCADE_SHIP"
+      ],
+      "diagnostics": [],
+      "eligible_for_cascade_ship": true,
+      "linked_deliberation_ids": [
+        "047-DL"
+      ],
+      "manifest_item_ids": [
+        "251-F",
+        "251.009-T"
+      ],
+      "members": [
+        {
+          "archived_status": null,
+          "artifact_type": "feature",
+          "blocking_reasons": [],
+          "children": [],
+          "engine_inert": true,
+          "item_id": "251-F",
+          "location": "queue",
+          "parent_id": null,
+          "status": "active"
+        },
+        {
+          "archived_status": null,
+          "artifact_type": "task",
+          "blocking_reasons": [],
+          "children": [],
+          "engine_inert": true,
+          "item_id": "251.009-T",
+          "location": "archive",
+          "parent_id": "251-F",
+          "status": "done"
+        }
+      ],
+      "out_of_manifest_descendant_ids": [],
+      "qualifying_feature_ids": [
+        "251-F"
+      ],
+      "reason_code": "ELIGIBLE_CASCADE_SHIP",
+      "recommended_closure_path": "cascade_ship_shipment",
+      "schema_version": "1.0.0",
+      "shipment_archived_status": null,
+      "shipment_id": "259-S",
+      "shipment_location": "queue",
+      "shipment_status": "active",
+      "summary": "Shipment 259-S is in queue/ with status=\"active\" while all 2 manifest member(s) are engine-inert; P-015 narrow backlogit_ship_shipment exception is eligible.",
+      "unsafe_extra_live_children": []
+    },
+    "qualifying_feature_ids": [
+      "251-F"
+    ],
+    "recommended_timeout_budget": 1403,
+    "stash_observation": {
+      "links": [
+        "33FF1749-\u003e251.009-T",
+        "33FF1749-\u003e259-S",
+        "752683E0-\u003e047-DL",
+        "752683E0-\u003e251-F",
+        "752683E0-\u003e251.009-T",
+        "752683E0-\u003e259-S"
+      ],
+      "sha256": "0cba26e8bd58738ab9bae15626eca6e2622f72aeb2925b1105819be0e392ab5c"
+    }
+  },
+  "run_id": "0613812fc305c07280f3c6c88b726823",
+  "schema_version": 1,
+  "selected_close_path": "cascade",
+  "shipment_id": "259-S",
+  "tool": {
+    "binary_sha256": "46974ea86852ea50c5e106b41dc7c773b27fbac4ba9b96d7a4f233084c386b27"
+  }
+}
