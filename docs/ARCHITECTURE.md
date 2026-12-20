@@ -67,9 +67,8 @@ one separately. The [gates reference](gates-reference.md#coarse-lifecycle-comman
 describes their inputs and the legacy commands that remain available.
 
 `internal/review` owns review evidence, governance, and fix planning; it uses
-`internal/safefs` (currently reached through the `internal/ops` compatibility
-facade) for file, path, and locking primitives and `internal/ops` for
-subprocess operations. `internal/workflow`
+`internal/safefs` for file, path, and locking primitives and `internal/procexec`
+for subprocess execution. `internal/workflow`
 owns task and pre-PR verification, receipt lineage, and test lanes. Passing
 receipts under `.gsd/runtime/receipts/` are local and untracked. Their
 `code_tree_oid` is a digest of committed Git entries excluding operational
