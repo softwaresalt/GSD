@@ -9,7 +9,7 @@ last_code_affecting_head: 3363237b7defae15d32bba61ff4fccc1a66e46c5
 close_path: "cascade"
 close_evidence: docs/closure/evidence/259-S-251-F-close-evidence.json
 conditions:
-  - condition: "Current-HEAD Phase 2 CI, P-014 readiness (including the local pre-PR evidence disclosed under Validation evidence), and P-018 completion remain explicit release contingencies."
+  - condition: "Current-HEAD Phase 2 CI, P-014 readiness (including the local pre-PR evidence disclosed under Invariants and validator evidence), and P-018 completion remain explicit release contingencies."
     satisfied: true
     evidence: "docs/closure/259-S-251-F-closure.md#releasability"
   - condition: "The Windows-host local pre-PR suite failure in an untouched package, the one-time operator-authorized memories.json newline exception, and the deferred follow-ups are disclosed to Stage."
@@ -34,10 +34,12 @@ stderr produced an omission notice instead of `<empty>`).
 
 ## Recovery and close evidence
 
-Feature `251-F` and task `251.009-T` were done before the shipment close. The operator approved the cascade close
-(`--allow-cascade`, manifest members only). The close selected `CASCADE`, verified the backlog engine, archived
-`251-F` and `251.009-T` with `archived_status: done`, archived shipment `259-S`, and recorded postcondition `pass` at
-`docs/closure/evidence/259-S-251-F-close-evidence.json`. No linked deliberation disposition was required.
+Task `251.009-T` was done and archive-resident before the shipment close, while feature `251-F` was still active in
+the queue. The operator approved the cascade close (`--allow-cascade`, manifest members only). The close selected
+`CASCADE`, verified the backlog engine, moved `251-F` to `archived_status: done` through the cascade, archived
+`251.009-T` with `archived_status: done`, archived shipment `259-S`, and recorded postcondition `pass` at
+`docs/closure/evidence/259-S-251-F-close-evidence.json`. The linked deliberation `047-DL` was retained (description
+mention only, nothing applied) and remains unchanged.
 
 The task `251.009-T` File Budget was normalized from a table to the parser's bullet form by Stage through the backlogit
 CLI before `task-finish` could read it. The implementation was reverted and re-applied (`f84cef3`, `5e30568`,
@@ -45,8 +47,8 @@ CLI before `task-finish` could read it. The implementation was reverted and re-a
 
 ## Invariants and validator evidence
 
-- Session lease `ship-259-s-243212b3` is active and moves to `in_branch_closed` through the close-bundle session
-  transition.
+- Session lease `ship-259-s-243212b3` transitioned to `in_branch_closed` (`session_transition: complete` in the close
+  evidence).
 - Hosted CI at `d240ae7b8425138c562b82611fdcbbc2fa3b4bb2`: `detect code changes`, `markdownlint`,
   `pipeline-topology (ambient)`, `test`, `copilot-review (P-018)` and `ci gate` passed after one rerun of an unrelated
   timing-sensitive `internal/startupscript` test. Hosted CI at `3363237b7defae15d32bba61ff4fccc1a66e46c5` passed all
@@ -107,7 +109,7 @@ merge and the first full `main` CI run.
 | `752683E0` | skipped because it was already archived by Stage |
 | `251-F` and `251.009-T` | no additional `source_stash_id` or `source_deliberation_id` declared |
 
-The close evidence records an empty linked-deliberation disposition.
+The close evidence records the retained `047-DL` linked-deliberation disposition with `applied_count: 0`.
 
 ## Compaction
 

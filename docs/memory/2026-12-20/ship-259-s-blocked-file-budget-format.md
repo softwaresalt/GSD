@@ -91,3 +91,13 @@ PASS) using leaf snapshot `.gsd/runtime/tmp/leaf-259-S-251.009-T-r2.json`.
 `internal/startupscript` containment (passes in isolation; fails under parallel load). Resolution needs an operator
 decision on the temp-dir rule: either run `gsd ship verify` once with the default OS temp (record the deviation in
 closure evidence) or accept hosted CI as the clean-suite evidence. Resume from `gsd ship verify`.
+
+## Addendum: resolution and final anchor
+
+The operator approved the cascade close and the default-OS-temp `gsd ship verify` run. That run still failed the same
+`internal/gates` test: the canonical host runner pins `TEMP`/`TMP`/`TMPDIR`/`GOTMPDIR` to the workspace regardless of
+the caller environment, so the OS-temp run did not change the temp location. The close-bundle eligibility rule requires
+the anchor (recorded as the fix commit) to change only File Budget paths, so `465d5ac` (a mixed commit: tests plus this
+memo) was attested only as a delta review (pass 2), not as a fix commit. A third review-fix, `3363237` (budget-only;
+large whitespace-only stderr now reports `<empty>`), is the final last code-affecting head and the close-bundle anchor.
+This supersedes the `465d5ac` references above.
