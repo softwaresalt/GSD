@@ -74,3 +74,20 @@ Operator decision needed (not available when asked): A) authorize a one-time whi
 closure evidence (recommended); B) restore `memories.json` to the `main` version (drops the entry from the working
 file); C) fix the backlogit memory writer first. After the decision, run `gsd ship verify --shipment 259-S
 --session-id ship-259-s-243212b3 --format toon` and continue with the Draft PR (lease still held).
+
+## Third halt: pre-PR suite vs workspace-pinned temp (2026-12-20)
+
+Operator authorized the one-time `.backlogit/memories.json` LF append (commit `chore(backlog): append trailing newline
+to memories.json ...`; whitespace-only; record it in closure evidence). Line-endings, pre-review (ART-01/02, DOC-01,
+PAR-01, RC-01) and receipt lineage now pass. Durable review-cycle receipt recorded (`gsd review record-cycle`, 7 pass-1
+PASS attestations at `aa4888b`, delta rubber-duck PASS at `465d5ac`, fix commit `465d5ac`); `distinct_model_routes: 3` is
+the DECLARED agent routing (Anthropic haiku-5.5, Microsoft mai-code-2, Google gemini-4-carbon), not independently
+attested at runtime. Task receipts refreshed at `8755c726c6850bbe3a8ff4890d873adb06b96ec1` (task-finish PASS, rubber-duck
+PASS) using leaf snapshot `.gsd/runtime/tmp/leaf-259-S-251.009-T-r2.json`.
+
+`gsd ship verify` still fails the full pre-PR suite on two tests in packages this shipment does not touch, with
+`GOTMPDIR` pinned inside the workspace: `internal/gates` TestBindShipmentBranchPropagatesGitFailuresAndAllowsNoRepository
+(needs temp dirs outside any git repo; `insideGitCandidate` and `git check-ignore` find this repository) and
+`internal/startupscript` containment (passes in isolation; fails under parallel load). Resolution needs an operator
+decision on the temp-dir rule: either run `gsd ship verify` once with the default OS temp (record the deviation in
+closure evidence) or accept hosted CI as the clean-suite evidence. Resume from `gsd ship verify`.
