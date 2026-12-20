@@ -24,7 +24,7 @@ import (
 	"testing"
 
 	"github.com/softwaresalt/GSD/internal/jsonschema"
-	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/safefs"
 	"github.com/softwaresalt/GSD/internal/version"
 	"gopkg.in/yaml.v3"
 )
@@ -501,7 +501,7 @@ func TestExtractPackArchivesRefusesUnsafeEntries(t *testing.T) {
 		_, _ = w.Write([]byte("bad"))
 		_ = zw.Close()
 		_ = f.Close()
-		if _, err := extractPackZip(archive, t.TempDir(), []string{"kbdb"}); err == nil || !errors.Is(err, ops.ErrPathEscape) {
+		if _, err := extractPackZip(archive, t.TempDir(), []string{"kbdb"}); err == nil || !errors.Is(err, safefs.ErrPathEscape) {
 			t.Fatalf("unsafe zip error=%v", err)
 		}
 	})
@@ -615,7 +615,7 @@ func TestPackProbeRejectsSymlinkedLexicalAncestor(t *testing.T) {
 	}
 	dist := cloneRuntimeDistribution(*compiledPackRegistry()[2].RuntimeDistribution)
 	_, _, err := findContainedPackBinary(ws, &dist)
-	if err == nil || !errors.Is(err, ops.ErrPathEscape) {
+	if err == nil || !errors.Is(err, safefs.ErrPathEscape) {
 		t.Fatalf("symlinked pack probe ancestor error=%v, want ErrPathEscape", err)
 	}
 }
@@ -708,7 +708,7 @@ func TestProvisionPackRejectsUntrustedReleaseFilename(t *testing.T) {
 	}
 	_, err := provisionPackBinary(context.Background(), t.TempDir(), t.TempDir(), stageDir,
 		InstallOptions{PackReleaseBaseURL: server.URL}, &dist, "pack", "", "")
-	if err == nil || !errors.Is(err, ops.ErrPathEscape) {
+	if err == nil || !errors.Is(err, safefs.ErrPathEscape) {
 		t.Fatalf("unsafe release filename error=%v, want ErrPathEscape", err)
 	}
 }

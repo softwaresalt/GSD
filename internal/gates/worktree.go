@@ -17,7 +17,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/safefs"
 )
 
 // WorktreeEntry is one record from `git status --porcelain=v1 -z --untracked-files=all --no-renames`.
@@ -797,7 +797,7 @@ func canonicalGitBlobDigest(workspace, rel string) string {
 func canonicalDigestBytes(rel string, raw []byte) string {
 	ext := strings.ToLower(filepath.Ext(rel))
 	if ext != ".bat" && ext != ".cmd" {
-		raw = ops.NormalizeManagedTextBytes(rel, raw)
+		raw = safefs.NormalizeManagedTextBytes(rel, raw)
 	}
 	return sha256Hex(raw)
 }
@@ -932,7 +932,7 @@ func writeWorktreeBaseline(workspace string, b WorktreeBaseline) error {
 	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
 		return err
 	}
-	return ops.AtomicWriteManagedTextForRelPath(full, rel, append(raw, '\n'), 0o644)
+	return safefs.AtomicWriteManagedTextForRelPath(full, rel, append(raw, '\n'), 0o644)
 }
 
 // LoadWorktreeBaseline reads the persisted Part B baseline. An absent file yields (nil, nil); an

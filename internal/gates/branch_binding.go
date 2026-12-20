@@ -11,7 +11,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/safefs"
 )
 
 // Gate tokens specific to the GSD-owned shipment branch binding.
@@ -29,7 +29,7 @@ const (
 )
 
 // windowsInvalidFilenameChars are rejected because git stores a branch as a file path; ':' and
-// device names are covered by ops.RejectUnsafePathNames.
+// device names are covered by safefs.RejectUnsafePathNames.
 const windowsInvalidFilenameChars = `<>"|?*`
 
 // ErrBranchBindingConflict marks a binding that disagrees with the shipment's existing branch contract.
@@ -104,7 +104,7 @@ func validateBindingBranch(workspace, branch string) error {
 	if len(prefix) > maxBindingComponentBytes || len(slug) > maxBindingComponentBytes {
 		return fmt.Errorf("%s: a branch component exceeds %d bytes", TokenImplementationBranchMalformed, maxBindingComponentBytes)
 	}
-	if err := ops.RejectUnsafePathNames(branch); err != nil {
+	if err := safefs.RejectUnsafePathNames(branch); err != nil {
 		return fmt.Errorf("%s: %w", TokenImplementationBranchMalformed, err)
 	}
 	if strings.ContainsAny(branch, windowsInvalidFilenameChars) {
@@ -183,7 +183,7 @@ func BindShipmentBranch(workspace, shipmentID, branch string) (BindOutcome, erro
 	if err := prepareBindingDir(workspace, filepath.Dir(path)); err != nil {
 		return "", err
 	}
-	if err := ops.AtomicWriteFile(path, []byte(branch+"\n"), 0o644); err != nil {
+	if err := safefs.AtomicWriteFile(path, []byte(branch+"\n"), 0o644); err != nil {
 		return "", fmt.Errorf("write binding record: %w", err)
 	}
 	return BindCreated, nil

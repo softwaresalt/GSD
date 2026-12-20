@@ -27,7 +27,8 @@ import (
 
 	"github.com/softwaresalt/GSD/internal/backlogroot"
 	"github.com/softwaresalt/GSD/internal/bundle"
-	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/procexec"
+	"github.com/softwaresalt/GSD/internal/safefs"
 	"github.com/softwaresalt/GSD/internal/verifyworkspace"
 	"github.com/softwaresalt/GSD/internal/version"
 	"gopkg.in/yaml.v3"
@@ -380,10 +381,10 @@ func WriteRuntimeManifestAtomic(gsdDir string, rm RuntimeManifest) error {
 		return err
 	}
 	raw = append(raw, '\n')
-	if err := ops.AtomicWriteFile(filepath.Join(gsdDir, bundle.RuntimeManifestFilename), raw, 0o644); err != nil {
+	if err := safefs.AtomicWriteFile(filepath.Join(gsdDir, bundle.RuntimeManifestFilename), raw, 0o644); err != nil {
 		return err
 	}
-	return ops.SyncDirectoryDurable(gsdDir)
+	return safefs.SyncDirectoryDurable(gsdDir)
 }
 
 var runtimeIgnoreRules = []string{
@@ -411,7 +412,7 @@ func verifyEffectiveRuntimeIgnorePathsContext(ctx context.Context, wsAbs string,
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
-	repo, err := ops.ExecFixedArgv(ctx, ops.ExecSpec{
+	repo, err := procexec.ExecFixedArgv(ctx, procexec.ExecSpec{
 		Allowlist:      []string{"git"},
 		Argv:           []string{"git", "rev-parse", "--is-inside-work-tree"},
 		Dir:            wsAbs,
@@ -433,7 +434,7 @@ func verifyEffectiveRuntimeIgnorePathsContext(ctx context.Context, wsAbs string,
 		return true, nil
 	}
 	for _, rel := range probePaths {
-		result, err := ops.ExecFixedArgv(ctx, ops.ExecSpec{
+		result, err := procexec.ExecFixedArgv(ctx, procexec.ExecSpec{
 			Allowlist:      []string{"git"},
 			Argv:           []string{"git", "check-ignore", "-q", "--", filepath.ToSlash(rel)},
 			Dir:            wsAbs,
@@ -624,7 +625,7 @@ func ensureWorkspaceRuntimeIgnoreRulesForPlan(ctx context.Context, wsAbs, exclud
 			b.WriteString(existing)
 		}
 		existing = b.String()
-		if err := ops.AtomicWriteFile(target, []byte(existing), targetMode); err != nil {
+		if err := safefs.AtomicWriteFile(target, []byte(existing), targetMode); err != nil {
 			return err
 		}
 		return nil
@@ -635,9 +636,9 @@ func ensureWorkspaceRuntimeIgnoreRulesForPlan(ctx context.Context, wsAbs, exclud
 	}
 	rollback := func() error {
 		if targetExisted {
-			return ops.AtomicWriteFile(target, []byte(original), targetMode)
+			return safefs.AtomicWriteFile(target, []byte(original), targetMode)
 		}
-		return ops.RemoveFileVacatePath(target)
+		return safefs.RemoveFileVacatePath(target)
 	}
 	effective, err := verifyEffectiveRuntimeIgnorePathsContext(ctx, wsAbs, planRuntimeIgnoreProbePaths(wsAbs, plan))
 	if err != nil {
@@ -673,7 +674,7 @@ func inspectRegularFile(path string) (os.FileInfo, error) {
 		return nil, err
 	}
 	if backlogroot.IsSymlinkOrReparsePoint(path) || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("%w: %s is not a regular non-linked file", ops.ErrPathEscape, path)
+		return nil, fmt.Errorf("%w: %s is not a regular non-linked file", safefs.ErrPathEscape, path)
 	}
 	return info, nil
 }
@@ -936,7 +937,7 @@ func writeBootstrapConfig(wsAbs, gsdDir, configPath string, opts InstallOptions,
 		if info, lErr := os.Lstat(guard); lErr == nil {
 			if backlogroot.IsSymlinkOrReparsePoint(guard) ||
 				info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
-				return false, false, fmt.Errorf("%w: refusing to write symlink or reparse point %s", ops.ErrPathEscape, guard)
+				return false, false, fmt.Errorf("%w: refusing to write symlink or reparse point %s", safefs.ErrPathEscape, guard)
 			}
 		} else if !errors.Is(lErr, fs.ErrNotExist) {
 			return false, false, lErr
@@ -948,7 +949,7 @@ func writeBootstrapConfig(wsAbs, gsdDir, configPath string, opts InstallOptions,
 	mode := os.FileMode(0o644)
 	if info, statErr := os.Lstat(configPath); statErr == nil {
 		if info.IsDir() || !info.Mode().IsRegular() {
-			return false, false, fmt.Errorf("%w: config target %s is not a regular file", ops.ErrPathEscape, configPath)
+			return false, false, fmt.Errorf("%w: config target %s is not a regular file", safefs.ErrPathEscape, configPath)
 		}
 		existing, readErr := os.ReadFile(configPath)
 		if readErr != nil {
@@ -971,7 +972,7 @@ func writeBootstrapConfig(wsAbs, gsdDir, configPath string, opts InstallOptions,
 	} else if !errors.Is(statErr, fs.ErrNotExist) {
 		return false, false, statErr
 	}
-	if err := ops.AtomicWriteFile(configPath, rendered, mode); err != nil {
+	if err := safefs.AtomicWriteFile(configPath, rendered, mode); err != nil {
 		return false, backedUp, err
 	}
 	return true, backedUp, nil
@@ -1088,9 +1089,9 @@ func LoadEnvLocalContext(ctx context.Context, workspace string) error {
 		return err
 	}
 	if backlogroot.IsSymlinkOrReparsePoint(wsAbs) || wsInfo.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !wsInfo.IsDir() {
-		return fmt.Errorf("%w: workspace %s is not a safe directory", ops.ErrPathEscape, wsAbs)
+		return fmt.Errorf("%w: workspace %s is not a safe directory", safefs.ErrPathEscape, wsAbs)
 	}
-	p, err := ops.ResolveContainedPath(wsAbs, ".env.local")
+	p, err := safefs.ResolveContainedPath(wsAbs, ".env.local")
 	if err != nil {
 		return err
 	}
@@ -1102,9 +1103,9 @@ func LoadEnvLocalContext(ctx context.Context, workspace string) error {
 		return err
 	}
 	if backlogroot.IsSymlinkOrReparsePoint(p) || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !info.Mode().IsRegular() {
-		return fmt.Errorf("%w: .env.local is not a regular non-linked file", ops.ErrPathEscape)
+		return fmt.Errorf("%w: .env.local is not a regular non-linked file", safefs.ErrPathEscape)
 	}
-	tracked, trackedErr := ops.ExecFixedArgv(ctx, ops.ExecSpec{
+	tracked, trackedErr := procexec.ExecFixedArgv(ctx, procexec.ExecSpec{
 		Allowlist:      []string{"git"},
 		Argv:           []string{"git", "ls-files", "--error-unmatch", "--", ".env.local"},
 		Dir:            wsAbs,
@@ -1226,7 +1227,7 @@ func resolveInstallHomeSource(explicitHome, workspace string) (string, SourceKin
 			return "", err
 		}
 		if backlogroot.IsSymlinkOrReparsePoint(abs) || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !info.IsDir() {
-			return "", fmt.Errorf("%w: explicit gsd home %s is not a safe directory", ops.ErrPathEscape, abs)
+			return "", fmt.Errorf("%w: explicit gsd home %s is not a safe directory", safefs.ErrPathEscape, abs)
 		}
 		sourceBundle, sourceErr := bundle.Open(abs)
 		if sourceErr == nil {
@@ -2260,7 +2261,7 @@ func rejectUnsafeTargetAndAncestors(targetAbs, wsAbs string) error {
 		}
 		if info, lErr := os.Lstat(guard); lErr == nil {
 			if backlogroot.IsSymlinkOrReparsePoint(guard) || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !info.IsDir() {
-				return fmt.Errorf("%w: %s is a symlink, reparse point, or non-directory", ops.ErrPathEscape, guard)
+				return fmt.Errorf("%w: %s is a symlink, reparse point, or non-directory", safefs.ErrPathEscape, guard)
 			}
 		}
 	}
@@ -2270,7 +2271,7 @@ func rejectUnsafeTargetAndAncestors(targetAbs, wsAbs string) error {
 		if err1 == nil && err2 == nil {
 			rel, rErr := filepath.Rel(wsReal, parentReal)
 			if rErr != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-				return fmt.Errorf("%w: target directory %s escapes workspace %s", ops.ErrPathEscape, targetAbs, wsAbs)
+				return fmt.Errorf("%w: target directory %s escapes workspace %s", safefs.ErrPathEscape, targetAbs, wsAbs)
 			}
 		}
 	}

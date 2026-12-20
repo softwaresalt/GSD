@@ -14,7 +14,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/procexec"
+	"github.com/softwaresalt/GSD/internal/safefs"
 	"gopkg.in/yaml.v3"
 )
 
@@ -84,17 +85,17 @@ func EvaluateSkillCEvidence(ctx context.Context, opts SkillCEvidenceOptions) Ski
 			add(errors.New("task id is required"))
 			break
 		}
-		path, err := ops.ResolveContainedPath(opts.Workspace, filepath.FromSlash(".gsd/runtime/receipts/tasks/"+opts.TaskID+".json"))
+		path, err := safefs.ResolveContainedPath(opts.Workspace, filepath.FromSlash(".gsd/runtime/receipts/tasks/"+opts.TaskID+".json"))
 		if err != nil {
 			add(err)
 			break
 		}
-		raw, _, err := ops.ReadContainedReviewFile(opts.Workspace, filepath.FromSlash(".gsd/runtime/receipts/tasks/"+opts.TaskID+".json"), 1<<20)
+		raw, _, err := safefs.ReadContainedReviewFile(opts.Workspace, filepath.FromSlash(".gsd/runtime/receipts/tasks/"+opts.TaskID+".json"), 1<<20)
 		if err != nil {
 			add(err)
 			break
 		}
-		parsed := ops.ParseBoundedJSON(raw, path, ops.BoundedLimits{MaxBytes: 1 << 20, MaxDepth: 32})
+		parsed := safefs.ParseBoundedJSON(raw, path, safefs.BoundedLimits{MaxBytes: 1 << 20, MaxDepth: 32})
 		if parsed.Quarantine != nil {
 			add(fmt.Errorf("receipt quarantined: %s", parsed.Quarantine.Reason))
 			break
@@ -146,7 +147,7 @@ func validateTaskReceipt(ctx context.Context, receipt CandidateTaskReceipt, opts
 	if opts.HeadSHA != "" {
 		headsMatch := receipt.HeadSHA == opts.HeadSHA
 		if !headsMatch && opts.Mode != ModeTaskFinishCandidate {
-			ancestor, err := ops.ExecFixedArgv(ctx, ops.ExecSpec{
+			ancestor, err := procexec.ExecFixedArgv(ctx, procexec.ExecSpec{
 				Allowlist: []string{"git"}, Argv: []string{"git", "merge-base", "--is-ancestor", receipt.HeadSHA, opts.HeadSHA},
 				Dir: opts.Workspace, Env: SanitizeSkillCGitEnv(), WorkspaceRoot: opts.Workspace,
 			})
@@ -164,7 +165,7 @@ func validateOwnedStatus(ctx context.Context, workspace string, owned []string) 
 		return errors.New("owned paths are empty")
 	}
 	args := append([]string{"git", "status", "--porcelain", "--"}, owned...)
-	result, err := ops.ExecFixedArgv(ctx, ops.ExecSpec{
+	result, err := procexec.ExecFixedArgv(ctx, procexec.ExecSpec{
 		Allowlist: []string{"git"}, Argv: args, Dir: workspace, Env: SanitizeSkillCGitEnv(), WorkspaceRoot: workspace,
 	})
 	if err != nil {
@@ -233,7 +234,7 @@ func ComputeOwnedPathsDigest(ctx context.Context, workspace, commitOrHEAD string
 }
 
 func resolveSkillCCommit(ctx context.Context, workspace, commitOrHEAD string) (string, error) {
-	result, err := ops.ExecFixedArgv(ctx, ops.ExecSpec{
+	result, err := procexec.ExecFixedArgv(ctx, procexec.ExecSpec{
 		Allowlist: []string{"git"}, Argv: []string{"git", "rev-parse", "--verify", "--end-of-options", commitOrHEAD + "^{commit}"},
 		Dir: workspace, Env: SanitizeSkillCGitEnv(), WorkspaceRoot: workspace,
 	})
@@ -308,7 +309,7 @@ func gitBlob(ctx context.Context, workspace, commit, rel string) ([]byte, error)
 	if err := validateSkillCOwnedPath(rel); err != nil {
 		return nil, err
 	}
-	result, err := ops.ExecFixedArgv(ctx, ops.ExecSpec{
+	result, err := procexec.ExecFixedArgv(ctx, procexec.ExecSpec{
 		Allowlist: []string{"git"}, Argv: []string{"git", "show", commit + ":" + rel},
 		Dir: workspace, Env: SanitizeSkillCGitEnv(), WorkspaceRoot: workspace,
 	})
@@ -322,7 +323,7 @@ func gitBlob(ctx context.Context, workspace, commit, rel string) ([]byte, error)
 }
 
 func gitOwnedObjectID(ctx context.Context, workspace, commit, rel string) (string, bool, error) {
-	result, err := ops.ExecFixedArgv(ctx, ops.ExecSpec{
+	result, err := procexec.ExecFixedArgv(ctx, procexec.ExecSpec{
 		Allowlist: []string{"git"},
 		Argv:      []string{"git", "rev-parse", "--verify", "--end-of-options", commit + ":" + rel},
 		Dir:       workspace, Env: SanitizeSkillCGitEnv(), WorkspaceRoot: workspace,

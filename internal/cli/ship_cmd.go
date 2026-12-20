@@ -17,8 +17,9 @@ import (
 	"github.com/softwaresalt/GSD/internal/backlogroot"
 	"github.com/softwaresalt/GSD/internal/docsonlycheck"
 	"github.com/softwaresalt/GSD/internal/gates"
-	"github.com/softwaresalt/GSD/internal/ops"
 	"github.com/softwaresalt/GSD/internal/preprci"
+	"github.com/softwaresalt/GSD/internal/procexec"
+	"github.com/softwaresalt/GSD/internal/safefs"
 	"github.com/softwaresalt/GSD/internal/session"
 	"github.com/softwaresalt/GSD/internal/shipmentclose"
 	"github.com/softwaresalt/GSD/internal/testgraph"
@@ -128,7 +129,7 @@ func shipSessionID(shipment, supplied string) string {
 }
 
 func shipStart(ctx context.Context, workspace, shipment, sessionID, base string, ownerPID int, report *lifecycleReport) {
-	dir, err := ops.ResolveContainedPath(workspace, filepath.Join(".gsd", "runtime"))
+	dir, err := safefs.ResolveContainedPath(workspace, filepath.Join(".gsd", "runtime"))
 	if !report.check("start_lock_directory", nil, err) {
 		return
 	}
@@ -142,7 +143,7 @@ func shipStart(ctx context.Context, workspace, shipment, sessionID, base string,
 		return
 	}
 	defer runtimeRoot.Close()
-	release, err := ops.AcquireOSLockFileInRoot(ctx, runtimeRoot, "ship-start.lock")
+	release, err := safefs.AcquireOSLockFileInRoot(ctx, runtimeRoot, "ship-start.lock")
 	if !report.check("start_lock", nil, err) {
 		return
 	}
@@ -269,7 +270,7 @@ func claimWorkspaceShipment(ctx context.Context, workspace, shipment string) err
 	}
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
-	result, err := ops.ExecFixedArgv(ctx, ops.ExecSpec{
+	result, err := procexec.ExecFixedArgv(ctx, procexec.ExecSpec{
 		Allowlist: []string{binary.Path}, Argv: []string{binary.Path, "--cwd", workspace, "--no-update-check", "shipment", "claim", shipment},
 		Dir: workspace, WorkspaceRoot: workspace, Env: gates.SanitizedGitEnv(),
 		MaxOutputBytes: 64 << 10,

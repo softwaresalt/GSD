@@ -10,7 +10,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/safefs"
 )
 
 const (
@@ -31,7 +31,7 @@ func rejectUnsafeActivationLockLeaf(lockAbs string) error {
 		return err
 	}
 	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-		return fmt.Errorf("%w: activation lock leaf %s is not a regular file", ops.ErrPathEscape, lockAbs)
+		return fmt.Errorf("%w: activation lock leaf %s is not a regular file", safefs.ErrPathEscape, lockAbs)
 	}
 	return nil
 }
@@ -48,7 +48,7 @@ func acquireOSActivationLock(lockAbs string) (func(), error) {
 			time.Sleep(winLockRetryWait)
 		}
 		if uerr := rejectUnsafeActivationLockLeaf(lockAbs); uerr != nil {
-			if errors.Is(uerr, ops.ErrPathEscape) || !errors.Is(uerr, winErrAccessDenied) {
+			if errors.Is(uerr, safefs.ErrPathEscape) || !errors.Is(uerr, winErrAccessDenied) {
 				return nil, uerr
 			}
 			continue
@@ -65,7 +65,7 @@ func acquireOSActivationLock(lockAbs string) (func(), error) {
 		if !errors.Is(err, winErrAccessDenied) {
 			return nil, err
 		}
-		if uerr := rejectUnsafeActivationLockLeaf(lockAbs); uerr != nil && errors.Is(uerr, ops.ErrPathEscape) {
+		if uerr := rejectUnsafeActivationLockLeaf(lockAbs); uerr != nil && errors.Is(uerr, safefs.ErrPathEscape) {
 			return nil, uerr
 		}
 		if _, lerr := os.Lstat(lockAbs); attempt > 0 && errors.Is(lerr, fs.ErrNotExist) {
@@ -82,11 +82,11 @@ func acquireOSActivationLock(lockAbs string) (func(), error) {
 	}
 	if info.FileAttributes&(winAttrReparsePoint|syscall.FILE_ATTRIBUTE_DIRECTORY) != 0 {
 		_ = syscall.CloseHandle(h)
-		return nil, fmt.Errorf("%w: activation lock leaf is a reparse point or directory", ops.ErrPathEscape)
+		return nil, fmt.Errorf("%w: activation lock leaf is a reparse point or directory", safefs.ErrPathEscape)
 	}
 	if info.NumberOfLinks > 1 {
 		_ = syscall.CloseHandle(h)
-		return nil, fmt.Errorf("%w: activation lock leaf is multiply linked", ops.ErrPathEscape)
+		return nil, fmt.Errorf("%w: activation lock leaf is multiply linked", safefs.ErrPathEscape)
 	}
 	f := os.NewFile(uintptr(h), lockAbs)
 	released := false

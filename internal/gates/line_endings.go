@@ -16,26 +16,27 @@ import (
 	"unicode/utf8"
 
 	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/safefs"
 )
 
 const (
-	ManagedTextLF            = ops.ManagedTextLF
-	ManagedTextCRLFException = ops.ManagedTextCRLFException
-	ManagedTextUnmanaged     = ops.ManagedTextUnmanaged
-	ManagedTextBinaryRaw     = ops.ManagedTextBinaryRaw
+	ManagedTextLF            = safefs.ManagedTextLF
+	ManagedTextCRLFException = safefs.ManagedTextCRLFException
+	ManagedTextUnmanaged     = safefs.ManagedTextUnmanaged
+	ManagedTextBinaryRaw     = safefs.ManagedTextBinaryRaw
 )
 
-// ClassifyManagedTextPath classifies relPath and sample into a canonical ops.ManagedTextClass.
-func ClassifyManagedTextPath(relPath string, sample []byte) ops.ManagedTextClass {
-	return ops.ClassifyManagedTextForPath(relPath, sample)
+// ClassifyManagedTextPath classifies relPath and sample into a canonical safefs.ManagedTextClass.
+func ClassifyManagedTextPath(relPath string, sample []byte) safefs.ManagedTextClass {
+	return safefs.ClassifyManagedTextForPath(relPath, sample)
 }
 
 type LineEndingFinding struct {
-	Path                     string               `json:"path"`
-	Class                    ops.ManagedTextClass `json:"class,omitempty"`
-	Expected                 string               `json:"expected"`
-	Actual                   string               `json:"actual"`
-	FirstOffendingByteOffset int64                `json:"first_offending_byte_offset"`
+	Path                     string                  `json:"path"`
+	Class                    safefs.ManagedTextClass `json:"class,omitempty"`
+	Expected                 string                  `json:"expected"`
+	Actual                   string                  `json:"actual"`
+	FirstOffendingByteOffset int64                   `json:"first_offending_byte_offset"`
 }
 
 type LineEndingPreflightReport struct {
@@ -177,7 +178,7 @@ func EvaluateLineEndingPreflightContext(ctx context.Context, workspace string, p
 					continue
 				}
 				class := ClassifyManagedTextPath(p, data)
-				if class == ops.ManagedTextUnmanaged || class == ops.ManagedTextBinaryRaw || !utf8.Valid(data) {
+				if class == safefs.ManagedTextUnmanaged || class == safefs.ManagedTextBinaryRaw || !utf8.Valid(data) {
 					continue
 				}
 				r := &results[i]
@@ -190,7 +191,7 @@ func EvaluateLineEndingPreflightContext(ctx context.Context, workspace string, p
 					r.finding.FirstOffendingByteOffset = 0
 					r.finding.Actual = "UTF-8 BOM"
 				}
-				if class == ops.ManagedTextCRLFException {
+				if class == safefs.ManagedTextCRLFException {
 					r.finding.Expected = "UTF-8 without BOM; CRLF permitted"
 					for j := 0; j < len(data); j++ {
 						if data[j] == '\r' {
@@ -423,7 +424,7 @@ func readPreflightCandidateFile(root, relPath string) ([]byte, bool, error) {
 	if testHookAfterPreflightLstat != nil {
 		testHookAfterPreflightLstat(relPath)
 	}
-	data, fStat, err := ops.ReadContainedReviewFile(root, relPath, maxPreflightFileBytes)
+	data, fStat, err := safefs.ReadContainedReviewFile(root, relPath, maxPreflightFileBytes)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, true, nil

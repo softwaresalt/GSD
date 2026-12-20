@@ -19,7 +19,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/safefs"
 	"gopkg.in/yaml.v3"
 )
 
@@ -165,7 +165,7 @@ func ValidateMilestoneProvenance(ctx context.Context, workspaceRoot string, summ
 	if err != nil || !info.IsDir() {
 		return report, errors.New("provenance: workspace root is not a directory")
 	}
-	containedRoot, err := ops.ResolveContainedPath(resolvedRoot, ".")
+	containedRoot, err := safefs.ResolveContainedPath(resolvedRoot, ".")
 	if err != nil || !samePathFile(resolvedRoot, containedRoot) {
 		return report, fmt.Errorf("provenance: workspace root failed containment: %w", err)
 	}
@@ -300,7 +300,7 @@ func validateProvenanceReceipts(ctx context.Context, root string, summary Milest
 				Code: "PROVENANCE_SCOPE_MISMATCH", ArtifactPath: rel, Message: "receipt is not linked by the milestone summary",
 			})
 		}
-		raw, _, err := ops.ReadContainedReviewFile(root, rel, 8<<20)
+		raw, _, err := safefs.ReadContainedReviewFile(root, rel, 8<<20)
 		if err != nil {
 			code := "PROVENANCE_RECEIPT_UNREADABLE"
 			if errors.Is(err, fs.ErrNotExist) {

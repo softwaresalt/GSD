@@ -15,6 +15,7 @@ import (
 	"github.com/softwaresalt/GSD/internal/backlogroot"
 	"github.com/softwaresalt/GSD/internal/ops"
 	"github.com/softwaresalt/GSD/internal/outputshape"
+	"github.com/softwaresalt/GSD/internal/safefs"
 	"github.com/softwaresalt/GSD/internal/shipmentclose"
 	"github.com/softwaresalt/GSD/internal/toon"
 	"gopkg.in/yaml.v3"
@@ -641,7 +642,7 @@ func runFormatWithMarker(_ string, args []string, stdin io.Reader, stdout, stder
 			err = fmt.Errorf("stdin exceeds %d bytes", MaxFormatInputBytes)
 		}
 	} else {
-		raw, _, err = ops.ReadContainedReviewFile(workspaceRoot, inputPath, MaxFormatInputBytes)
+		raw, _, err = safefs.ReadContainedReviewFile(workspaceRoot, inputPath, MaxFormatInputBytes)
 	}
 	if err != nil {
 		writef(stderr, "gsd format: read input: %v\n", err)
@@ -691,7 +692,7 @@ func validateFormatWorkspaceRoot(root string) (string, error) {
 	if strings.HasPrefix(root, `\\`) || strings.HasPrefix(root, `\`) || strings.HasPrefix(root, "//") {
 		return "", fmt.Errorf("workspace root is UNC, device, or rooted without a local drive: %q", root)
 	}
-	if ops.ClassifyDriveRelativeCandidate(root) {
+	if safefs.ClassifyDriveRelativeCandidate(root) {
 		return "", fmt.Errorf("workspace root is drive-relative: %q", root)
 	}
 	abs, err := filepath.Abs(root)
@@ -895,7 +896,7 @@ func readBoundedFormatInput(workspace, inputPath string, stdin io.Reader) ([]byt
 			err = fmt.Errorf("stdin exceeds %d bytes", MaxFormatInputBytes)
 		}
 	} else {
-		raw, _, err = ops.ReadContainedReviewFile(workspace, inputPath, MaxFormatInputBytes)
+		raw, _, err = safefs.ReadContainedReviewFile(workspace, inputPath, MaxFormatInputBytes)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("read input: %w", err)
@@ -958,7 +959,7 @@ func persistShapeSpill(workspace, raw string) (string, error) {
 			_ = root.Remove(rel)
 		}
 	}()
-	if err := ops.InspectRegularSingleLinkFile(f); err != nil {
+	if err := safefs.InspectRegularSingleLinkFile(f); err != nil {
 		return "", err
 	}
 	if _, err := io.WriteString(f, raw); err != nil {

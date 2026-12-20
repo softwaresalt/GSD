@@ -18,7 +18,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/safefs"
 )
 
 // KBDBConformanceReport captures Tier A (normative MCP 2024-11-05 standard handshake,
@@ -207,11 +207,11 @@ func runSingleKBDBSessionAttempt(ctx context.Context, binPath string, args []str
 		if childPID <= 0 || waitDone.Load() {
 			return
 		}
-		pids := ops.FindDescendantPIDs(childPID)
+		pids := safefs.FindDescendantPIDs(childPID)
 		orphanPIDPath := os.Getenv("GSD_TEST_KBDB_INIT_EOF_ORPHAN_PID")
 		if raw, err := os.ReadFile(orphanPIDPath); err == nil {
 			if pid, err := strconv.Atoi(strings.TrimSpace(string(raw))); err == nil &&
-				pid > 1 && pid != os.Getpid() && ops.IsProcessAlive(pid) {
+				pid > 1 && pid != os.Getpid() && safefs.IsProcessAlive(pid) {
 				pids = append(pids, pid)
 			}
 		}
@@ -559,7 +559,7 @@ func waitForMockProcessTreeExit(trackedDescendants map[int]bool, pollBudget time
 	for {
 		var alive []int
 		for pid := range trackedDescendants {
-			if ops.IsProcessAlive(pid) {
+			if safefs.IsProcessAlive(pid) {
 				alive = append(alive, pid)
 			}
 		}
@@ -597,7 +597,7 @@ func TestWaitForMockProcessTreeExitDrainsDescendants(t *testing.T) {
 			return
 		default:
 		}
-		for _, dpid := range ops.FindDescendantPIDs(pid) {
+		for _, dpid := range safefs.FindDescendantPIDs(pid) {
 			if dpid <= 1 || dpid == os.Getpid() {
 				continue
 			}
@@ -614,10 +614,10 @@ func TestWaitForMockProcessTreeExitDrainsDescendants(t *testing.T) {
 		}
 	})
 
-	if !ops.IsProcessAlive(pid) {
+	if !safefs.IsProcessAlive(pid) {
 		t.Fatalf("expected child pid %d to be alive initially", pid)
 	}
-	_ = ops.FindDescendantPIDs(os.Getpid())
+	_ = safefs.FindDescendantPIDs(os.Getpid())
 	// Wait until the short-lived child exits within the bounded drain budget.
 	if alive := waitForMockProcessTreeExit(map[int]bool{pid: true}, 5*time.Second); len(alive) != 0 {
 		t.Fatalf("expected waitForMockProcessTreeExit to drain short-lived child, still alive: %v", alive)

@@ -22,9 +22,10 @@ import (
 	"github.com/softwaresalt/GSD/internal/backlogroot"
 	"github.com/softwaresalt/GSD/internal/docsonlycheck"
 	"github.com/softwaresalt/GSD/internal/gates"
-	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/procexec"
 	"github.com/softwaresalt/GSD/internal/review"
 	"github.com/softwaresalt/GSD/internal/reviewescape"
+	"github.com/softwaresalt/GSD/internal/safefs"
 	"github.com/softwaresalt/GSD/internal/testgraph"
 	"github.com/softwaresalt/GSD/internal/workflow"
 )
@@ -439,12 +440,12 @@ const maxReviewExtensionGrantBytes int64 = 64 << 10
 func readReviewExtensionGrant(
 	workspace, shipmentID, candidate string,
 ) (*review.ReviewFixCycleExtensionGrant, error) {
-	root, err := ops.ResolveContainedPath(workspace, ".")
+	root, err := safefs.ResolveContainedPath(workspace, ".")
 	if err != nil {
 		return nil, fmt.Errorf("resolve workspace root: %w", err)
 	}
 	expectedRel := filepath.Join(".gsd", "runtime", "receipts", "review", shipmentID+"-extension-grant.json")
-	resolved, err := ops.ResolveContainedPath(root, candidate)
+	resolved, err := safefs.ResolveContainedPath(root, candidate)
 	if err != nil {
 		return nil, fmt.Errorf("resolve grant path: %w", err)
 	}
@@ -513,7 +514,7 @@ func reviewReadInput(workspace, input string) ([]byte, error) {
 	if !filepath.IsAbs(name) {
 		name = filepath.Join(workspace, name)
 	}
-	rooted, err := ops.ResolveContainedPath(workspace, filepath.Clean(name))
+	rooted, err := safefs.ResolveContainedPath(workspace, filepath.Clean(name))
 	if err != nil {
 		return nil, err
 	}
@@ -695,7 +696,7 @@ func reviewDocsOnlyTierB(workspace, baseOID, headOID string) (bool, error) {
 }
 
 func reviewObjectKind(ctx context.Context, workspace, oid string) (string, error) {
-	result, err := ops.ExecFixedArgv(ctx, ops.ExecSpec{
+	result, err := procexec.ExecFixedArgv(ctx, procexec.ExecSpec{
 		Allowlist:      []string{"git"},
 		Argv:           []string{"git", "cat-file", "-t", oid},
 		Dir:            workspace,
@@ -713,7 +714,7 @@ func reviewObjectKind(ctx context.Context, workspace, oid string) (string, error
 }
 
 func reviewCandidateDiffPaths(ctx context.Context, workspace, baseOID, candidateOID string) ([]string, error) {
-	result, err := ops.ExecFixedArgv(ctx, ops.ExecSpec{
+	result, err := procexec.ExecFixedArgv(ctx, procexec.ExecSpec{
 		Allowlist: []string{"git"},
 		Argv: []string{
 			"git", "--no-optional-locks", "diff-tree", "-r", "--no-commit-id",
@@ -858,7 +859,7 @@ func reviewCommittedBlobState(
 	ctx context.Context,
 	workspace, candidateOID, rel string,
 ) ([]byte, bool, bool, error) {
-	entry, err := ops.ExecFixedArgv(ctx, ops.ExecSpec{
+	entry, err := procexec.ExecFixedArgv(ctx, procexec.ExecSpec{
 		Allowlist:      []string{"git"},
 		Argv:           []string{"git", "ls-tree", "-z", candidateOID, "--", rel},
 		Dir:            workspace,
@@ -884,7 +885,7 @@ func reviewCommittedBlobState(
 	if string(fields[0]) != "100644" || string(fields[1]) != "blob" {
 		return nil, true, false, nil
 	}
-	result, err := ops.ExecFixedArgv(ctx, ops.ExecSpec{
+	result, err := procexec.ExecFixedArgv(ctx, procexec.ExecSpec{
 		Allowlist:      []string{"git"},
 		Argv:           []string{"git", "cat-file", "blob", string(fields[2])},
 		Dir:            workspace,
@@ -940,7 +941,7 @@ func reviewHasMachineGateFrontmatter(raw []byte) bool {
 }
 
 func reviewGitMergeBase(ctx context.Context, workspace, leftOID, rightOID string) (string, error) {
-	result, err := ops.ExecFixedArgv(ctx, ops.ExecSpec{
+	result, err := procexec.ExecFixedArgv(ctx, procexec.ExecSpec{
 		Allowlist: []string{"git"},
 		Argv: []string{
 			"git", "--no-optional-locks", "merge-base", leftOID, rightOID,
@@ -964,7 +965,7 @@ func reviewGitMergeBase(ctx context.Context, workspace, leftOID, rightOID string
 }
 
 func reviewGitAncestor(ctx context.Context, workspace, ancestorOID, descendantOID string) (bool, error) {
-	result, err := ops.ExecFixedArgv(ctx, ops.ExecSpec{
+	result, err := procexec.ExecFixedArgv(ctx, procexec.ExecSpec{
 		Allowlist:      []string{"git"},
 		Argv:           []string{"git", "--no-optional-locks", "merge-base", "--is-ancestor", ancestorOID, descendantOID},
 		Dir:            workspace,
@@ -1008,7 +1009,7 @@ func reviewCommittedChanges(
 	ctx context.Context,
 	workspace, baseOID, headOID string,
 ) ([]review.ReviewPathChange, error) {
-	result, err := ops.ExecFixedArgv(ctx, ops.ExecSpec{
+	result, err := procexec.ExecFixedArgv(ctx, procexec.ExecSpec{
 		Allowlist: []string{"git"},
 		Argv: []string{
 			"git", "--no-optional-locks", "diff", "--no-ext-diff",
@@ -1140,11 +1141,11 @@ func reviewFilesSince(workspace, ref string) ([]string, error) {
 	if ref == "" || gates.IsOptionLike(ref) || strings.ContainsRune(ref, 0) {
 		return nil, fmt.Errorf("invalid --since ref %q", ref)
 	}
-	spec := ops.ExecSpec{
+	spec := procexec.ExecSpec{
 		Allowlist: []string{"git"}, Argv: []string{"git", "diff", "--name-only", ref, "HEAD", "--"},
 		Dir: workspace, Env: gates.SanitizedGitEnv(), WorkspaceRoot: workspace,
 	}
-	result, err := ops.ExecFixedArgv(context.Background(), spec)
+	result, err := procexec.ExecFixedArgv(context.Background(), spec)
 	if err != nil {
 		return nil, err
 	}

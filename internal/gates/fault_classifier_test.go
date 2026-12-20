@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/safefs"
 )
 
 func TestFaultClassifierSixCategoriesAndExternalCounterTokenAuthority(t *testing.T) {
@@ -259,7 +259,7 @@ func TestFaultClassifierSixCategoriesAndExternalCounterTokenAuthority(t *testing
 		if !swapped {
 			t.Skipf("directory symlink unavailable for ancestor-swap regression")
 		}
-		if !errors.Is(err, ops.ErrPathEscape) {
+		if !errors.Is(err, safefs.ErrPathEscape) {
 			t.Fatalf("%s: expected ErrPathEscape on .gsd ancestor swap, got %v", marker, err)
 		}
 		if _, statErr := os.Stat(filepath.Join(extTarget, "runtime")); statErr == nil {

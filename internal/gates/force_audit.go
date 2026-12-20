@@ -14,7 +14,7 @@ import (
 	"unicode"
 
 	"github.com/softwaresalt/GSD/internal/backlogroot"
-	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/safefs"
 )
 
 // ForceAuditRelPath is the workspace-relative append-only audit log for
@@ -55,7 +55,7 @@ func AppendForceAudit(workspace string, record map[string]any) (string, error) {
 // VerifyAuditFileSingleLink checks that an open audit log handle refers to a
 // single-link (nlink == 1) regular, non-reparse file.
 func VerifyAuditFileSingleLink(f *os.File) error {
-	if err := ops.InspectRegularSingleLinkFile(f); err != nil {
+	if err := safefs.InspectRegularSingleLinkFile(f); err != nil {
 		return fmt.Errorf("force audit: audit file is multiply linked or not a single-link regular file: %w", err)
 	}
 	return nil
@@ -120,7 +120,7 @@ func appendAuditJSONL(workspace, relPath string, record map[string]any) (string,
 	if err != nil {
 		return "", err
 	}
-	if _, err := ops.ResolveContainedPath(root, relPath); err != nil {
+	if _, err := safefs.ResolveContainedPath(root, relPath); err != nil {
 		return "", err
 	}
 	dir := root
@@ -141,12 +141,12 @@ func appendAuditJSONL(workspace, relPath string, record map[string]any) (string,
 		}
 		// Sync the parent so this directory's entry is durable before the audit
 		// record is written into it; a sync failure fails the override closed.
-		if err := ops.SyncDirectoryDurable(filepath.Dir(dir)); err != nil {
+		if err := safefs.SyncDirectoryDurable(filepath.Dir(dir)); err != nil {
 			return "", err
 		}
 	}
 	path := filepath.Join(dir, filepath.Base(filepath.FromSlash(relPath)))
-	resolved, err := ops.ResolveContainedPath(root, relPath)
+	resolved, err := safefs.ResolveContainedPath(root, relPath)
 	if err != nil {
 		return "", err
 	}
@@ -207,7 +207,7 @@ func appendAuditJSONL(workspace, relPath string, record map[string]any) (string,
 		return "", err
 	}
 	// Sync the containing directory so a newly created log entry is durable.
-	if err := ops.SyncDirectoryDurable(dir); err != nil {
+	if err := safefs.SyncDirectoryDurable(dir); err != nil {
 		return "", err
 	}
 	return path, nil

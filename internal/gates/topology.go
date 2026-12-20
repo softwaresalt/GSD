@@ -14,7 +14,8 @@ import (
 	"time"
 
 	"github.com/softwaresalt/GSD/internal/backlogroot"
-	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/procexec"
+	"github.com/softwaresalt/GSD/internal/safefs"
 	"github.com/softwaresalt/GSD/internal/schemacontracts"
 	"gopkg.in/yaml.v3"
 )
@@ -155,7 +156,7 @@ func EvaluatePRModeStagingAdmission(workspace, shipmentID, phase, prModeOverride
 	runGit := func(args ...string) (string, int) {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
-		res, execErr := ops.ExecFixedArgv(ctx, ops.ExecSpec{
+		res, execErr := procexec.ExecFixedArgv(ctx, procexec.ExecSpec{
 			Allowlist: []string{"git"}, Argv: append([]string{"git"}, args...), Dir: wsAbs, Env: SanitizedGitEnv(),
 		})
 		if execErr != nil {
@@ -382,7 +383,7 @@ func verifyCombinedFetchedDefaultBranch(wsAbs, checkName string) TopologyCheck {
 	runGit := func(args ...string) (string, int) {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
-		result, execErr := ops.ExecFixedArgv(ctx, ops.ExecSpec{
+		result, execErr := procexec.ExecFixedArgv(ctx, procexec.ExecSpec{
 			Allowlist: []string{"git"}, Argv: append([]string{"git"}, args...), Dir: wsAbs, Env: SanitizedGitEnv(),
 		})
 		if execErr != nil {
@@ -540,7 +541,7 @@ func VerifyCombinedInBranchClosureProof(wsAbs, relBacklog, shipmentID, prModeOve
 	runGit := func(args ...string) (string, int, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
-		result, execErr := ops.ExecFixedArgv(ctx, ops.ExecSpec{
+		result, execErr := procexec.ExecFixedArgv(ctx, procexec.ExecSpec{
 			Allowlist: []string{"git"}, Argv: append([]string{"git"}, args...), Dir: wsAbs, Env: SanitizedGitEnv(),
 		})
 		if execErr != nil {
@@ -871,7 +872,7 @@ func EvaluateWorktreeTopology(workspace string) TopologyCheck {
 	git := func(dir string, args ...string) (string, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		result, err := ops.ExecFixedArgv(ctx, ops.ExecSpec{
+		result, err := procexec.ExecFixedArgv(ctx, procexec.ExecSpec{
 			Allowlist: []string{"git"}, Argv: append([]string{"git"}, args...), Dir: dir, Env: SanitizedGitEnv(),
 		})
 		if err != nil {
@@ -1289,7 +1290,7 @@ func LoadDAGFromDirectory(queueDir string) (map[string]DAGNode, error) {
 		if err != nil {
 			continue
 		}
-		resolved, err := ops.ResolveContainedPath(filepath.Dir(queueDir), absPath)
+		resolved, err := safefs.ResolveContainedPath(filepath.Dir(queueDir), absPath)
 		if err != nil {
 			continue
 		}

@@ -18,7 +18,7 @@ import (
 	"strings"
 
 	"github.com/softwaresalt/GSD/internal/backlogroot"
-	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/safefs"
 )
 
 // LeafPathState records a path's index and worktree state at dispatch.
@@ -53,7 +53,7 @@ func LoadLeafDispatchSnapshot(workspace, snapshotPath string) (*LeafDispatchSnap
 	if err != nil {
 		return nil, fmt.Errorf("resolve workspace: %w", err)
 	}
-	resolved, err := ops.ResolveContainedPath(root, snapshotPath)
+	resolved, err := safefs.ResolveContainedPath(root, snapshotPath)
 	if err != nil {
 		return nil, fmt.Errorf("resolve leaf snapshot: %w", err)
 	}
@@ -66,7 +66,7 @@ func LoadLeafDispatchSnapshot(workspace, snapshotPath string) (*LeafDispatchSnap
 	if err != nil || !info.Mode().IsRegular() || isReparsePoint(info) || info.Size() > 64<<20 {
 		return nil, errors.New("leaf snapshot is missing, unsafe, or oversized")
 	}
-	state, err := ops.CaptureFilePreState(root, rel)
+	state, err := safefs.CaptureFilePreState(root, rel)
 	if err != nil {
 		return nil, fmt.Errorf("read leaf snapshot: %w", err)
 	}
@@ -84,7 +84,7 @@ func LoadLeafDispatchSnapshot(workspace, snapshotPath string) (*LeafDispatchSnap
 	if _, exists := snapshot.Paths[rel]; exists {
 		return nil, errors.New("leaf snapshot path existed before capture")
 	}
-	after, err := ops.CaptureFilePreState(root, rel)
+	after, err := safefs.CaptureFilePreState(root, rel)
 	if err != nil || !after.Exists || state.SHA256Hex != after.SHA256Hex || state.Mode != after.Mode {
 		return nil, errors.New("leaf snapshot changed during load")
 	}
@@ -555,7 +555,7 @@ func leafGitlinkDigest(workspace, dir string) (string, bool, error) {
 		if !filepath.IsAbs(gitdir) {
 			gitdir = filepath.Join(dir, gitdir)
 		}
-		if _, err := ops.ResolveContainedPath(workspace, gitdir); err != nil {
+		if _, err := safefs.ResolveContainedPath(workspace, gitdir); err != nil {
 			return "", false, fmt.Errorf("gitlink metadata escapes workspace: %w", err)
 		}
 	}

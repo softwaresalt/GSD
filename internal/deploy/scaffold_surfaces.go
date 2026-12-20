@@ -19,6 +19,7 @@ import (
 	"github.com/softwaresalt/GSD/internal/bundle"
 	"github.com/softwaresalt/GSD/internal/ops"
 	_ "github.com/softwaresalt/GSD/internal/review" // Registers review MCP operations.
+	"github.com/softwaresalt/GSD/internal/safefs"
 	"github.com/softwaresalt/GSD/internal/startupscript"
 	"github.com/softwaresalt/GSD/schemas"
 	"gopkg.in/yaml.v3"
@@ -36,7 +37,7 @@ func PinCheckpointSchemas(workspace, homePath string) ([]string, error) {
 	}
 	if backlogroot.IsSymlinkOrReparsePoint(workspaceAbs) ||
 		info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !info.IsDir() {
-		return nil, fmt.Errorf("%w: workspace is not a safe directory", ops.ErrPathEscape)
+		return nil, fmt.Errorf("%w: workspace is not a safe directory", safefs.ErrPathEscape)
 	}
 
 	entries, err := schemas.CheckpointSchemaPaths()
@@ -122,7 +123,7 @@ func scaffoldTarget(workspace, rel string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	target, err := ops.ResolveContainedPath(workspaceAbs, rel)
+	target, err := safefs.ResolveContainedPath(workspaceAbs, rel)
 	if err != nil {
 		return "", err
 	}
@@ -138,7 +139,7 @@ func scaffoldTarget(workspace, rel string) (string, error) {
 			return "", statErr
 		}
 		if backlogroot.IsSymlinkOrReparsePoint(current) || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
-			return "", fmt.Errorf("%w: scaffold path %s traverses a symlink or reparse point", ops.ErrPathEscape, rel)
+			return "", fmt.Errorf("%w: scaffold path %s traverses a symlink or reparse point", safefs.ErrPathEscape, rel)
 		}
 	}
 	return target, nil
@@ -157,7 +158,7 @@ func scaffoldTargetState(workspace, rel string) (target string, exists bool, err
 		return "", false, statErr
 	}
 	if !info.Mode().IsRegular() {
-		return "", false, fmt.Errorf("%w: scaffold target %s is not a regular file", ops.ErrPathEscape, rel)
+		return "", false, fmt.Errorf("%w: scaffold target %s is not a regular file", safefs.ErrPathEscape, rel)
 	}
 	return target, true, nil
 }
@@ -198,7 +199,7 @@ func backupScaffoldTarget(workspace, rel, target string) error {
 			return err
 		}
 	}
-	return ops.AtomicWriteFile(backup, raw, 0o600)
+	return safefs.AtomicWriteFile(backup, raw, 0o600)
 }
 
 func renderScaffoldTemplate(raw []byte, vars map[string]string) ([]byte, error) {
@@ -232,7 +233,7 @@ func createOnlyScaffoldFile(workspace, rel string, raw []byte, mode os.FileMode)
 	if err := mkdirScaffoldParentsRooted(workspaceRoot, filepath.ToSlash(parentRel), 0o755); err != nil {
 		return false, err
 	}
-	_, err = ops.CASWriteWithBackoff(context.Background(), workspace, filepath.ToSlash(rel), ops.CASBackoffConfig{FileMode: mode}, func(pre ops.FilePreState) ([]byte, error) {
+	_, err = safefs.CASWriteWithBackoff(context.Background(), workspace, filepath.ToSlash(rel), safefs.CASBackoffConfig{FileMode: mode}, func(pre safefs.FilePreState) ([]byte, error) {
 		if pre.Exists {
 			return nil, errScaffoldTargetExists
 		}
@@ -273,7 +274,7 @@ func mkdirScaffoldParentsRooted(root *os.Root, rel string, mode os.FileMode) err
 			return err
 		}
 		if !info.IsDir() || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
-			return fmt.Errorf("%w: scaffold parent %s is not a regular directory", ops.ErrPathEscape, part)
+			return fmt.Errorf("%w: scaffold parent %s is not a regular directory", safefs.ErrPathEscape, part)
 		}
 		next, err := current.OpenRoot(part)
 		if err != nil {
@@ -282,7 +283,7 @@ func mkdirScaffoldParentsRooted(root *os.Root, rel string, mode os.FileMode) err
 		dot, err := next.Stat(".")
 		if err != nil || !os.SameFile(info, dot) {
 			_ = next.Close()
-			return fmt.Errorf("%w: scaffold parent %s changed while opening", ops.ErrPathEscape, part)
+			return fmt.Errorf("%w: scaffold parent %s changed while opening", safefs.ErrPathEscape, part)
 		}
 		roots = append(roots, next)
 		current = next
@@ -319,7 +320,7 @@ func writeScaffoldFile(workspace, rel string, raw []byte, mode os.FileMode, forc
 	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 		return false, err
 	}
-	if err := ops.AtomicWriteFile(target, raw, liveMode); err != nil {
+	if err := safefs.AtomicWriteFile(target, raw, liveMode); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -353,7 +354,7 @@ func mergeScaffoldFile(workspace, rel string, raw []byte, mode os.FileMode, forc
 	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 		return false, err
 	}
-	if err := ops.AtomicWriteFile(target, raw, liveMode); err != nil {
+	if err := safefs.AtomicWriteFile(target, raw, liveMode); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -697,7 +698,7 @@ func ScaffoldWorkspaceSurfaces(ctx context.Context, workspace, homePath string, 
 		return err
 	}
 	if backlogroot.IsSymlinkOrReparsePoint(workspaceAbs) || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !info.IsDir() {
-		return fmt.Errorf("%w: workspace is not a safe directory", ops.ErrPathEscape)
+		return fmt.Errorf("%w: workspace is not a safe directory", safefs.ErrPathEscape)
 	}
 	if opts.planned != nil {
 		effective, err := verifyEffectiveRuntimeIgnorePathsContext(ctx, workspaceAbs, planRuntimeIgnoreProbePaths(workspaceAbs, opts.planned))

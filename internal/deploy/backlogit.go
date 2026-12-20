@@ -17,7 +17,7 @@ import (
 	"time"
 
 	"github.com/softwaresalt/GSD/internal/bundle"
-	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/safefs"
 )
 
 const (
@@ -174,7 +174,7 @@ func saveBacklogitApproval(ctx context.Context, workspace string, approval backl
 	if err != nil {
 		return err
 	}
-	return ops.AtomicWriteFile(file, append(raw, '\n'), 0o600)
+	return safefs.AtomicWriteFile(file, append(raw, '\n'), 0o600)
 }
 
 func verifyBacklogitVersion(ctx context.Context, workspace, file, tag string) error {

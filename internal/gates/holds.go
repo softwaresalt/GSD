@@ -12,7 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/softwaresalt/GSD/internal/backlogroot"
-	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/safefs"
 	"gopkg.in/yaml.v3"
 )
 
@@ -186,7 +186,7 @@ func loadHoldItemsFrom(queueDir, label string, keep func(*holdItem) bool) (map[s
 		if err != nil {
 			return nil, err
 		}
-		resolved, err := ops.ResolveContainedPath(filepath.Dir(queueDir), absPath)
+		resolved, err := safefs.ResolveContainedPath(filepath.Dir(queueDir), absPath)
 		if err != nil {
 			return nil, fmt.Errorf("%s entry %s: %w", label, e.Name(), err)
 		}
@@ -288,7 +288,7 @@ func scanStashHolds(workspace, root string) (map[string][]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("stash scan: %w", err)
 	}
-	resolved, err := ops.ResolveContainedPath(base, absPath)
+	resolved, err := safefs.ResolveContainedPath(base, absPath)
 	if err != nil {
 		return nil, fmt.Errorf("stash scan: %w", err)
 	}

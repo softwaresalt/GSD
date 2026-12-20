@@ -13,8 +13,8 @@ import (
 
 	"github.com/softwaresalt/GSD/internal/backlogroot"
 	"github.com/softwaresalt/GSD/internal/gates"
-	"github.com/softwaresalt/GSD/internal/ops"
 	"github.com/softwaresalt/GSD/internal/preprci"
+	"github.com/softwaresalt/GSD/internal/safefs"
 	"github.com/softwaresalt/GSD/internal/verifyworkspace"
 	"github.com/softwaresalt/GSD/internal/workflow"
 )
@@ -87,7 +87,7 @@ func lifecycleBase(flags commandFlags) string {
 }
 
 func stageRenderCheck(ctx context.Context, workspace string, report *lifecycleReport) {
-	raw, _, err := ops.ReadContainedReviewFile(workspace, filepath.Join(".gsd", "harness-manifest.yaml"), 4<<20)
+	raw, _, err := safefs.ReadContainedReviewFile(workspace, filepath.Join(".gsd", "harness-manifest.yaml"), 4<<20)
 	var manifest struct {
 		InstallMode string `yaml:"install_mode"`
 	}
@@ -168,7 +168,7 @@ func stageBacklogCandidatesAbsent(workspace string) bool {
 }
 
 func stageCheckPlan(workspace, planPath string) error {
-	raw, _, err := ops.ReadContainedReviewFile(workspace, planPath, 1<<20)
+	raw, _, err := safefs.ReadContainedReviewFile(workspace, planPath, 1<<20)
 	if err != nil {
 		return err
 	}
