@@ -101,9 +101,10 @@ func runWorkflowZeroEdgeFlakeRetry(
 	if err := validateWorkflowZeroEdgeFlakeRetry(request); err != nil {
 		return workflowZeroEdgeFlakeRetryResult{}, err
 	}
+	retryRunner := &workflowCapturingGuestRunner{delegate: request.Lane.Runner}
 	retrySummary, err := preprci.RunIsolatedPackageRetry(
 		ctx,
-		request.Lane.Runner,
+		retryRunner,
 		request.Lane.Target,
 		request.Lane.CheckRequest,
 		request.FailedPackage,
@@ -113,7 +114,11 @@ func runWorkflowZeroEdgeFlakeRetry(
 	if err != nil {
 		return workflowZeroEdgeFlakeRetryResult{}, errors.Join(
 			workflowBoundedWrappedError("isolated zero-edge retry failed", err),
-			workflowGoTestSummaryError("retry failure diagnostics", retrySummary),
+			workflowRetryFailureSummaryError(
+				"retry failure diagnostics",
+				retrySummary,
+				retryRunner.Result().Stderr,
+			),
 		)
 	}
 	if retrySummary.HasDataRace || retrySummary.HasBuildOrTimeoutError || len(retrySummary.FailedPackages) != 0 {
@@ -280,6 +285,60 @@ func workflowGoTestSummaryError(
 		tests,
 		output.String(),
 	))))
+}
+
+func workflowRetryFailureSummaryError(
+	context string,
+	summary preprci.GoTestFailureSummary,
+	stderr []byte,
+) error {
+	const (
+		maxFragmentBytes = 1536
+		maxStderrBytes   = 768
+	)
+	packages := strings.Join(summary.FailedPackages, ", ")
+	tests := strings.Join(summary.FailedTests, ", ")
+	if packages == "" {
+		packages = "<none>"
+	}
+	if tests == "" {
+		tests = "<none>"
+	}
+	outputPackages := make([]string, 0, len(summary.FailedPackageOutput))
+	for pkg := range summary.FailedPackageOutput {
+		outputPackages = append(outputPackages, pkg)
+	}
+	sort.Strings(outputPackages)
+	var output strings.Builder
+	for _, pkg := range outputPackages {
+		if output.Len() > 0 {
+			output.WriteByte('\n')
+		}
+		output.WriteString(pkg)
+		output.WriteString(": ")
+		output.WriteString(summary.FailedPackageOutput[pkg])
+	}
+	metadata := strings.ToValidUTF8(preprci.RedactOutput([]byte(fmt.Sprintf(
+		"%s; failed packages: %s; failed tests: %s; failed package output: %s",
+		context,
+		packages,
+		tests,
+		output.String(),
+	))), "\uFFFD")
+	stderrExcerpt := strings.TrimSpace(strings.ToValidUTF8(
+		preprci.RedactOutput(stderr),
+		"\uFFFD",
+	))
+	if stderrExcerpt == "" {
+		stderrExcerpt = "<empty>"
+	} else {
+		stderrExcerpt = strings.ReplaceAll(stderrExcerpt, "\r", `\r`)
+		stderrExcerpt = strings.ReplaceAll(stderrExcerpt, "\n", `\n`)
+		stderrExcerpt = truncateWorkflowUTF8(stderrExcerpt, maxStderrBytes)
+	}
+	suffix := "; retry stderr: " + stderrExcerpt
+	metadata = truncateWorkflowUTF8(metadata, maxFragmentBytes-len(suffix))
+	return errors.New(metadata + suffix)
 }
 
 func workflowBoundedRecoveryExcerpt(raw []byte) string {

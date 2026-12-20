@@ -19,6 +19,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/softwaresalt/GSD/internal/backlogexec"
 	"github.com/softwaresalt/GSD/internal/backlogroot"
@@ -4766,6 +4767,8 @@ func TestWorkflowZeroEdgeFlakeRetry(t *testing.T) {
 			packagePath,
 			"TestOriginalFailure",
 			"original assertion failed",
+			"original stderr diagnostic",
+			"retry stderr diagnostic",
 		} {
 			if !strings.Contains(diagnostic, want) {
 				t.Fatalf("retry error missing %q: %s", want, diagnostic)
@@ -4776,6 +4779,115 @@ func TestWorkflowZeroEdgeFlakeRetry(t *testing.T) {
 		}
 		if calls != 2 {
 			t.Fatalf("retry calls=%d, want initial plus retry", calls)
+		}
+		if recovering.recovered {
+			t.Fatal("retry execution error was reported as recovered")
+		}
+		if got.ExitCode != original.ExitCode ||
+			!slices.Equal(got.Stdout, original.Stdout) ||
+			!slices.Equal(got.Stderr, original.Stderr) {
+			t.Fatalf("retry failure lost the original result: got=%#v want=%#v", got, original)
+		}
+	})
+
+	t.Run("RetryFailureStderrIsRedactedUTF8SafeAndBounded", func(t *testing.T) {
+		workspace := t.TempDir()
+		writeWorkflowHarnessFile(
+			t,
+			workspace,
+			"go.mod",
+			"module example.invalid/bounded-diagnostics\n\ngo 1.24.0\n",
+		)
+		packagePath := "example.invalid/bounded-diagnostics/internal/untouched"
+		originalStdout := []byte(strings.Join([]string{
+			`{"Action":"output","Package":"` + packagePath + `","Test":"TestOriginalFailure","Output":"original assertion failed\n"}`,
+			`{"Action":"fail","Package":"` + packagePath + `","Test":"TestOriginalFailure"}`,
+			`{"Action":"fail","Package":"` + packagePath + `"}`,
+		}, "\n") + "\n")
+		original := procexec.ExecResult{
+			ExitCode: 1,
+			Stdout:   originalStdout,
+			Stderr:   []byte("original stderr diagnostic"),
+		}
+		secret := "ghp_" + strings.Repeat("s", 40)
+		retryStderr := secret + ":" + strings.Repeat("a", 756) + "界" + strings.Repeat("z", 100)
+		redactedStderr := preprci.RedactOutput([]byte(retryStderr))
+		if strings.Contains(redactedStderr, secret) {
+			t.Fatal("retry stderr fixture secret is not recognized by the redactor")
+		}
+		if utf8.ValidString(redactedStderr[:768]) {
+			t.Fatal("retry stderr fixture does not split a UTF-8 rune at the 768-byte boundary")
+		}
+		retryCause := fmt.Errorf("retry guest unavailable")
+		retryResult := procexec.ExecResult{
+			ExitCode: 1,
+			Stdout: []byte(
+				`{"Action":"fail","Package":"` + packagePath + `"}` + "\n",
+			),
+			Stderr: []byte(retryStderr),
+		}
+		calls := 0
+		runner := workflowGuestFunc(func(
+			_ context.Context,
+			_ preprci.GuestExecSpec,
+		) (procexec.ExecResult, error) {
+			calls++
+			if calls == 1 {
+				return original, nil
+			}
+			return retryResult, retryCause
+		})
+		recovering := &workflowZeroEdgeRecoveringGuestRunner{
+			delegate:         runner,
+			lane:             workflowZeroEdgeFlakeLane{Name: "host", Runner: runner, Target: target},
+			zeroEdgePackages: []string{"./internal/untouched"},
+			zeroDiffPackages: []string{"./internal/untouched"},
+			ctx:              context.Background(),
+		}
+		recovering.lane.CheckRequest.WorkspaceRoot = workspace
+
+		got, err := recovering.Exec(context.Background(), preprci.GuestExecSpec{
+			Argv: []string{"go", "test", "-json", "-skip", "serialized", "./internal/untouched"},
+		})
+		if err == nil {
+			t.Fatal("retry failure was reported as recovered")
+		}
+		if !errors.Is(err, retryCause) {
+			t.Fatalf("retry cause was not preserved: %v", err)
+		}
+		diagnostic := err.Error()
+		const stderrLabel = "retry stderr: "
+		fragmentStart := strings.Index(diagnostic, "retry failure diagnostics")
+		if fragmentStart < 0 {
+			t.Fatalf("retry diagnostic fragment is missing: %s", diagnostic)
+		}
+		fragmentEndOffset := strings.Index(diagnostic[fragmentStart:], "\n")
+		if fragmentEndOffset < 0 {
+			t.Fatalf("retry diagnostic fragment is not terminated: %s", diagnostic)
+		}
+		fragment := diagnostic[fragmentStart : fragmentStart+fragmentEndOffset]
+		stderrStart := strings.Index(fragment, stderrLabel)
+		if stderrStart < 0 {
+			t.Fatalf("retry diagnostic missing labelled stderr: %s", fragment)
+		}
+		excerpt := fragment[stderrStart+len(stderrLabel):]
+		if strings.Contains(excerpt, secret) {
+			t.Fatalf("retry stderr leaked secret: %q", excerpt)
+		}
+		if !utf8.ValidString(excerpt) {
+			t.Fatalf("retry stderr is not valid UTF-8: %q", excerpt)
+		}
+		if len(excerpt) > 768 {
+			t.Fatalf("retry stderr excerpt exceeds 768 bytes: len=%d", len(excerpt))
+		}
+		if len(fragment) > 1536 {
+			t.Fatalf("retry diagnostic fragment exceeds 1536 bytes: len=%d", len(fragment))
+		}
+		if calls != 2 {
+			t.Fatalf("retry calls=%d, want initial plus retry", calls)
+		}
+		if recovering.recovered {
+			t.Fatal("retry execution error was reported as recovered")
 		}
 		if got.ExitCode != original.ExitCode ||
 			!slices.Equal(got.Stdout, original.Stdout) ||
