@@ -1,8 +1,7 @@
 ---
 plan_id: zero-edge-retry-diagnostics
-revision: 2
-status: blocked
-planning_gate_blocker: CADENCE_EMPTY_PLAN_GRAPH
+revision: 3
+status: planned
 title: "Preserve zero-edge retry stderr diagnostics"
 doc_type: plan
 source: docs/decisions/2026-12-20-zero-edge-retry-diagnostics-deliberation.md
@@ -23,6 +22,9 @@ depends_on_shipments:
 owned_paths:
   - internal/workflow/test_lanes.go
   - internal/workflow/workflow_test.go
+review_manifest: docs/reviews/zero-edge-retry-diagnostics-plan-review.md
+source_history:
+  - "review attempt 1: PASS (plan revision 3) -\u003e docs/reviews/zero-edge-retry-diagnostics-plan-review.md"
 ---
 
 # Preserve Zero-Edge Retry Stderr Diagnostics
@@ -222,19 +224,19 @@ in-branch close-bundle, `gh pr ready`, and one P-009 merge commit.
 Stage owns only planning/backlog persistence and the verified shipment handoff.
 No claim, source edit, test/build/lint run, push, PR creation, or merge by Stage.
 
-## Planning Gate Status
+## Stage Gate Sequencing
 
-At `2026-12-20T09:04:43Z`, deterministic pre-review reported zero findings.
-The subsequent pre-approval cadence simulation and Stage verification returned
-`CADENCE_EMPTY_PLAN_GRAPH`; Stage verification's frontmatter/Markdown,
-render-self, and ambient DAG checks passed.
+The initial draft was checked with the post-harvest cadence validator before
+Backlogit had allocated task IDs, producing `CADENCE_EMPTY_PLAN_GRAPH`.
+That invocation did not replace the required End-of-Stage plan review.
 
-The live cadence parser requires a `### U<n> (<task-id>): <title>` heading with
-a numeric task ID. This pre-harvest plan deliberately has no allocated task ID.
-Stage did not invent an ID or create backlog tasks ahead of review. The operator's
-stop-at-mandatory-gate instruction applies: no persona review, review manifest,
-harvest, shipment, branch binding, or stash archival was performed.
+Complete deterministic pre-review and the persona review before harvest, then
+bind each implementation-unit heading to its real harvested task ID. This
+administrative binding does not change the reviewed unit's scope, acceptance
+criteria, dependencies, cadence, or file budget. Run Stage verification against
+the assembled shipment and the task-ID-bound plan before issuing the handoff.
+Never invent task IDs, create unreviewed tasks, or waive a failing assembly gate.
 
-This is a durable draft, not an admitted or execution-ready plan. Re-entry
-requires explicit operator approval and a supported resolution of the task-ID
-preallocation/ordered-review contract; preserve the selected entry and scope.
+## Plan Review
+
+Review pass 1: **PASS** (plan revision 3). See `docs/reviews/zero-edge-retry-diagnostics-plan-review.md`.
