@@ -4987,6 +4987,15 @@ func TestWorkflowZeroEdgeFlakeRetry(t *testing.T) {
 				},
 			},
 			{
+				name:   "LargeWhitespaceStderrUsesEmptyMarker",
+				stderr: []byte(strings.Repeat(" \t\n", 70000)),
+				check: func(t *testing.T, observation retryFailureObservation) {
+					if observation.excerpt != "<empty>" {
+						t.Fatalf("large whitespace retry stderr excerpt=%q, want <empty>", observation.excerpt)
+					}
+				},
+			},
+			{
 				name:   "EscapesCRLF",
 				stderr: []byte("a\r\nb\nc"),
 				check: func(t *testing.T, observation retryFailureObservation) {

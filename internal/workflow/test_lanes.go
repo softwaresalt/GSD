@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -325,16 +326,21 @@ func workflowRetryFailureSummaryError(
 		tests,
 		output.String(),
 	))), "\uFFFD")
-	stderrExcerpt := strings.TrimSpace(strings.ToValidUTF8(
-		preprci.RedactOutput(stderr),
-		"\uFFFD",
-	))
-	if stderrExcerpt == "" {
+	var stderrExcerpt string
+	if len(bytes.TrimSpace(stderr)) == 0 {
 		stderrExcerpt = "<empty>"
 	} else {
-		stderrExcerpt = strings.ReplaceAll(stderrExcerpt, "\r", `\r`)
-		stderrExcerpt = strings.ReplaceAll(stderrExcerpt, "\n", `\n`)
-		stderrExcerpt = truncateWorkflowUTF8(stderrExcerpt, maxStderrBytes)
+		stderrExcerpt = strings.TrimSpace(strings.ToValidUTF8(
+			preprci.RedactOutput(stderr),
+			"\uFFFD",
+		))
+		if stderrExcerpt == "" {
+			stderrExcerpt = "<empty>"
+		} else {
+			stderrExcerpt = strings.ReplaceAll(stderrExcerpt, "\r", `\r`)
+			stderrExcerpt = strings.ReplaceAll(stderrExcerpt, "\n", `\n`)
+			stderrExcerpt = truncateWorkflowUTF8(stderrExcerpt, maxStderrBytes)
+		}
 	}
 	suffix := "; retry stderr: " + stderrExcerpt
 	metadata = truncateWorkflowUTF8(metadata, maxFragmentBytes-len(suffix))
