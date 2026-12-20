@@ -98,6 +98,6 @@ The operator approved the cascade close and the default-OS-temp `gsd ship verify
 `internal/gates` test: the canonical host runner pins `TEMP`/`TMP`/`TMPDIR`/`GOTMPDIR` to the workspace regardless of
 the caller environment, so the OS-temp run did not change the temp location. The close-bundle eligibility rule requires
 the anchor (recorded as the fix commit) to change only File Budget paths, so `465d5ac` (a mixed commit: tests plus this
-memo) was attested only as a delta review (pass 2), not as a fix commit. A third review-fix, `3363237` (budget-only;
+memo) was attested only as a delta review (pass 2), not as a fix commit. A second review-fix cycle, `3363237` (budget-only;
 large whitespace-only stderr now reports `<empty>`), is the final last code-affecting head and the close-bundle anchor.
 This supersedes the `465d5ac` references above.
