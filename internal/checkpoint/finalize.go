@@ -22,18 +22,19 @@ import (
 
 	"github.com/softwaresalt/GSD/internal/backlogroot"
 	"github.com/softwaresalt/GSD/internal/gates"
-	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/procexec"
+	"github.com/softwaresalt/GSD/internal/safefs"
 	"gopkg.in/yaml.v3"
 )
 
 var hexOIDPattern = regexp.MustCompile(`^[0-9a-fA-F]{40,64}$`)
 
 // CommandRunner executes external CLI commands (such as gh or git) with a fixed argument vector.
-type CommandRunner func(ctx context.Context, workspace string, argv []string) (ops.ExecResult, error)
+type CommandRunner func(ctx context.Context, workspace string, argv []string) (procexec.ExecResult, error)
 
-func defaultCommandRunner(ctx context.Context, workspace string, argv []string) (ops.ExecResult, error) {
+func defaultCommandRunner(ctx context.Context, workspace string, argv []string) (procexec.ExecResult, error) {
 	if len(argv) == 0 {
-		return ops.ExecResult{}, errors.New("empty argv")
+		return procexec.ExecResult{}, errors.New("empty argv")
 	}
 	var (
 		exe string
@@ -42,16 +43,16 @@ func defaultCommandRunner(ctx context.Context, workspace string, argv []string) 
 	if argv[0] == "gh" {
 		exe, err = gates.ResolveSafeGhBinary(gates.CustomGhBinaryFromContext(ctx), workspace)
 		if err != nil {
-			return ops.ExecResult{}, fmt.Errorf("resolve safe gh binary: %w", err)
+			return procexec.ExecResult{}, fmt.Errorf("resolve safe gh binary: %w", err)
 		}
 	} else {
 		exe, err = exec.LookPath(argv[0])
 		if err != nil {
-			return ops.ExecResult{}, fmt.Errorf("%s is not on PATH", argv[0])
+			return procexec.ExecResult{}, fmt.Errorf("%s is not on PATH", argv[0])
 		}
 	}
 	resolved := append([]string{exe}, argv[1:]...)
-	return ops.ExecFixedArgv(ctx, ops.ExecSpec{
+	return procexec.ExecFixedArgv(ctx, procexec.ExecSpec{
 		Allowlist: []string{exe},
 		Argv:      resolved,
 		Dir:       workspace,
@@ -235,7 +236,7 @@ func VerifyCheckpointTerminalCondition(ctx context.Context, workspace, callerRol
 	var expectedSHA string
 	if absWS, aerr := filepath.Abs(workspace); aerr == nil {
 		if root, err := backlogroot.Resolve(absWS, nil); err == nil {
-			if rawBytes, _, perr := ops.ReadContainedReviewFile(absWS, filepath.Join(root, "checkpoints", filename), 4<<20); perr == nil {
+			if rawBytes, _, perr := safefs.ReadContainedReviewFile(absWS, filepath.Join(root, "checkpoints", filename), 4<<20); perr == nil {
 				sum := sha256.Sum256(rawBytes)
 				expectedSHA = hex.EncodeToString(sum[:])
 			}
@@ -488,7 +489,7 @@ func VerifyCheckpointTerminalCondition(ctx context.Context, workspace, callerRol
 	if !chosen.isInBranch {
 		legacyArchiveErr := validateArchivedShipment(archiveRaw, true)
 		if legacyArchiveErr != nil {
-			worktreeRaw, _, readErr := ops.ReadContainedReviewFile(absWS, archiveRelSlash, 4<<20)
+			worktreeRaw, _, readErr := safefs.ReadContainedReviewFile(absWS, archiveRelSlash, 4<<20)
 			if readErr != nil || validateArchivedShipment(worktreeRaw, true) != nil {
 				return TerminalProof{}, legacyArchiveErr
 			}
@@ -502,7 +503,7 @@ func VerifyCheckpointTerminalCondition(ctx context.Context, workspace, callerRol
 	if declaresEvidence && declaredEvidence != evidenceRel {
 		return TerminalProof{}, fmt.Errorf("committed closure artifact %s close_evidence %q must equal canonical contained path %q", chosenRel, declaredEvidence, evidenceRel)
 	}
-	if _, err := ops.ResolveContainedPath(workspace, evidenceRel); err != nil {
+	if _, err := safefs.ResolveContainedPath(workspace, evidenceRel); err != nil {
 		return TerminalProof{}, fmt.Errorf("resolve committed close evidence path %q: %w", evidenceRel, err)
 	}
 	evidenceRes, evidenceErr := runner(ctx, workspace, []string{"git", "show", baseCommitSHA + ":" + evidenceRel})
@@ -578,7 +579,7 @@ func AutoFinalizeEligibleCheckpoints(ctx context.Context, workspace, callerRole 
 		if rerr != nil {
 			continue
 		}
-		rawBytes, _, perr := ops.ReadContainedReviewFile(absWS, relPath, 4<<20)
+		rawBytes, _, perr := safefs.ReadContainedReviewFile(absWS, relPath, 4<<20)
 		if perr != nil {
 			continue
 		}
@@ -632,7 +633,7 @@ func acquireFinalizeLock(workspace string) (*finalizeLockHandle, error) {
 			}
 		}
 	}
-	resolvedRuntimeDir, err := ops.ResolveContainedPath(absWS, filepath.Join(".gsd", "runtime"))
+	resolvedRuntimeDir, err := safefs.ResolveContainedPath(absWS, filepath.Join(".gsd", "runtime"))
 	if err != nil {
 		return nil, fmt.Errorf("resolve finalize lock dir: %w", err)
 	}
@@ -652,16 +653,16 @@ func acquireFinalizeLock(workspace string) (*finalizeLockHandle, error) {
 	owner := hex.EncodeToString(sum[:])
 	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if errors.Is(err, fs.ErrExist) {
-		recovered, recErr := ops.TryRecoverStaleSharedFileLock(lockPath)
+		recovered, recErr := safefs.TryRecoverStaleSharedFileLock(lockPath)
 		if recErr != nil {
 			return nil, recErr
 		}
 		if !recovered {
-			return nil, ops.ErrRecordingActive
+			return nil, safefs.ErrRecordingActive
 		}
 		f, err = os.OpenFile(lockPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 		if errors.Is(err, fs.ErrExist) {
-			return nil, ops.ErrRecordingActive
+			return nil, safefs.ErrRecordingActive
 		}
 	}
 	if err != nil {
@@ -691,15 +692,15 @@ func (l *finalizeLockHandle) release() error {
 	if l == nil {
 		return errors.New("invalid finalize lock handle")
 	}
-	return ops.VerifyAndRemoveOwnedLockFile(l.path, l.info, l.token)
+	return safefs.VerifyAndRemoveOwnedLockFile(l.path, l.info, l.token)
 }
 
 func finalizeBackoffDelay(retry int, randBytes func([]byte) error) time.Duration {
 	if retry < 1 {
 		retry = 1
 	}
-	if retry > ops.MaxRetries {
-		retry = ops.MaxRetries
+	if retry > safefs.MaxRetries {
+		retry = safefs.MaxRetries
 	}
 	if randBytes == nil {
 		randBytes = func(b []byte) error { _, err := rand.Read(b); return err }
@@ -737,17 +738,17 @@ func VerifyCheckpointUnchangedBeforeResolve(workspace, filename, callerRole, exp
 		return CheckpointRecord{}, fmt.Errorf("checkpoint store unavailable: %w", err)
 	}
 	ckptPath := filepath.Join(backlogRoot, "checkpoints", filename)
-	if _, err := ops.ResolveContainedPath(absWS, ckptPath); err != nil {
+	if _, err := safefs.ResolveContainedPath(absWS, ckptPath); err != nil {
 		return CheckpointRecord{}, err
 	}
-	rawBytes, _, err := ops.ReadContainedReviewFile(absWS, ckptPath, 4<<20)
+	rawBytes, _, err := safefs.ReadContainedReviewFile(absWS, ckptPath, 4<<20)
 	if err != nil {
 		return CheckpointRecord{}, fmt.Errorf("capture checkpoint pre-state: %w", err)
 	}
 	sum := sha256.Sum256(rawBytes)
 	gotSHA := hex.EncodeToString(sum[:])
 	if gotSHA != expectedSHA256 {
-		return CheckpointRecord{}, fmt.Errorf("%w: checkpoint %s digest changed (got %s, expected %s)", ops.ErrCASConflict, filename, gotSHA, expectedSHA256)
+		return CheckpointRecord{}, fmt.Errorf("%w: checkpoint %s digest changed (got %s, expected %s)", safefs.ErrCASConflict, filename, gotSHA, expectedSHA256)
 	}
 	if out := ClassifyBytes(rawBytes, OriginHarness); out.Blocking {
 		return CheckpointRecord{}, fmt.Errorf("checkpoint %s failed harness classification (%s): %s", filename, out.Token, out.Reason)
@@ -767,7 +768,7 @@ func VerifyCheckpointUnchangedBeforeResolve(workspace, filename, callerRole, exp
 
 // AutoFinalizeCheckpointWithCAS resolves a single explicitly selected and confirmed
 // checkpoint after re-verifying its pre-state under the cooperating-writer lock.
-func AutoFinalizeCheckpointWithCAS(ctx context.Context, workspace, callerRole, filename string, confirmed bool, proof TerminalProof, cfg ...ops.CASBackoffConfig) (FinalizeResult, error) {
+func AutoFinalizeCheckpointWithCAS(ctx context.Context, workspace, callerRole, filename string, confirmed bool, proof TerminalProof, cfg ...safefs.CASBackoffConfig) (FinalizeResult, error) {
 	if !confirmed {
 		return FinalizeResult{}, errors.New("checkpoint finalization requires explicit --confirm")
 	}
@@ -787,7 +788,7 @@ func AutoFinalizeCheckpointWithCAS(ctx context.Context, workspace, callerRole, f
 		return FinalizeResult{}, errors.New("proof ExpectedSHA256 is required")
 	}
 
-	var backoffCfg ops.CASBackoffConfig
+	var backoffCfg safefs.CASBackoffConfig
 	if len(cfg) > 0 {
 		backoffCfg = cfg[0]
 	}
@@ -799,7 +800,7 @@ func AutoFinalizeCheckpointWithCAS(ctx context.Context, workspace, callerRole, f
 
 	var lock *finalizeLockHandle
 	var retries int
-	for retry := 0; retry <= ops.MaxRetries; retry++ {
+	for retry := 0; retry <= safefs.MaxRetries; retry++ {
 		retries = retry
 		if err := ctx.Err(); err != nil {
 			return FinalizeResult{}, err
@@ -809,11 +810,11 @@ func AutoFinalizeCheckpointWithCAS(ctx context.Context, workspace, callerRole, f
 			lock = h
 			break
 		}
-		if !errors.Is(lerr, ops.ErrRecordingActive) {
+		if !errors.Is(lerr, safefs.ErrRecordingActive) {
 			return FinalizeResult{}, lerr
 		}
-		if retry == ops.MaxRetries {
-			return FinalizeResult{}, fmt.Errorf("%w: %v", ops.ErrCASContentionExhausted, lerr)
+		if retry == safefs.MaxRetries {
+			return FinalizeResult{}, fmt.Errorf("%w: %v", safefs.ErrCASContentionExhausted, lerr)
 		}
 		d := finalizeBackoffDelay(retry+1, backoffCfg.RandBytes)
 		if backoffCfg.Sleep != nil {

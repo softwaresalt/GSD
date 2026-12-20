@@ -13,7 +13,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/safefs"
 )
 
 // InventoryEntry is one typed producer in the inventory. A producer is a marked,
@@ -106,7 +106,7 @@ type rawInventory struct {
 
 // LoadInventory reads and shape-validates the inventory, failing closed.
 func LoadInventory(p string) (Inventory, error) {
-	res := ops.ReadBoundedJSON(p, ops.BoundedLimits{MaxBytes: 1 << 20, MaxDepth: 16})
+	res := safefs.ReadBoundedJSON(p, safefs.BoundedLimits{MaxBytes: 1 << 20, MaxDepth: 16})
 	if res.Quarantine != nil {
 		return Inventory{}, fmt.Errorf("inventory unreadable (%s): %s", res.Quarantine.Reason, res.Quarantine.Detail)
 	}

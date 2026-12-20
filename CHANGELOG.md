@@ -4,6 +4,13 @@
 
 ### Changed
 
+- **Operation-substrate compatibility facades removed (Phase 2, Milestone 3):**
+  all consumers now import `internal/safefs` and/or `internal/procexec`
+  directly, and `internal/ops/safefs_compat.go` and
+  `internal/ops/exec_compat.go` no longer exist. The behavior-preserving
+  refactor retains `internal/ops` only for its operation-level contracts and
+  services.
+
 - **Operation-substrate facade migration batch 3a (Phase 2, Milestone 3):**
   `deploy`, `gates`, and `cli` now import `internal/safefs` and/or
   `internal/procexec` directly for every former compatibility-facade name.

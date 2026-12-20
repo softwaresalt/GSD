@@ -15,7 +15,8 @@ import (
 	"testing"
 
 	"github.com/softwaresalt/GSD/internal/gates"
-	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/procexec"
+	"github.com/softwaresalt/GSD/internal/safefs"
 )
 
 func TestVerifyCheckpointTerminalCondition_CustomClosureDirAndUnsatisfiedConditions(t *testing.T) {
@@ -181,33 +182,33 @@ func TestAutoFinalize_ConfirmedMergedPRResolvesNamedPublicationCheckpoint(t *tes
 	})
 
 	var delegateCalls [][]string
-	restore := SetRunner(func(ctx context.Context, workspace string, argv []string) (ops.ExecResult, error) {
+	restore := SetRunner(func(ctx context.Context, workspace string, argv []string) (procexec.ExecResult, error) {
 		delegateCalls = append(delegateCalls, append([]string(nil), argv...))
 		if len(argv) >= 4 && argv[0] == "backlogit" && argv[1] == "checkpoint" && argv[2] == "resolve" {
 			target := filepath.Join(workspace, ".backlogit", "checkpoints", argv[3])
 			raw, err := os.ReadFile(target)
 			if err != nil {
-				return ops.ExecResult{ExitCode: 1}, err
+				return procexec.ExecResult{ExitCode: 1}, err
 			}
 			var m map[string]any
 			if err := json.Unmarshal(raw, &m); err != nil {
-				return ops.ExecResult{ExitCode: 1}, err
+				return procexec.ExecResult{ExitCode: 1}, err
 			}
 			m["status"] = "resolved"
 			updated, _ := json.MarshalIndent(m, "", "  ")
 			if err := os.WriteFile(target, append(updated, '\n'), 0o600); err != nil {
-				return ops.ExecResult{ExitCode: 1}, err
+				return procexec.ExecResult{ExitCode: 1}, err
 			}
-			return ops.ExecResult{ExitCode: 0, Stdout: []byte(`{"ok":true,"status":"resolved"}`)}, nil
+			return procexec.ExecResult{ExitCode: 0, Stdout: []byte(`{"ok":true,"status":"resolved"}`)}, nil
 		}
 		if len(argv) >= 2 && argv[0] == "backlogit" && argv[1] == "sync" {
-			return ops.ExecResult{ExitCode: 0, Stdout: []byte("synced")}, nil
+			return procexec.ExecResult{ExitCode: 0, Stdout: []byte("synced")}, nil
 		}
-		return ops.ExecResult{ExitCode: 1}, nil
+		return procexec.ExecResult{ExitCode: 1}, nil
 	})
 	defer restore()
 
-	ghStub := func(ctx context.Context, workspace string, argv []string) (ops.ExecResult, error) {
+	ghStub := func(ctx context.Context, workspace string, argv []string) (procexec.ExecResult, error) {
 		if len(argv) >= 3 && argv[0] == "gh" && argv[1] == "pr" && argv[2] == "view" {
 			resp := map[string]any{
 				"number":      42,
@@ -217,15 +218,15 @@ func TestAutoFinalize_ConfirmedMergedPRResolvesNamedPublicationCheckpoint(t *tes
 				"mergeCommit": map[string]any{"oid": mergeSHA},
 			}
 			b, _ := json.Marshal(resp)
-			return ops.ExecResult{ExitCode: 0, Stdout: b}, nil
+			return procexec.ExecResult{ExitCode: 0, Stdout: b}, nil
 		}
 		cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 		cmd.Dir = workspace
 		out, err := cmd.CombinedOutput()
 		if err != nil {
-			return ops.ExecResult{ExitCode: 1, Stderr: out}, err
+			return procexec.ExecResult{ExitCode: 1, Stderr: out}, err
 		}
-		return ops.ExecResult{ExitCode: 0, Stdout: out}, nil
+		return procexec.ExecResult{ExitCode: 0, Stdout: out}, nil
 	}
 
 	preBytes, err := os.ReadFile(ckptPath)
@@ -367,21 +368,21 @@ func TestAutoFinalize_ConfirmedShippedArchiveWithClosureEvidenceResolvesNamedChe
 				},
 			})
 
-			restore := SetRunner(func(ctx context.Context, workspace string, argv []string) (ops.ExecResult, error) {
+			restore := SetRunner(func(ctx context.Context, workspace string, argv []string) (procexec.ExecResult, error) {
 				if len(argv) >= 4 && argv[0] == "backlogit" && argv[1] == "checkpoint" && argv[2] == "resolve" {
 					target := filepath.Join(ckptDir, argv[3])
 					raw, err := os.ReadFile(target)
 					if err != nil {
-						return ops.ExecResult{ExitCode: 1}, err
+						return procexec.ExecResult{ExitCode: 1}, err
 					}
 					var m map[string]any
 					_ = json.Unmarshal(raw, &m)
 					m["status"] = "resolved"
 					updated, _ := json.MarshalIndent(m, "", "  ")
 					_ = os.WriteFile(target, append(updated, '\n'), 0o600)
-					return ops.ExecResult{ExitCode: 0, Stdout: []byte(`{"ok":true}`)}, nil
+					return procexec.ExecResult{ExitCode: 0, Stdout: []byte(`{"ok":true}`)}, nil
 				}
-				return ops.ExecResult{ExitCode: 0}, nil
+				return procexec.ExecResult{ExitCode: 0}, nil
 			})
 			defer restore()
 
@@ -452,7 +453,7 @@ func TestAutoFinalize_RefusesUnconfirmedBatchOrInterruptedPostArchiveOrCrossRole
 		},
 	})
 
-	ghStub := func(ctx context.Context, workspace string, argv []string) (ops.ExecResult, error) {
+	ghStub := func(ctx context.Context, workspace string, argv []string) (procexec.ExecResult, error) {
 		if len(argv) >= 3 && argv[0] == "gh" && argv[1] == "pr" && argv[2] == "view" {
 			resp := map[string]any{
 				"number":      42,
@@ -462,15 +463,15 @@ func TestAutoFinalize_RefusesUnconfirmedBatchOrInterruptedPostArchiveOrCrossRole
 				"mergeCommit": map[string]any{"oid": mergeSHA},
 			}
 			b, _ := json.Marshal(resp)
-			return ops.ExecResult{ExitCode: 0, Stdout: b}, nil
+			return procexec.ExecResult{ExitCode: 0, Stdout: b}, nil
 		}
 		cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 		cmd.Dir = workspace
 		out, err := cmd.CombinedOutput()
 		if err != nil {
-			return ops.ExecResult{ExitCode: 1, Stderr: out}, err
+			return procexec.ExecResult{ExitCode: 1, Stderr: out}, err
 		}
-		return ops.ExecResult{ExitCode: 0, Stdout: out}, nil
+		return procexec.ExecResult{ExitCode: 0, Stdout: out}, nil
 	}
 
 	// Ship inspection must find 0 candidates (interrupted closure is rejected, stage checkpoint is cross-role).
@@ -498,7 +499,7 @@ func TestAutoFinalize_RefusesUnconfirmedBatchOrInterruptedPostArchiveOrCrossRole
 	}
 
 	// 3. Squash-merged PR (single parent, P-009 violation) and non-PR/non-closure build phase must be refused.
-	squashStub := func(ctx context.Context, workspace string, argv []string) (ops.ExecResult, error) {
+	squashStub := func(ctx context.Context, workspace string, argv []string) (procexec.ExecResult, error) {
 		if len(argv) >= 3 && argv[0] == "gh" && argv[1] == "pr" && argv[2] == "view" {
 			// Return headSHA (a single-parent commit) as mergeCommit.oid to simulate a squash merge.
 			resp := map[string]any{
@@ -509,7 +510,7 @@ func TestAutoFinalize_RefusesUnconfirmedBatchOrInterruptedPostArchiveOrCrossRole
 				"mergeCommit": map[string]any{"oid": headSHA},
 			}
 			b, _ := json.Marshal(resp)
-			return ops.ExecResult{ExitCode: 0, Stdout: b}, nil
+			return procexec.ExecResult{ExitCode: 0, Stdout: b}, nil
 		}
 		return ghStub(ctx, workspace, argv)
 	}
@@ -605,19 +606,19 @@ func TestVerifyCheckpointUnchangedBeforeResolve_RejectsDigestDriftAndHardLinks(t
 		if err := os.WriteFile(ckptPath, []byte(`{"schema_version":1,"agent":"ship","session_id":"ship-u8","phase":"post-merge-closure","status":"active","resume_hint":"Drifted!","context":{"shipment_id":"236-S"}}`), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := VerifyCheckpointUnchangedBeforeResolve(ws, ckptFile, "ship", wantSHA); !errors.Is(err, ops.ErrCASConflict) {
+		if _, err := VerifyCheckpointUnchangedBeforeResolve(ws, ckptFile, "ship", wantSHA); !errors.Is(err, safefs.ErrCASConflict) {
 			t.Fatalf("digest drift err = %v, want ErrCASConflict", err)
 		}
 
 		// End-to-end AutoFinalizeCheckpointWithCAS must fail before invoking backlogit and release lock.
 		called := false
-		restore := SetRunner(func(ctx context.Context, workspace string, argv []string) (ops.ExecResult, error) {
+		restore := SetRunner(func(ctx context.Context, workspace string, argv []string) (procexec.ExecResult, error) {
 			called = true
-			return ops.ExecResult{ExitCode: 0}, nil
+			return procexec.ExecResult{ExitCode: 0}, nil
 		})
 		defer restore()
 		proof := TerminalProof{Filename: ckptFile, Agent: "ship", ExpectedSHA256: wantSHA}
-		if _, err := AutoFinalizeCheckpointWithCAS(context.Background(), ws, "ship", ckptFile, true, proof); !errors.Is(err, ops.ErrCASConflict) {
+		if _, err := AutoFinalizeCheckpointWithCAS(context.Background(), ws, "ship", ckptFile, true, proof); !errors.Is(err, safefs.ErrCASConflict) {
 			t.Fatalf("AutoFinalizeCheckpointWithCAS(drift) = %v, want ErrCASConflict", err)
 		}
 		if called {
@@ -642,17 +643,17 @@ func TestVerifyCheckpointUnchangedBeforeResolve_RejectsDigestDriftAndHardLinks(t
 		if err := os.Link(outside, ckptPath); err != nil {
 			t.Skipf("hard link unavailable: %v", err)
 		}
-		if _, err := VerifyCheckpointUnchangedBeforeResolve(ws, ckptFile, "ship", wantSHA); !errors.Is(err, ops.ErrPathEscape) {
+		if _, err := VerifyCheckpointUnchangedBeforeResolve(ws, ckptFile, "ship", wantSHA); !errors.Is(err, safefs.ErrPathEscape) {
 			t.Fatalf("hard-linked checkpoint err = %v, want ErrPathEscape", err)
 		}
 		called := false
-		restore := SetRunner(func(ctx context.Context, workspace string, argv []string) (ops.ExecResult, error) {
+		restore := SetRunner(func(ctx context.Context, workspace string, argv []string) (procexec.ExecResult, error) {
 			called = true
-			return ops.ExecResult{ExitCode: 0}, nil
+			return procexec.ExecResult{ExitCode: 0}, nil
 		})
 		defer restore()
 		proof := TerminalProof{Filename: ckptFile, Agent: "ship", ExpectedSHA256: wantSHA}
-		if _, err := AutoFinalizeCheckpointWithCAS(context.Background(), ws, "ship", ckptFile, true, proof); !errors.Is(err, ops.ErrPathEscape) {
+		if _, err := AutoFinalizeCheckpointWithCAS(context.Background(), ws, "ship", ckptFile, true, proof); !errors.Is(err, safefs.ErrPathEscape) {
 			t.Fatalf("AutoFinalizeCheckpointWithCAS(hardlink) = %v, want ErrPathEscape", err)
 		}
 		if called {
@@ -667,11 +668,11 @@ func TestVerifyCheckpointUnchangedBeforeResolve_RejectsDigestDriftAndHardLinks(t
 		if err := os.WriteFile(ckptPath, big, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := VerifyCheckpointUnchangedBeforeResolve(ws, ckptFile, "ship", wantSHA); !errors.Is(err, ops.ErrReadContainedOversized) {
+		if _, err := VerifyCheckpointUnchangedBeforeResolve(ws, ckptFile, "ship", wantSHA); !errors.Is(err, safefs.ErrReadContainedOversized) {
 			t.Fatalf("oversized checkpoint err = %v, want ErrReadContainedOversized", err)
 		}
 		proof := TerminalProof{Filename: ckptFile, Agent: "ship", ExpectedSHA256: wantSHA}
-		if _, err := AutoFinalizeCheckpointWithCAS(context.Background(), ws, "ship", ckptFile, true, proof); !errors.Is(err, ops.ErrReadContainedOversized) {
+		if _, err := AutoFinalizeCheckpointWithCAS(context.Background(), ws, "ship", ckptFile, true, proof); !errors.Is(err, safefs.ErrReadContainedOversized) {
 			t.Fatalf("AutoFinalizeCheckpointWithCAS(oversized) = %v, want ErrReadContainedOversized", err)
 		}
 	})
@@ -689,7 +690,7 @@ func TestVerifyCheckpointUnchangedBeforeResolve_RejectsDigestDriftAndHardLinks(t
 			}
 		}
 		proof := TerminalProof{Filename: ckptFile, Agent: "ship", ExpectedSHA256: wantSHA}
-		if _, err := AutoFinalizeCheckpointWithCAS(context.Background(), ws, "ship", ckptFile, true, proof); !errors.Is(err, ops.ErrPathEscape) {
+		if _, err := AutoFinalizeCheckpointWithCAS(context.Background(), ws, "ship", ckptFile, true, proof); !errors.Is(err, safefs.ErrPathEscape) {
 			t.Fatalf("AutoFinalizeCheckpointWithCAS(non-regular/FIFO) = %v, want ErrPathEscape", err)
 		}
 	})
@@ -708,9 +709,9 @@ func TestVerifyCheckpointTerminalCondition_CaseBRejectsInvalidBaseRef(t *testing
 	for _, badRef := range []string{"--upload-pack=evil", "main:evil", "../escape"} {
 		t.Run(badRef, func(t *testing.T) {
 			gitCalled := false
-			stub := func(ctx context.Context, workspace string, argv []string) (ops.ExecResult, error) {
+			stub := func(ctx context.Context, workspace string, argv []string) (procexec.ExecResult, error) {
 				gitCalled = true
-				return ops.ExecResult{ExitCode: 0}, nil
+				return procexec.ExecResult{ExitCode: 0}, nil
 			}
 			rec := CheckpointRecord{
 				SchemaVersion: 1,
@@ -755,14 +756,14 @@ func TestVerifyCheckpointTerminalCondition_CaseBRelativeWorkspaceResolvesArchive
 			"base_ref_name": "main",
 		},
 	}
-	stub := func(ctx context.Context, workspace string, argv []string) (ops.ExecResult, error) {
+	stub := func(ctx context.Context, workspace string, argv []string) (procexec.ExecResult, error) {
 		if len(argv) >= 2 && argv[0] == "git" && argv[1] == "ls-tree" {
-			return ops.ExecResult{ExitCode: 0, Stdout: []byte("236-S-229-F-post-merge-closure.md\n")}, nil
+			return procexec.ExecResult{ExitCode: 0, Stdout: []byte("236-S-229-F-post-merge-closure.md\n")}, nil
 		}
 		if len(argv) >= 2 && argv[0] == "git" && argv[1] == "show" {
-			return ops.ExecResult{ExitCode: 0, Stdout: []byte("---\nshipment_id: \"236-S\"\nfeature_id: \"229-F\"\nclosure_status: \"READY\"\ncompaction_status: \"done\"\n---\n")}, nil
+			return procexec.ExecResult{ExitCode: 0, Stdout: []byte("---\nshipment_id: \"236-S\"\nfeature_id: \"229-F\"\nclosure_status: \"READY\"\ncompaction_status: \"done\"\n---\n")}, nil
 		}
-		return ops.ExecResult{ExitCode: 1}, nil
+		return procexec.ExecResult{ExitCode: 1}, nil
 	}
 	proof, err := VerifyCheckpointTerminalCondition(context.Background(), "repo", "ship", "checkpoint-20261115-010000.json", rec, stub)
 	if err != nil {
@@ -837,7 +838,7 @@ func TestFinalizeLock_DeadPIDRecoveryAndReleaseOwnerDigestVerification(t *testin
 		if err := os.WriteFile(lockPath, selfMeta, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := acquireFinalizeLock(ws); !errors.Is(err, ops.ErrRecordingActive) {
+		if _, err := acquireFinalizeLock(ws); !errors.Is(err, safefs.ErrRecordingActive) {
 			t.Fatalf("%s: self-PID lock err=%v, want ErrRecordingActive", marker, err)
 		}
 
@@ -846,7 +847,7 @@ func TestFinalizeLock_DeadPIDRecoveryAndReleaseOwnerDigestVerification(t *testin
 		if err := os.WriteFile(lockPath, foreignMeta, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := acquireFinalizeLock(ws); !errors.Is(err, ops.ErrRecordingActive) {
+		if _, err := acquireFinalizeLock(ws); !errors.Is(err, safefs.ErrRecordingActive) {
 			t.Fatalf("%s: foreign host lock err=%v, want ErrRecordingActive", marker, err)
 		}
 	})

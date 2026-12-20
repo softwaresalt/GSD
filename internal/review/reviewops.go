@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/safefs"
 )
 
 // Review operation outcome tokens.
@@ -42,7 +43,7 @@ func ReadAllowedArtifactBodyFile(root, bodyFile, planPath, manifestPath, artifac
 	if err != nil {
 		return nil, err
 	}
-	data, _, err := ops.ReadContainedReviewFile(root, lexRel, maxConsumerFileBytes)
+	data, _, err := safefs.ReadContainedReviewFile(root, lexRel, maxConsumerFileBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -54,14 +55,14 @@ func resolveBodyFile(root, bodyFile, planPath, manifestPath, artifactPath string
 	if err != nil {
 		return "", err
 	}
-	_, segs, err := ops.ResolveContainedRelSegments(root, bodyFile)
+	_, segs, err := safefs.ResolveContainedRelSegments(root, bodyFile)
 	if err != nil {
-		return "", fmt.Errorf("%w: resolve artifact_body_file: %v", ops.ErrPathEscape, err)
+		return "", fmt.Errorf("%w: resolve artifact_body_file: %v", safefs.ErrPathEscape, err)
 	}
 	lexRel := strings.Join(segs, "/")
 	abs, rel, err := containedRel(realRoot, root, bodyFile)
 	if err != nil {
-		return "", fmt.Errorf("%w: resolve artifact_body_file: %v", ops.ErrPathEscape, err)
+		return "", fmt.Errorf("%w: resolve artifact_body_file: %v", safefs.ErrPathEscape, err)
 	}
 
 	// Check the original leaf before using the symlink-resolved path.
@@ -73,16 +74,16 @@ func resolveBodyFile(root, bodyFile, planPath, manifestPath, artifactPath string
 		info, statErr := os.Lstat(name)
 		if statErr != nil {
 			if !errors.Is(statErr, os.ErrNotExist) {
-				return "", fmt.Errorf("%w: inspect artifact_body_file: %v", ops.ErrPathEscape, statErr)
+				return "", fmt.Errorf("%w: inspect artifact_body_file: %v", safefs.ErrPathEscape, statErr)
 			}
 		} else if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-			return "", fmt.Errorf("%w: artifact_body_file must be a regular file", ops.ErrPathEscape)
+			return "", fmt.Errorf("%w: artifact_body_file must be a regular file", safefs.ErrPathEscape)
 		}
 	}
 
 	ext := strings.ToLower(path.Ext(lexRel))
 	if (ext != ".md" && ext != ".txt") || len(path.Base(lexRel)) <= len(ext) {
-		return "", fmt.Errorf("%w: artifact_body_file must have a .md or .txt extension", ops.ErrPathEscape)
+		return "", fmt.Errorf("%w: artifact_body_file must have a .md or .txt extension", safefs.ErrPathEscape)
 	}
 	docsRoot, err := resolveAllowedDocsRoot(realRoot)
 	if err != nil {
@@ -92,19 +93,19 @@ func resolveBodyFile(root, bodyFile, planPath, manifestPath, artifactPath string
 	inScratch := (strings.HasPrefix(lexRel, ".gsd/scratch/") || strings.HasPrefix(lexRel, ".gsd/review-scratch/")) &&
 		rejectDotComponents(strings.TrimPrefix(lexRel, ".gsd/")) == nil
 	if !inDocs && !inScratch {
-		return "", fmt.Errorf("%w: artifact_body_file is outside allowed directories", ops.ErrPathEscape)
+		return "", fmt.Errorf("%w: artifact_body_file is outside allowed directories", safefs.ErrPathEscape)
 	}
 
 	for _, target := range []string{planPath, manifestPath, artifactPath} {
 		if strings.TrimSpace(target) == "" {
 			continue
 		}
-		_, tSegs, tLexErr := ops.ResolveContainedRelSegments(root, target)
+		_, tSegs, tLexErr := safefs.ResolveContainedRelSegments(root, target)
 		targetLexRel := strings.Join(tSegs, "/")
 		targetAbs, targetRel, targetErr := containedRel(realRoot, root, target)
 		if (tLexErr == nil && strings.EqualFold(lexRel, targetLexRel)) ||
 			(targetErr == nil && (strings.EqualFold(rel, targetRel) || sameFileAt(abs, targetAbs))) {
-			return "", fmt.Errorf("%w: artifact_body_file collides with a recording target", ops.ErrPathEscape)
+			return "", fmt.Errorf("%w: artifact_body_file collides with a recording target", safefs.ErrPathEscape)
 		}
 	}
 	return lexRel, nil
@@ -128,7 +129,7 @@ func reviewWorkspaceRoot() (string, *ops.OperationResult) {
 func reviewErrorResult(err error) ops.OperationResult {
 	code := "RECORDING_FAILED"
 	switch {
-	case errors.Is(err, ops.ErrPathEscape):
+	case errors.Is(err, safefs.ErrPathEscape):
 		code = "PATH_REJECTED"
 	case errors.Is(err, ErrArtifactExists):
 		code = "ARTIFACT_EXISTS"
@@ -142,7 +143,7 @@ func reviewErrorResult(err error) ops.OperationResult {
 		code = "MANIFEST_NOT_RECORDABLE"
 	case errors.Is(err, ErrRecordingPending):
 		code = "RECORDING_PENDING"
-	case errors.Is(err, ops.ErrRecordingActive):
+	case errors.Is(err, safefs.ErrRecordingActive):
 		code = "RECORDING_ACTIVE"
 	case errors.Is(err, ErrPlanReviewPassCapReached):
 		code = "PLAN_REVIEW_PASS_CAP_REACHED"
@@ -206,7 +207,7 @@ func ReviewRecordResultSpec() ops.OperationSpec {
 				var err error
 				content, err = ReadAllowedArtifactBodyFile(root, bodyFile, str("plan_path"), str("manifest_path"), str("artifact_path"))
 				if err != nil {
-					if errors.Is(err, ops.ErrPathEscape) {
+					if errors.Is(err, safefs.ErrPathEscape) {
 						return reviewRefusal("PATH_REJECTED", "artifact_body_file is not an allowed workspace-contained file"), nil
 					}
 					return reviewRefusal("ARTIFACT_BODY_UNREADABLE", "artifact_body_file could not be read"), nil

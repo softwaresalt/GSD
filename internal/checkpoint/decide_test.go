@@ -6,14 +6,14 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/safefs"
 )
 
 var allStatuses = []string{"queued", "active", "shipped", "abandoned", "resolved"}
 
 func decode(t *testing.T, doc string) any {
 	t.Helper()
-	res := ops.ParseBoundedJSON([]byte(doc), "fixture", ops.BoundedLimits{})
+	res := safefs.ParseBoundedJSON([]byte(doc), "fixture", safefs.BoundedLimits{})
 	if res.Quarantine != nil {
 		t.Fatalf("fixture did not parse: %s", res.Quarantine.Detail)
 	}

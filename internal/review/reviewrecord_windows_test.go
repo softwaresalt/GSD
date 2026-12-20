@@ -10,7 +10,7 @@ import (
 	"time"
 	"unsafe"
 
-	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/safefs"
 )
 
 func TestReviewRecording_WindowsAccessDeniedLockLeaf(t *testing.T) {
@@ -25,11 +25,11 @@ func TestReviewRecording_WindowsAccessDeniedLockLeaf(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = os.Chmod(lockAbs, 0o600) })
-		if err := RecordReviewResult(root, baseResult(1, "PASS")); !errors.Is(err, ops.ErrRecordingActive) {
-			t.Errorf("record err = %v, want ops.ErrRecordingActive", err)
+		if err := RecordReviewResult(root, baseResult(1, "PASS")); !errors.Is(err, safefs.ErrRecordingActive) {
+			t.Errorf("record err = %v, want safefs.ErrRecordingActive", err)
 		}
-		if _, err := RecoverReviewRecording(root, recManifestRel); !errors.Is(err, ops.ErrRecordingActive) {
-			t.Errorf("recover err = %v, want ops.ErrRecordingActive", err)
+		if _, err := RecoverReviewRecording(root, recManifestRel); !errors.Is(err, safefs.ErrRecordingActive) {
+			t.Errorf("recover err = %v, want safefs.ErrRecordingActive", err)
 		}
 	})
 	t.Run("directory at the leaf stays PATH_REJECTED", func(t *testing.T) {
@@ -37,8 +37,8 @@ func TestReviewRecording_WindowsAccessDeniedLockLeaf(t *testing.T) {
 		if err := os.Mkdir(lockAbsFor(root, recManifestRel), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := RecordReviewResult(root, baseResult(1, "PASS")); !errors.Is(err, ops.ErrPathEscape) {
-			t.Errorf("err = %v, want ops.ErrPathEscape", err)
+		if err := RecordReviewResult(root, baseResult(1, "PASS")); !errors.Is(err, safefs.ErrPathEscape) {
+			t.Errorf("err = %v, want safefs.ErrPathEscape", err)
 		}
 	})
 }
@@ -84,8 +84,8 @@ func TestReviewRecording_WindowsDeletePendingLeafIsNeverAGenericFailure(t *testi
 		root := newRecorderWorkspace(t, "")
 		h := openDeletePending(t, lockAbsFor(root, recManifestRel))
 		defer func() { _ = syscall.CloseHandle(h) }()
-		if err := RecordReviewResult(root, baseResult(1, "PASS")); !errors.Is(err, ops.ErrRecordingActive) {
-			t.Errorf("err = %v, want ops.ErrRecordingActive", err)
+		if err := RecordReviewResult(root, baseResult(1, "PASS")); !errors.Is(err, safefs.ErrRecordingActive) {
+			t.Errorf("err = %v, want safefs.ErrRecordingActive", err)
 		}
 	})
 	t.Run("released within the window is acquired", func(t *testing.T) {
@@ -100,8 +100,8 @@ func TestReviewRecording_WindowsDeletePendingLeafIsNeverAGenericFailure(t *testi
 		defer func() { <-closed }()
 		// Scheduling can stretch the holder past the window; both outcomes are
 		// contention, only a generic open failure is wrong.
-		if err := RecordReviewResult(root, baseResult(1, "PASS")); err != nil && !errors.Is(err, ops.ErrRecordingActive) {
-			t.Errorf("err = %v, want success or ops.ErrRecordingActive", err)
+		if err := RecordReviewResult(root, baseResult(1, "PASS")); err != nil && !errors.Is(err, safefs.ErrRecordingActive) {
+			t.Errorf("err = %v, want success or safefs.ErrRecordingActive", err)
 		}
 	})
 }

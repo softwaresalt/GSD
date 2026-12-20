@@ -12,7 +12,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/procexec"
+	"github.com/softwaresalt/GSD/internal/safefs"
 )
 
 // The consumer inventory is a RULE, not a hand-maintained list: tracked files
@@ -55,7 +56,7 @@ func DiscoverReviewVerdictConsumers(root string) ([]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("discover consumers: %w", err)
 	}
-	res, err := ops.ExecFixedArgv(ctx, ops.ExecSpec{
+	res, err := procexec.ExecFixedArgv(ctx, procexec.ExecSpec{
 		Allowlist: []string{"git"},
 		Argv:      []string{"git", "ls-files", "-z"},
 		Dir:       absRoot,
@@ -114,6 +115,6 @@ func excludedByRule(rel string) bool {
 }
 
 func readBounded(workspaceRoot, p string) ([]byte, error) {
-	data, _, err := ops.ReadContainedReviewFile(workspaceRoot, p, maxConsumerFileBytes)
+	data, _, err := safefs.ReadContainedReviewFile(workspaceRoot, p, maxConsumerFileBytes)
 	return data, err
 }

@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/safefs"
 )
 
 func TestRegisterReviewOperations_RegistersMCPProjectedAndIdempotent(t *testing.T) {
@@ -128,7 +129,7 @@ func TestReviewOperations_BodyFileReadSourceAllowList(t *testing.T) {
 			if err != nil || got == "" {
 				t.Fatalf("%s: resolve = %q, %v; want allowed", tc.name, got, err)
 			}
-		} else if !errors.Is(err, ops.ErrPathEscape) {
+		} else if !errors.Is(err, safefs.ErrPathEscape) {
 			t.Fatalf("%s: resolve = %q, %v; want ErrPathEscape", tc.name, got, err)
 		}
 
@@ -337,7 +338,7 @@ func TestReviewRecordResult_RejectsHardLinkedArtifactBodyFile(t *testing.T) {
 		if err := os.Link(secret, bodyAbs); err != nil {
 			t.Skipf("hard link unavailable: %v", err)
 		}
-		if _, err := ReadAllowedArtifactBodyFile(ws, bodyRel, recPlanRel, recManifestRel, recArtifact1); !errors.Is(err, ops.ErrPathEscape) {
+		if _, err := ReadAllowedArtifactBodyFile(ws, bodyRel, recPlanRel, recManifestRel, recArtifact1); !errors.Is(err, safefs.ErrPathEscape) {
 			t.Fatalf("ReadAllowedArtifactBodyFile(hardlink) = %v, want ErrPathEscape", err)
 		}
 		t.Chdir(ws)
@@ -366,7 +367,7 @@ func TestReviewRecordResult_RejectsHardLinkedArtifactBodyFile(t *testing.T) {
 				t.Skipf("cannot create symlink or junction: %v", err)
 			}
 		}
-		if _, err := ReadAllowedArtifactBodyFile(ws, "private/review.txt", recPlanRel, recManifestRel, recArtifact1); !errors.Is(err, ops.ErrPathEscape) {
+		if _, err := ReadAllowedArtifactBodyFile(ws, "private/review.txt", recPlanRel, recManifestRel, recArtifact1); !errors.Is(err, safefs.ErrPathEscape) {
 			t.Fatalf("disallowed lexical prefix private/review.txt (with private->docs/reviews) err = %v, want ErrPathEscape", err)
 		}
 		_ = os.Remove(privateDir)
@@ -376,7 +377,7 @@ func TestReviewRecordResult_RejectsHardLinkedArtifactBodyFile(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(privateDir, "review.txt"), []byte("# Private\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := ReadAllowedArtifactBodyFile(ws, "private/review.txt", recPlanRel, recManifestRel, recArtifact1); !errors.Is(err, ops.ErrPathEscape) {
+		if _, err := ReadAllowedArtifactBodyFile(ws, "private/review.txt", recPlanRel, recManifestRel, recArtifact1); !errors.Is(err, safefs.ErrPathEscape) {
 			t.Fatalf("disallowed lexical prefix private/review.txt after swap err = %v, want ErrPathEscape", err)
 		}
 	})

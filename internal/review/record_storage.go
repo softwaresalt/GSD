@@ -6,26 +6,26 @@ import (
 	"io"
 	"io/fs"
 
-	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/safefs"
 )
 
-var syncParentDir = ops.SyncDirectoryDurable
+var syncParentDir = safefs.SyncDirectoryDurable
 
 func syncDirDurable(dir string) error {
 	err := syncParentDir(dir)
-	if err == nil || errors.Is(err, ops.ErrAtomicWriteParentSync) {
+	if err == nil || errors.Is(err, safefs.ErrAtomicWriteParentSync) {
 		return err
 	}
-	return fmt.Errorf("sync dir %s: %w: %w", dir, ops.ErrAtomicWriteParentSync, err)
+	return fmt.Errorf("sync dir %s: %w: %w", dir, safefs.ErrAtomicWriteParentSync, err)
 }
 
 func atomicWriteFuncChecked(path string, perm fs.FileMode, fill func(io.Writer) error, beforeRename func() error) error {
-	return ops.AtomicWriteWithChecks(path, perm, fill, beforeRename, syncParentDir)
+	return safefs.AtomicWriteWithChecks(path, perm, fill, beforeRename, syncParentDir)
 }
 
 func atomicWriteManagedTextChecked(path, relPath string, data []byte, perm fs.FileMode, beforeRename func() error) error {
 	return atomicWriteFuncChecked(path, perm, func(w io.Writer) error {
-		_, err := w.Write(ops.NormalizeManagedTextBytesForPath(relPath, data))
+		_, err := w.Write(safefs.NormalizeManagedTextBytesForPath(relPath, data))
 		return err
 	}, beforeRename)
 }

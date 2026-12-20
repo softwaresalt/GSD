@@ -11,7 +11,7 @@ import (
 	"strings"
 
 	"github.com/softwaresalt/GSD/internal/backlogroot"
-	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/safefs"
 	"gopkg.in/yaml.v3"
 )
 
@@ -76,7 +76,7 @@ func resolveCheckpointStore(workspace string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	raw, _, err := ops.ReadContainedReviewFile(workspace, filepath.Join(".gsd", "config.yaml"), scanLimits.MaxBytes)
+	raw, _, err := safefs.ReadContainedReviewFile(workspace, filepath.Join(".gsd", "config.yaml"), scanLimits.MaxBytes)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return "", fmt.Errorf("read established checkpoint store config: %w", err)
 	}
@@ -98,7 +98,7 @@ func resolveCheckpointStore(workspace string) (string, error) {
 		Tool      string `yaml:"tool_name"`
 		Directory string `yaml:"directory"`
 	}
-	raw, _, err = ops.ReadContainedReviewFile(workspace, filepath.Join(".gsd", "backlog-registry.yaml"), scanLimits.MaxBytes)
+	raw, _, err = safefs.ReadContainedReviewFile(workspace, filepath.Join(".gsd", "backlog-registry.yaml"), scanLimits.MaxBytes)
 	if err == nil {
 		if err := yaml.Unmarshal(raw, &registry); err != nil {
 			return "", fmt.Errorf("parse established checkpoint store registry: %w", err)

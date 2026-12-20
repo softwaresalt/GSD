@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/safefs"
 )
 
 func mustNormalize(t testing.TB, name string) CanonicalReviewManifest {
@@ -118,7 +118,7 @@ func TestEvaluateHarvestAdmission(t *testing.T) {
 		{"non-PASS verdict", loaded(fixtureAFail), 2, HarvestRefused},
 		{"pre-review manifest", loaded(fixtureC), 1, HarvestRefused},
 		{"manifest absent", ReviewManifestResult{Absent: true}, 1, HarvestRefused},
-		{"quarantined manifest", ReviewManifestResult{Quarantine: &ops.QuarantineRecord{Reason: ops.QuarantineMalformed, Detail: "x"}}, 1, ManifestQuarantined},
+		{"quarantined manifest", ReviewManifestResult{Quarantine: &safefs.QuarantineRecord{Reason: safefs.QuarantineMalformed, Detail: "x"}}, 1, ManifestQuarantined},
 		{"zero value is not admission", ReviewManifestResult{}, 1, HarvestRefused},
 	}
 	for _, tc := range cases {
@@ -199,7 +199,7 @@ func TestEvaluateHarvestAdmission_PassWithoutAttemptIsRefused(t *testing.T) {
 }
 
 func TestQuarantineIsNeverAbsence(t *testing.T) {
-	q, _ := EvaluateHarvestAdmission(ReviewManifestResult{Quarantine: &ops.QuarantineRecord{Reason: ops.QuarantineEmpty, Detail: "d"}}, 1, PlanBinding{})
+	q, _ := EvaluateHarvestAdmission(ReviewManifestResult{Quarantine: &safefs.QuarantineRecord{Reason: safefs.QuarantineEmpty, Detail: "d"}}, 1, PlanBinding{})
 	a, _ := EvaluateHarvestAdmission(ReviewManifestResult{Absent: true}, 1, PlanBinding{})
 	if q == a {
 		t.Errorf("quarantine and absence collapsed to %s", q)

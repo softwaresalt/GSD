@@ -14,6 +14,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/softwaresalt/GSD/internal/safefs"
 )
 
 func mcpRegistry(t *testing.T) *Registry {
@@ -466,10 +468,10 @@ func TestOpsLifecycleEventAndProcessLivenessHandles(t *testing.T) {
 	if err := RecordProcessLifecycleEvent(ws, ev); err != nil {
 		t.Fatalf("%s: RecordProcessLifecycleEvent failed: %v", marker, err)
 	}
-	if !IsProcessAlive(os.Getpid()) {
+	if !safefs.IsProcessAlive(os.Getpid()) {
 		t.Fatalf("%s: IsProcessAlive(os.Getpid()) = false, want true", marker)
 	}
-	_ = FindDescendantPIDs(os.Getpid())
+	_ = safefs.FindDescendantPIDs(os.Getpid())
 }
 
 func TestRecordAndReadProcessLifecycleEventsConcurrentRotation(t *testing.T) {

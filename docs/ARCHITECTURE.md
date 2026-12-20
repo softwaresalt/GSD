@@ -67,9 +67,8 @@ one separately. The [gates reference](gates-reference.md#coarse-lifecycle-comman
 describes their inputs and the legacy commands that remain available.
 
 `internal/review` owns review evidence, governance, and fix planning; it uses
-`internal/safefs` (currently reached through the `internal/ops` compatibility
-facade) for file, path, and locking primitives and `internal/ops` for
-subprocess operations. `internal/workflow`
+`internal/safefs` for file, path, and locking primitives and `internal/procexec`
+for subprocess execution. `internal/workflow`
 owns task and pre-PR verification, receipt lineage, and test lanes. Passing
 receipts under `.gsd/runtime/receipts/` are local and untracked. Their
 `code_tree_oid` is a digest of committed Git entries excluding operational
@@ -88,78 +87,33 @@ package.
 |---|---|---|
 | `internal/safefs` | Workspace path containment (`ResolveContainedPath`, `ErrPathEscape`); bounded JSON reads and quarantine records; OS and shared file locks, rooted/pinned leaf opens, stale-lock recovery, and process-liveness checks used by lock recovery; managed-text atomic writes (Go, PowerShell, Node, and Python adapters) and durable rename/sync helpers; CAS single- and batch-writes with `ReadOnlyGuards`, `PublishOrder`, backoff, and rollback. Platform files (`*_unix.go`, `*_windows.go`, `atomicwrite_times_*.go`) and their tests live here. | Operation contracts, the registry, MCP/CLI projection, subprocess execution. |
 | `internal/procexec` | The fixed-argv executor, executable allowlisting, shell-interpreter refusal, working-directory containment, environment and cancellation behavior, bounded output, and platform process-tree supervision for `ExecFixedArgv`, including its Windows job-object helpers. | Operation contracts, verification receipts and vacuous-run policy, the verification runner, sleep inhibition, and storage algorithms. |
-| `internal/ops` | Operation contracts and parameter validation (`types.go`), registry and projection (`registry.go`), MCP and git-read transport adapters (`mcp.go`, `gitops_mcp.go`), the process lifecycle log, the capability-health cache, the verification runner and receipts (`verifyrunner*.go`), and sleep inhibition (`sleepinhibit*.go`). | The file, path, lock, atomic-write, and CAS algorithms; the fixed-argv process executor. |
+| `internal/ops` | Operation contracts and parameter validation (`types.go`); registry and projection (`registry.go`); MCP and git-read transport adapters (`mcp.go`, `gitops_mcp.go`); the process lifecycle log; the capability-health cache; the verification runner, receipts, tree digest, vacuous-run policy, and platform supervisors (`verifyrunner*.go`); and sleep inhibition (`sleepinhibit*.go`). | The file, path, lock, atomic-write, and CAS algorithms; the fixed-argv process executor. |
 
 Dependency direction:
 
 ```text
-remaining ops consumers
-(contracts plus compatibility-facade selectors)
-                  |
-                  v
-            internal/ops
-             /       \
-            v         v
-  internal/procexec -> internal/safefs -> internal/backlogroot (leaf)
-  (fixed-argv exec)    (containment, locks, atomic write, CAS)
+domain consumers
+   |             \
+   v              v
+internal/ops -> internal/procexec -> internal/safefs -> internal/backlogroot
+   |                                  /   (leaf)
+   +----------------------------------+
 
-migrated facade-only consumers ----------------> internal/procexec
-                                                and/or internal/safefs
-
-migrated facade selectors --------------------> internal/procexec
-(some retain internal/ops for non-facade APIs)  and/or internal/safefs
+domain consumers also import internal/safefs and/or internal/procexec
+directly when they need substrate APIs rather than operation contracts
 ```
 
 `internal/safefs` imports only the standard library, `golang.org/x/sys`, and the
 leaf `internal/backlogroot`; `internal/procexec` imports only the standard library,
 `golang.org/x/sys`, and `internal/safefs`. Their layering tests enforce these
-boundaries.
-Domain packages may import `internal/safefs` directly. The existing
-`ops.X` call sites keep compiling through `internal/ops/safefs_compat.go`, a
-thin facade of type aliases and delegating wrappers. Its sentinel errors are
-the same values as in `internal/safefs`, so `errors.Is` and `errors.As` behave
-identically through either import path. New code should import `internal/safefs`
-directly; the facade is a compatibility surface, not a second implementation.
+boundaries. The former `internal/ops` compatibility facades are removed. Consumers
+import `internal/safefs` and `internal/procexec` directly for their substrate APIs
+and retain `internal/ops` imports only for operation contracts or higher-level
+operation services.
 
-The facade-only batch-1 consumers `internal/backlogexec`, `internal/bundle`,
-`internal/docsonlycheck`, `internal/outputshape`, `internal/preprci`,
-`internal/reviewescape`, `internal/shipmentclose`, `internal/testgraph`,
-`internal/tokenomics`, `internal/version`, and `internal/workflow` now import
-`internal/safefs` and/or `internal/procexec` directly and no longer import
-`internal/ops`.
-
-Facade batch 2 migrated every compatibility-facade selector in
-`internal/detectors/par`, `internal/detectors/art`, `internal/detectors/doc`,
-`internal/eval/benchmark`, `internal/telemetry`, `internal/gitops`,
-`internal/session`, and `internal/verifyworkspace` to `internal/safefs` or
-`internal/procexec`. Files in these packages that still need operation
-contracts, registry access, capability-cache APIs, lifecycle recording, or
-verification policy continue to import `internal/ops` for those non-facade
-APIs.
-
-Facade batch 3a migrated every compatibility-facade selector in
-`internal/deploy`, `internal/gates`, and `internal/cli` to
-`internal/safefs` or `internal/procexec`. These packages still legitimately
-import `internal/ops` in files that use operation contracts, registry access,
-capability probes, lifecycle recording, or verification policy; those imports
-do not represent remaining compatibility-facade use.
-
-The fixed-argv subprocess executor now lives in `internal/procexec`; the
-verification runner and sleep-inhibition implementation remain in `internal/ops`.
-Existing callers keep compiling through the thin `internal/ops/exec_compat.go`
-facade, which aliases types and the shared output-limit constant, preserves the
-same sentinel values, and delegates `ExecFixedArgv`. Like `safefs_compat.go`, this
-facade is a compatibility surface to remove incrementally as callers migrate.
-
-Packages outside `internal/ops` that still use its compatibility facades are:
-
-| Package | Remaining facade owner(s) |
-|---|---|
-| `internal/checkpoint` | `safefs`, `procexec` |
-| `internal/review` | `safefs`, `procexec` |
-
-The compatibility facade files are deleted when this remaining-selector list is
-empty.
+`ops.EnsureContainedParentDirs` remains an `internal/ops` containment primitive
+for secure parent-directory creation through `os.Root`; gates and telemetry use
+it today. It is a candidate to move to `internal/safefs` in a follow-up.
 
 `internal/safefs` still carries `IsProcessAlive` and `FindDescendantPIDs` for
 lock recovery and the question of their final owner remains open.

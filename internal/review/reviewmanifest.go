@@ -8,9 +8,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/softwaresalt/GSD/internal/safefs"
 	"gopkg.in/yaml.v3"
-
-	"github.com/softwaresalt/GSD/internal/ops"
 )
 
 // NormalizerVersion identifies the normalization contract. It is stamped onto
@@ -20,8 +19,8 @@ const NormalizerVersion = "1"
 
 // Additional quarantine reasons used by the review-manifest normalizer.
 const (
-	QuarantineUnrecognized ops.QuarantineReason = "unrecognized"
-	QuarantineWrongType    ops.QuarantineReason = "wrong_type"
+	QuarantineUnrecognized safefs.QuarantineReason = "unrecognized"
+	QuarantineWrongType    safefs.QuarantineReason = "wrong_type"
 )
 
 // ManifestFamily names the historical shape a manifest was recognized as.
@@ -70,38 +69,38 @@ type CanonicalReviewManifest struct {
 }
 
 // maxManifestBytes bounds untrusted manifest input.
-const maxManifestBytes = ops.DefaultMaxBytes
+const maxManifestBytes = safefs.DefaultMaxBytes
 
 // NormalizeReviewManifest maps a raw historical or newly authored manifest
 // (markdown with YAML frontmatter, pure YAML, or JSON) to its canonical form.
 // It is total: it never panics and never returns an error; every input that
 // cannot be normalized yields a typed QuarantineRecord carrying the reason and
 // the untouched input bytes. Exactly one of the two results is meaningful.
-func NormalizeReviewManifest(raw []byte) (m CanonicalReviewManifest, q *ops.QuarantineRecord) {
+func NormalizeReviewManifest(raw []byte) (m CanonicalReviewManifest, q *safefs.QuarantineRecord) {
 	defer func() {
 		if r := recover(); r != nil {
-			m, q = CanonicalReviewManifest{}, newManifestQuarantine(ops.QuarantineMalformed, raw, fmt.Sprintf("normalizer panic: %v", r))
+			m, q = CanonicalReviewManifest{}, newManifestQuarantine(safefs.QuarantineMalformed, raw, fmt.Sprintf("normalizer panic: %v", r))
 		}
 	}()
 	return normalizeReviewManifest(raw)
 }
 
-func newManifestQuarantine(reason ops.QuarantineReason, raw []byte, detail string) *ops.QuarantineRecord {
-	return &ops.QuarantineRecord{Reason: reason, ByteLen: int64(len(raw)), Detail: detail, Raw: append([]byte(nil), raw...)}
+func newManifestQuarantine(reason safefs.QuarantineReason, raw []byte, detail string) *safefs.QuarantineRecord {
+	return &safefs.QuarantineRecord{Reason: reason, ByteLen: int64(len(raw)), Detail: detail, Raw: append([]byte(nil), raw...)}
 }
 
-func normalizeReviewManifest(raw []byte) (CanonicalReviewManifest, *ops.QuarantineRecord) {
-	fail := func(reason ops.QuarantineReason, format string, args ...any) (CanonicalReviewManifest, *ops.QuarantineRecord) {
+func normalizeReviewManifest(raw []byte) (CanonicalReviewManifest, *safefs.QuarantineRecord) {
+	fail := func(reason safefs.QuarantineReason, format string, args ...any) (CanonicalReviewManifest, *safefs.QuarantineRecord) {
 		return CanonicalReviewManifest{}, newManifestQuarantine(reason, raw, fmt.Sprintf(format, args...))
 	}
 	if int64(len(raw)) > maxManifestBytes {
-		return fail(ops.QuarantineOversized, "size %d exceeds max %d", len(raw), maxManifestBytes)
+		return fail(safefs.QuarantineOversized, "size %d exceeds max %d", len(raw), maxManifestBytes)
 	}
 	if len(bytes.TrimSpace(raw)) == 0 {
-		return fail(ops.QuarantineEmpty, "no content")
+		return fail(safefs.QuarantineEmpty, "no content")
 	}
 	if !utf8.Valid(raw) {
-		return fail(ops.QuarantineMalformed, "invalid UTF-8 in input")
+		return fail(safefs.QuarantineMalformed, "invalid UTF-8 in input")
 	}
 	text := strings.ReplaceAll(strings.TrimPrefix(string(raw), "\uFEFF"), "\r\n", "\n")
 
@@ -109,9 +108,9 @@ func normalizeReviewManifest(raw []byte) (CanonicalReviewManifest, *ops.Quaranti
 	var doc any
 	if err := yaml.Unmarshal([]byte(yamlText), &doc); err != nil {
 		if framed && !closed {
-			return fail(ops.QuarantineTruncated, "frontmatter is not closed and its content does not parse: %v", err)
+			return fail(safefs.QuarantineTruncated, "frontmatter is not closed and its content does not parse: %v", err)
 		}
-		return fail(ops.QuarantineMalformed, "yaml: %v", err)
+		return fail(safefs.QuarantineMalformed, "yaml: %v", err)
 	}
 	top, ok := doc.(map[string]any)
 	if !ok {

@@ -7,7 +7,7 @@ import (
 	"path"
 	"strings"
 
-	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/safefs"
 )
 
 // Validation errors. A raw record is never validated: only canonical output of
@@ -138,7 +138,7 @@ const (
 // refused.
 type ReviewManifestResult struct {
 	Manifest   CanonicalReviewManifest
-	Quarantine *ops.QuarantineRecord
+	Quarantine *safefs.QuarantineRecord
 	Absent     bool
 }
 
@@ -151,14 +151,14 @@ func ReadReviewManifest(root, rel string) ReviewManifestResult {
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		return ReviewManifestResult{Absent: true}
-	case errors.Is(err, ops.ErrReadContainedOversized):
+	case errors.Is(err, safefs.ErrReadContainedOversized):
 		var byteLen int64
 		if st != nil {
 			byteLen = st.Size()
 		}
-		return ReviewManifestResult{Quarantine: &ops.QuarantineRecord{Reason: ops.QuarantineOversized, Path: rel, ByteLen: byteLen, Detail: "manifest exceeds size bound"}}
+		return ReviewManifestResult{Quarantine: &safefs.QuarantineRecord{Reason: safefs.QuarantineOversized, Path: rel, ByteLen: byteLen, Detail: "manifest exceeds size bound"}}
 	case err != nil:
-		return ReviewManifestResult{Quarantine: &ops.QuarantineRecord{Reason: ops.QuarantineReadError, Path: rel, Detail: err.Error()}}
+		return ReviewManifestResult{Quarantine: &safefs.QuarantineRecord{Reason: safefs.QuarantineReadError, Path: rel, Detail: err.Error()}}
 	}
 	m, q := NormalizeReviewManifest(data)
 	if q != nil {
