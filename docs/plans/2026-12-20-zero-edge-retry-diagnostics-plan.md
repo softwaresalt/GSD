@@ -1,6 +1,8 @@
 ---
 plan_id: zero-edge-retry-diagnostics
-revision: 3
+revision: 4
+plan_revision: 4
+plan_path: docs/plans/2026-12-20-zero-edge-retry-diagnostics-plan.md
 status: planned
 title: "Preserve zero-edge retry stderr diagnostics"
 doc_type: plan
@@ -11,6 +13,8 @@ source_deliberation_id: "047-DL"
 workflow_pr_mode: combined
 enforce_session_per_shipment: true
 implementation_branch: feat/zero-edge-retry-diagnostics
+feature_id: "251-F"
+shipment_id: "259-S"
 requires_plan_hardening: "yes"
 plan_hardening_status: hardened
 verification_cadence: per_task_full
@@ -25,6 +29,7 @@ owned_paths:
 review_manifest: docs/reviews/zero-edge-retry-diagnostics-plan-review.md
 source_history:
   - "review attempt 1: PASS (plan revision 3) -\u003e docs/reviews/zero-edge-retry-diagnostics-plan-review.md"
+  - "review attempt 2: PASS (plan revision 4) -\u003e docs/reviews/zero-edge-retry-diagnostics-plan-review.md"
 ---
 
 # Preserve Zero-Edge Retry Stderr Diagnostics
@@ -55,11 +60,12 @@ without asserting their observability.
 
 ## Implementation Units
 
-### U1: Capture retry stderr locally and strengthen its regression
+### U1 (251.009-T): Capture retry stderr locally and strengthen its regression
 
 - **Domain**: Go Workflow runtime diagnostics with colocated regression coverage.
 - **Wave**: 1.
-- **Depends on**: none within this shipment; shipment blocks on `255-S`.
+- **Depends on**: none.
+- **Shipment predecessor**: `255-S`.
 - **Cadence**: `per_task_full`.
 - **Execution posture**: test-first; Ship records `saw_red` before implementation
   and `green_after_red` afterward. Stage never manufactures execution receipts.
@@ -131,7 +137,8 @@ commands do not waive any harness, full-suite, build, lint, or CI obligations.
 ## Dependency Graph
 
 One feature with one task; no subtasks or artificial task edges.
-The shipment has a `blocks` dependency on already-shipped predecessor `255-S`.
+Shipment `259-S` contains feature `251-F` and task `251.009-T`, with no other
+members. It has a `blocks` dependency on already-shipped predecessor `255-S`.
 Before assembly, re-read its closure conditions and wire every unresolved
 condition's backlog item if any; both conditions currently declare
 `satisfied: true`, so none is currently open. No `dag-root` bypass.
@@ -239,4 +246,4 @@ Never invent task IDs, create unreviewed tasks, or waive a failing assembly gate
 
 ## Plan Review
 
-Review pass 1: **PASS** (plan revision 3). See `docs/reviews/zero-edge-retry-diagnostics-plan-review.md`.
+Review pass 2: **PASS** (plan revision 4). See `docs/reviews/zero-edge-retry-diagnostics-plan-review.md`.

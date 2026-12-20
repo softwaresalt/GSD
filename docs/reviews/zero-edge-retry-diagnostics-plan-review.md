@@ -7,17 +7,60 @@ attempts:
       p1_open: 0
       plan_revision: 3
       verdict: PASS
+    - artifact: docs/reviews/zero-edge-retry-diagnostics-plan-review.md
+      attempt: 2
+      dispatch_mode: single-agent-declared-degradation
+      p0_open: 0
+      p1_open: 0
+      plan_revision: 4
+      verdict: PASS
 latest_artifact: docs/reviews/zero-edge-retry-diagnostics-plan-review.md
-latest_attempt: 1
+latest_attempt: 2
 p0_open: 0
 p1_open: 0
 plan_id: zero-edge-retry-diagnostics
 plan_path: docs/plans/2026-12-20-zero-edge-retry-diagnostics-plan.md
-plan_revision: 3
+plan_revision: 4
 verdict: PASS
 ---
 
 ## Latest Review Summary
+
+# Zero-Edge Retry Diagnostics Targeted Binding Review
+
+dispatch_mode: single-agent-declared-degradation
+decision: PASS
+plan_graph_digest_sha256: 4f7f9a118e38f30a43c852c1221db8584bd46e4bfa27d9d049177b62c71264c6
+
+## Targeted Delta and Authority
+
+Attempt 2 is the bounded metadata delta after reviewed-scope harvest, not another full planning round. Plan revision 4 binds the actual feature 251-F, U1 task 251.009-T and shipment 259-S, with semantic branch feat/zero-edge-retry-diagnostics and explicit predecessor 255-S. The earlier P1 handoff gap was the absence of a task-ID-bound cadence approval attestation; the real allocation and digest above resolve it before handoff. No authorized source behavior, acceptance check, file budget, task estimate, retry policy or rollback decision changed.
+
+The shipment contains exactly 251-F and 251.009-T, parent first. The task is S/low with harness-surface:harness-architect, no route label. Subtasks and unrelated queue items are excluded. The plan expresses no intra-unit dependency and keeps 255-S as a separate shipment predecessor, so cadence does not misclassify a shipment ID as a task edge.
+
+## Persona Coverage and Declared Degradation
+
+| Persona | Targeted inline check | Result |
+| --- | --- | --- |
+| Constitution Reviewer | Reviewed scope preserved; allocation follows review; no implementation/test/claim/PR by Stage | No open P0/P1 |
+| Go Reviewer | Capture/error/redaction/result/count invariants and existing test-first checks unchanged | No open P0/P1 |
+| Scope Boundary Auditor | One S/low 60-90-minute unit and the same two owned Go paths; exactly two shipment members | No open P0/P1 |
+| Learnings Researcher | Carry forward prior P-012, live-budget, guarded-checkpoint and local-scratch evidence | No conflicting learning |
+| Architecture Strategist | Numeric binding is administrative; no new runtime interface, dependency or shared state | No open P0/P1 |
+| Agent-Native Parity Reviewer | Host/guest behavior and agent-visible diagnostic contract unchanged from approved scope | No open P0/P1 |
+| Security Lens Reviewer | Synthetic-secret redaction and UTF-8/byte bounds remain mandatory | No open P0/P1 |
+
+TOOL_DEGRADED: reviewer-subagent-dispatch — bounded single-read direct-review restriction; every selected persona is explicitly covered inline, not claimed independent. ROUTING_DEGRADED and ENGRAM_DEGRADED remain carried forward from attempt 1; no cross-model consensus or restored index readiness is claimed. KBDB remains disabled. Atomic recorder and workspace-local Backlogit CLI are available.
+
+## Deterministic Evidence and Remaining Assembly Steps
+
+The native gsd cadence-check plan simulation at pre_approval passed for exactly one task and emitted the digest recorded above. The native shipment branch binder created .gsd/gates/shipment-branch/259-S.branch for feat/zero-edge-retry-diagnostics. Predecessor 255-S is archived as shipped; both closure conditions are satisfied and no unresolved condition item is present. Initial topology checked branch ownership, task states, predecessor readiness, closure and single-worktree invariants successfully; its only pending condition was committing the new shipment manifest, which Stage must do before final verification.
+
+Final Stage verification, manifest read-back, harness resolver, validated zero-unsized size rollup, Stage-only persistence and source-stash archival remain mandatory before issuing the handoff. This review does not claim those steps or any Ship execution has already completed. Required hardening, runtime signals, canonical Ship verification and combined in-branch closure remain unchanged.
+
+## Findings
+
+P0 open: 0. P1 open: 0. P2/P3: none. PASS at revision 4 supersedes the revision-3 scope review and attests the concrete harvested graph without expanding implementation authority.
 
 # Zero-Edge Retry Diagnostics Plan Review
 
