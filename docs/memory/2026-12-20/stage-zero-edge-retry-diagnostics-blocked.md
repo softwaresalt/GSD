@@ -1,14 +1,29 @@
 ---
-title: "Stage 752683E0 blocked at plan cadence"
+title: "Stage 752683E0 planning halt resolved"
 doc_type: memory
 source: docs/memory/2026-12-20/stage-zero-edge-retry-diagnostics-blocked.md
 created_at: "2026-12-20T09:06:44Z"
 agent: stage
 session_id: stage-20261220-zero-edge-retry-diagnostics
-status: blocked
+status: resolved
+resolved_at: "2026-12-20T09:33:48Z"
 ---
 
 # Stage Zero-Edge Retry Diagnostics: Blocked
+
+## Resolution
+
+The operator renewed the request to produce the shipment artifact. Stage
+completed review before harvest, allocated real IDs, and validated the bound
+graph rather than treating the premature pre-harvest simulation as a permanent
+blocker. Shipment `259-S` contains feature `251-F` and task `251.009-T` on
+`feat/zero-edge-retry-diagnostics`. The revision-4 review authority is
+`docs/reviews/zero-edge-retry-diagnostics-plan-review.md`.
+
+Stage verification, harness resolution, branch/topology admission, membership
+and zero-unsized composition passed. The separate completion record is
+`docs/memory/2026-12-20/stage-zero-edge-retry-diagnostics-complete.md`.
+The following sections preserve the historical halt, not the current handoff.
 
 ## Scope and Completed Planning Steps
 
