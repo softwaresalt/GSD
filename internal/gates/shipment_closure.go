@@ -14,7 +14,8 @@ import (
 
 	"github.com/softwaresalt/GSD/internal/backlogexec"
 	"github.com/softwaresalt/GSD/internal/backlogroot"
-	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/procexec"
+	"github.com/softwaresalt/GSD/internal/safefs"
 	"gopkg.in/yaml.v3"
 )
 
@@ -1594,7 +1595,7 @@ var (
 
 // ApplyLinkedDeliberationDispositions plans and optionally applies linked-deliberation dispositions.
 func ApplyLinkedDeliberationDispositions(workspace, shipmentID, targetTerminalStatus string, dryRun bool, storageRoot string) (DispositionPlanResult, error) {
-	raw, _, configErr := ops.ReadContainedReviewFile(workspace, filepath.Join(".gsd", "config.yaml"), 1<<20)
+	raw, _, configErr := safefs.ReadContainedReviewFile(workspace, filepath.Join(".gsd", "config.yaml"), 1<<20)
 	var config struct {
 		Backlog struct {
 			Tool      string `yaml:"tool"`
@@ -1609,7 +1610,7 @@ func ApplyLinkedDeliberationDispositions(workspace, shipmentID, targetTerminalSt
 		return DispositionPlanResult{}, fmt.Errorf("read backlog adapter config: %w", configErr)
 	}
 	tool, directory := config.Backlog.Tool, config.Backlog.Directory
-	if raw, _, err := ops.ReadContainedReviewFile(workspace, filepath.Join(".gsd", "backlog-registry.yaml"), 1<<20); err == nil {
+	if raw, _, err := safefs.ReadContainedReviewFile(workspace, filepath.Join(".gsd", "backlog-registry.yaml"), 1<<20); err == nil {
 		var registry struct {
 			Tool      string `yaml:"tool_name"`
 			Directory string `yaml:"directory"`
@@ -1650,11 +1651,11 @@ func ApplyLinkedDeliberationDispositions(workspace, shipmentID, targetTerminalSt
 			}
 		}
 		var err error
-		root, err = ops.ResolveContainedPath(workspace, root)
+		root, err = safefs.ResolveContainedPath(workspace, root)
 		if err != nil {
 			return DispositionPlanResult{}, fmt.Errorf("resolve file-only disposition root: %w", err)
 		}
-		workspaceRoot, err := ops.ResolveContainedPath(workspace, ".")
+		workspaceRoot, err := safefs.ResolveContainedPath(workspace, ".")
 		if err != nil || root == workspaceRoot {
 			return DispositionPlanResult{}, fmt.Errorf("file-only disposition root must be a contained subdirectory")
 		}
@@ -1690,12 +1691,12 @@ func ApplyLinkedDeliberationDispositions(workspace, shipmentID, targetTerminalSt
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
-	return ApplyBacklogitDeliberationPlan(ctx, workspace, root, binary.Path, plan, ops.ExecFixedArgv)
+	return ApplyBacklogitDeliberationPlan(ctx, workspace, root, binary.Path, plan, procexec.ExecFixedArgv)
 }
 
 // ApplyBacklogitDeliberationPlan gives a pinned Backlogit executable exclusive
 // ownership of the planned transitions and verifies each archived result.
-func ApplyBacklogitDeliberationPlan(ctx context.Context, workspace, root, binary string, plan DispositionPlanResult, run func(context.Context, ops.ExecSpec) (ops.ExecResult, error)) (DispositionPlanResult, error) {
+func ApplyBacklogitDeliberationPlan(ctx context.Context, workspace, root, binary string, plan DispositionPlanResult, run func(context.Context, procexec.ExecSpec) (procexec.ExecResult, error)) (DispositionPlanResult, error) {
 	plan.DryRun = false
 	for i, entry := range plan.Entries {
 		fail := func(err error) (DispositionPlanResult, error) {
@@ -1775,7 +1776,7 @@ func ApplyBacklogitDeliberationPlan(ctx context.Context, workspace, root, binary
 			}
 			query := "SELECT count(*) AS active_links FROM stash_links JOIN stash_entries USING (stash_id) WHERE item_id = '" +
 				entry.DeliberationID + "' AND state = 'active'"
-			check, err := run(ctx, ops.ExecSpec{
+			check, err := run(ctx, procexec.ExecSpec{
 				Allowlist: []string{binary}, Argv: []string{binary, "--cwd", workspace, "--no-update-check", "--log-level", "error", "query", query},
 				Dir: workspace, WorkspaceRoot: workspace, Env: SanitizedGitEnv(), MaxOutputBytes: 1 << 20,
 			})
@@ -1825,7 +1826,7 @@ func ApplyBacklogitDeliberationPlan(ctx context.Context, workspace, root, binary
 				}
 			}
 			argv := append([]string{binary, "--cwd", workspace, "--no-update-check"}, command...)
-			result, err := run(ctx, ops.ExecSpec{
+			result, err := run(ctx, procexec.ExecSpec{
 				Allowlist: []string{binary}, Argv: argv, Dir: workspace, WorkspaceRoot: workspace,
 				Env: SanitizedGitEnv(), MaxOutputBytes: 1 << 20,
 			})
@@ -1877,7 +1878,7 @@ func ApplyBacklogitDeliberationPlan(ctx context.Context, workspace, root, binary
 func dispositionStashBytes(root string) ([][]byte, error) {
 	var snapshots [][]byte
 	for _, rel := range []string{"stash.jsonl", "archive/stash.jsonl"} {
-		raw, _, err := ops.ReadContainedReviewFile(root, rel, 16<<20)
+		raw, _, err := safefs.ReadContainedReviewFile(root, rel, 16<<20)
 		if err != nil && !os.IsNotExist(err) {
 			return nil, fmt.Errorf("read stash snapshot %s: %w", rel, err)
 		}

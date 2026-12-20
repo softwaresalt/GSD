@@ -28,6 +28,7 @@ import (
 	"github.com/softwaresalt/GSD/internal/gates"
 	"github.com/softwaresalt/GSD/internal/modelrouting"
 	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/safefs"
 	"github.com/softwaresalt/GSD/internal/version"
 )
 
@@ -1135,7 +1136,7 @@ func TestRunMCPSubprocessLifecycleAndActiveHandlerIdleImmunity(t *testing.T) {
 		if reaped.Load() {
 			return
 		}
-		for _, dpid := range ops.FindDescendantPIDs(childPID) {
+		for _, dpid := range safefs.FindDescendantPIDs(childPID) {
 			if dpid > 1 && dpid != os.Getpid() {
 				if descendant, err := os.FindProcess(dpid); err == nil {
 					_ = descendant.Kill()
@@ -1234,7 +1235,7 @@ func TestRunMCPSubprocessLifecycleAndActiveHandlerIdleImmunity(t *testing.T) {
 			return
 		default:
 		}
-		for _, dpid := range ops.FindDescendantPIDs(child2PID) {
+		for _, dpid := range safefs.FindDescendantPIDs(child2PID) {
 			if dpid > 1 && dpid != os.Getpid() {
 				if descendant, err := os.FindProcess(dpid); err == nil {
 					_ = descendant.Kill()

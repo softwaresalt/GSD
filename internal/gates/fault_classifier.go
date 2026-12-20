@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/safefs"
 )
 
 // FaultCategory enumerates the 6 canonical R19 execution fault categories.
@@ -226,7 +227,7 @@ func ensureContainedCounterParentDirs(wsAbs, relParent string) error {
 	return ops.EnsureContainedParentDirs(wsAbs, relParent)
 }
 
-func decodeCounterStore(pre ops.FilePreState) (VerificationCounterStore, error) {
+func decodeCounterStore(pre safefs.FilePreState) (VerificationCounterStore, error) {
 	store := VerificationCounterStore{
 		SchemaVersion: VerificationCounterStoreSchemaVersion,
 		Scopes:        make(map[string]ScopeCounterState),
@@ -309,17 +310,17 @@ func (s *VerificationCounterStore) RecoverInterruptedAttempt(headSHA, scope, ope
 }
 
 func resolveCounterStorePaths(workspace string) (wsAbs, relSlash, relParent string, err error) {
-	wsAbs, err = ops.ResolveContainedPath(workspace, ".")
+	wsAbs, err = safefs.ResolveContainedPath(workspace, ".")
 	if err != nil {
 		return "", "", "", err
 	}
-	counterPath, err := ops.ResolveContainedPath(wsAbs, DefaultVerificationCountersRelPath)
+	counterPath, err := safefs.ResolveContainedPath(wsAbs, DefaultVerificationCountersRelPath)
 	if err != nil {
 		return "", "", "", err
 	}
 	relFromWS, err := filepath.Rel(wsAbs, counterPath)
 	if err != nil || relFromWS == "." || relFromWS == ".." || strings.HasPrefix(relFromWS, ".."+string(filepath.Separator)) {
-		return "", "", "", fmt.Errorf("%w: %q", ops.ErrPathEscape, DefaultVerificationCountersRelPath)
+		return "", "", "", fmt.Errorf("%w: %q", safefs.ErrPathEscape, DefaultVerificationCountersRelPath)
 	}
 	return wsAbs, filepath.ToSlash(relFromWS), filepath.ToSlash(filepath.Dir(relFromWS)), nil
 }
@@ -355,7 +356,7 @@ func IssueVerificationToken(ctx context.Context, workspace, scope, headSHA strin
 	digest := tokenDigestHex(rawToken)
 	nowUTC := time.Now().UTC().Format(time.RFC3339)
 
-	_, err = ops.CASWriteWithBackoff(ctx, wsAbs, relSlash, ops.CASBackoffConfig{}, func(pre ops.FilePreState) ([]byte, error) {
+	_, err = safefs.CASWriteWithBackoff(ctx, wsAbs, relSlash, safefs.CASBackoffConfig{}, func(pre safefs.FilePreState) ([]byte, error) {
 		store, derr := decodeCounterStore(pre)
 		if derr != nil {
 			return nil, derr
@@ -418,7 +419,7 @@ func RecordVerificationOutcome(ctx context.Context, workspace string, ticket Ver
 		return finalState, err
 	}
 
-	_, err = ops.CASWriteWithBackoff(ctx, wsAbs, relSlash, ops.CASBackoffConfig{}, func(pre ops.FilePreState) ([]byte, error) {
+	_, err = safefs.CASWriteWithBackoff(ctx, wsAbs, relSlash, safefs.CASBackoffConfig{}, func(pre safefs.FilePreState) ([]byte, error) {
 		store, derr := decodeCounterStore(pre)
 		if derr != nil {
 			return nil, derr
@@ -483,7 +484,7 @@ func RecoverInterruptedVerificationAttempt(ctx context.Context, workspace, scope
 	if err := ensureContainedCounterParentDirs(wsAbs, relParent); err != nil {
 		return finalState, err
 	}
-	_, err = ops.CASWriteWithBackoff(ctx, wsAbs, relSlash, ops.CASBackoffConfig{}, func(pre ops.FilePreState) ([]byte, error) {
+	_, err = safefs.CASWriteWithBackoff(ctx, wsAbs, relSlash, safefs.CASBackoffConfig{}, func(pre safefs.FilePreState) ([]byte, error) {
 		store, derr := decodeCounterStore(pre)
 		if derr != nil {
 			return nil, derr

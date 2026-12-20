@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/procexec"
 )
 
 func TestDiscoverLinkedDeliberationsSourceDeliberationID(t *testing.T) {
@@ -666,7 +666,7 @@ func TestBacklogitDeliberationPlanCommandsAndFailure(t *testing.T) {
 			binary := filepath.Join(f.ws, ".bin", "backlogit")
 			calls := 0
 			result, err := ApplyBacklogitDeliberationPlan(t.Context(), f.ws, f.root, binary, DispositionPlanResult{Entries: entries},
-				func(_ context.Context, spec ops.ExecSpec) (ops.ExecResult, error) {
+				func(_ context.Context, spec procexec.ExecSpec) (procexec.ExecResult, error) {
 					if calls >= len(tt.want) {
 						t.Fatalf("unexpected command: %v", spec.Argv)
 					}
@@ -676,7 +676,7 @@ func TestBacklogitDeliberationPlanCommandsAndFailure(t *testing.T) {
 					}
 					calls++
 					if calls == tt.failAt {
-						return ops.ExecResult{ExitCode: 1, Stderr: []byte("transition refused")}, nil
+						return procexec.ExecResult{ExitCode: 1, Stderr: []byte("transition refused")}, nil
 					}
 					if tt.failAt != 0 {
 						f.item("queue", "100-DL", "deliberation", "active", "", "")
@@ -688,7 +688,7 @@ func TestBacklogitDeliberationPlanCommandsAndFailure(t *testing.T) {
 						}
 						f.item("archive", "100-DL", "deliberation", "archived", "archived_status: "+tt.observed+"\n", "")
 					}
-					return ops.ExecResult{}, nil
+					return procexec.ExecResult{}, nil
 				})
 			if calls != len(tt.want) {
 				t.Fatalf("ran %d commands, want %d", calls, len(tt.want))
@@ -737,14 +737,14 @@ func TestBacklogitDispositionRequiresCurrentManifestProvenance(t *testing.T) {
 			}
 			var commands []string
 			got, err := ApplyBacklogitDeliberationPlan(t.Context(), f.ws, f.root, "backlogit", plan,
-				func(_ context.Context, spec ops.ExecSpec) (ops.ExecResult, error) {
+				func(_ context.Context, spec procexec.ExecSpec) (procexec.ExecResult, error) {
 					args := spec.Argv[4:]
 					switch args[0] {
 					case "--log-level":
 						if tt.query == "" {
 							t.Fatalf("unexpected stash query: %v", args)
 						}
-						return ops.ExecResult{Stdout: []byte(tt.query)}, nil
+						return procexec.ExecResult{Stdout: []byte(tt.query)}, nil
 					case "move":
 						commands = append(commands, args[3])
 						f.item("queue", "100-DL", "deliberation", args[3], "", "Decision\n")
@@ -757,7 +757,7 @@ func TestBacklogitDispositionRequiresCurrentManifestProvenance(t *testing.T) {
 					default:
 						t.Fatalf("unexpected command %v", args)
 					}
-					return ops.ExecResult{}, nil
+					return procexec.ExecResult{}, nil
 				})
 			if err != nil || got.Entries[0].ReasonCode != tt.expected {
 				t.Fatalf("disposition = %+v, err = %v", got, err)

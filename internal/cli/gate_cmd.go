@@ -22,6 +22,8 @@ import (
 	"github.com/softwaresalt/GSD/internal/gates"
 	"github.com/softwaresalt/GSD/internal/gitops"
 	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/procexec"
+	"github.com/softwaresalt/GSD/internal/safefs"
 	"github.com/softwaresalt/GSD/internal/session"
 	"github.com/softwaresalt/GSD/internal/telemetry"
 	"github.com/softwaresalt/GSD/internal/testgraph"
@@ -165,7 +167,7 @@ func runGateLeafDiff(args []string, stdout, stderr io.Writer) int {
 	if verify != "" {
 		file = verify
 	}
-	resolved, err := ops.ResolveContainedPath(root, file)
+	resolved, err := safefs.ResolveContainedPath(root, file)
 	if err != nil {
 		writef(stderr, "snapshot path: %v\n", err)
 		return 2
@@ -196,7 +198,7 @@ func runGateLeafDiff(args []string, stdout, stderr io.Writer) int {
 			writef(stderr, "snapshot encoding: %v\n", err)
 			return 2
 		}
-		_, err = ops.CASWriteWithBackoff(context.Background(), root, rel, ops.CASBackoffConfig{}, func(state ops.FilePreState) ([]byte, error) {
+		_, err = safefs.CASWriteWithBackoff(context.Background(), root, rel, safefs.CASBackoffConfig{}, func(state safefs.FilePreState) ([]byte, error) {
 			if state.Exists {
 				return nil, errors.New("snapshot path already exists")
 			}
@@ -219,7 +221,7 @@ func runGateLeafDiff(args []string, stdout, stderr io.Writer) int {
 		writeln(stderr, "snapshot is missing, unsafe, or oversized")
 		return 2
 	}
-	before, err := ops.CaptureFilePreState(root, rel)
+	before, err := safefs.CaptureFilePreState(root, rel)
 	if err != nil || !before.Exists || before.Size > 64<<20 {
 		writef(stderr, "snapshot read unavailable: %v\n", err)
 		return 2
@@ -243,7 +245,7 @@ func runGateLeafDiff(args []string, stdout, stderr io.Writer) int {
 		writef(stderr, "leaf delta: %v\n", err)
 		return 2
 	}
-	after, err := ops.CaptureFilePreState(root, rel)
+	after, err := safefs.CaptureFilePreState(root, rel)
 	if err != nil || !after.Exists || before.SHA256Hex != after.SHA256Hex || before.Mode != after.Mode {
 		writeln(stderr, "snapshot changed during verification")
 		return 2
@@ -1369,8 +1371,8 @@ func backlogPrefixOf(workspace string) string {
 // missing, unborn or invalid HEAD). Fixed argv, no shell; only the trailing
 // line terminator is stripped so legal non-ASCII branch characters survive.
 func currentGitBranch(workspace string) string {
-	git := func(argv ...string) (ops.ExecResult, bool) {
-		res, err := ops.ExecFixedArgv(context.Background(), ops.ExecSpec{
+	git := func(argv ...string) (procexec.ExecResult, bool) {
+		res, err := procexec.ExecFixedArgv(context.Background(), procexec.ExecSpec{
 			Allowlist: []string{"git"},
 			Argv:      append([]string{"git"}, argv...),
 			Dir:       workspace,

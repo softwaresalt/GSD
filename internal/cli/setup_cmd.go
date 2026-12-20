@@ -16,7 +16,7 @@ import (
 	"github.com/softwaresalt/GSD/internal/backlogroot"
 	"github.com/softwaresalt/GSD/internal/bundle"
 	"github.com/softwaresalt/GSD/internal/deploy"
-	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/safefs"
 	"github.com/softwaresalt/GSD/internal/version"
 )
 
@@ -165,7 +165,7 @@ func writeVSCodeSettings(settingsPath string, locations map[string]string) error
 	}
 	info, err := os.Lstat(settingsPath)
 	if err == nil && (backlogroot.IsSymlinkOrReparsePoint(settingsPath) || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !info.Mode().IsRegular()) {
-		return fmt.Errorf("%w: VS Code settings path is not a regular non-linked file", ops.ErrPathEscape)
+		return fmt.Errorf("%w: VS Code settings path is not a regular non-linked file", safefs.ErrPathEscape)
 	}
 	settings := make(map[string]any)
 	if err == nil {
@@ -202,7 +202,7 @@ func writeVSCodeSettings(settingsPath string, locations map[string]string) error
 	if err := os.MkdirAll(filepath.Dir(settingsPath), 0o755); err != nil {
 		return err
 	}
-	return ops.AtomicWriteFile(settingsPath, append(raw, '\n'), 0o644)
+	return safefs.AtomicWriteFile(settingsPath, append(raw, '\n'), 0o644)
 }
 
 func workspaceVSCodeLocations() map[string]string {
@@ -265,7 +265,7 @@ func setupCopyBackup(dstFile, backupRoot, rel string) (string, error) {
 	}
 	cleanRel := path.Clean(filepath.ToSlash(rel))
 	if cleanRel == "." || strings.HasPrefix(cleanRel, "../") || path.IsAbs(cleanRel) {
-		return "", fmt.Errorf("%w: invalid backup relative path %q", ops.ErrPathEscape, rel)
+		return "", fmt.Errorf("%w: invalid backup relative path %q", safefs.ErrPathEscape, rel)
 	}
 	return filepath.Join(backupRoot, stamp, filepath.FromSlash(cleanRel)), nil
 }
@@ -278,7 +278,7 @@ func rejectLinkedSetupAncestors(target string) error {
 	for current := abs; ; current = filepath.Dir(current) {
 		info, statErr := os.Lstat(current)
 		if statErr == nil && (backlogroot.IsSymlinkOrReparsePoint(current) || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0) {
-			return fmt.Errorf("%w: setup path %s traverses a symlink or reparse point", ops.ErrPathEscape, target)
+			return fmt.Errorf("%w: setup path %s traverses a symlink or reparse point", safefs.ErrPathEscape, target)
 		}
 		if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
 			return statErr
@@ -302,7 +302,7 @@ func writeSetupCopy(dstFile, rel string, raw []byte, force bool, backupRoot stri
 	liveMode := os.FileMode(0o644)
 	if existed {
 		if backlogroot.IsSymlinkOrReparsePoint(dstFile) || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !info.Mode().IsRegular() {
-			return false, false, fmt.Errorf("%w: setup target %s is not a regular non-linked file", ops.ErrPathEscape, dstFile)
+			return false, false, fmt.Errorf("%w: setup target %s is not a regular non-linked file", safefs.ErrPathEscape, dstFile)
 		}
 		if !force {
 			return false, false, nil
@@ -335,7 +335,7 @@ func writeSetupCopy(dstFile, rel string, raw []byte, force bool, backupRoot stri
 				}
 			}
 		}
-		if err := ops.AtomicWriteFile(backupPath, existingRaw, 0o600); err != nil {
+		if err := safefs.AtomicWriteFile(backupPath, existingRaw, 0o600); err != nil {
 			return false, false, err
 		}
 		liveMode = info.Mode().Perm() & liveMode
@@ -345,9 +345,9 @@ func writeSetupCopy(dstFile, rel string, raw []byte, force bool, backupRoot stri
 	}
 	parentInfo, err := os.Lstat(filepath.Dir(dstFile))
 	if err != nil || backlogroot.IsSymlinkOrReparsePoint(filepath.Dir(dstFile)) || parentInfo.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !parentInfo.IsDir() {
-		return false, false, fmt.Errorf("%w: setup target directory %s is unsafe", ops.ErrPathEscape, filepath.Dir(dstFile))
+		return false, false, fmt.Errorf("%w: setup target directory %s is unsafe", safefs.ErrPathEscape, filepath.Dir(dstFile))
 	}
-	if err := ops.AtomicWriteFile(dstFile, raw, liveMode); err != nil {
+	if err := safefs.AtomicWriteFile(dstFile, raw, liveMode); err != nil {
 		return false, false, err
 	}
 	return !existed, existed, nil
@@ -376,7 +376,7 @@ func copyTree(srcDir, dstDir, bundlePrefix, matchName string, force bool, backup
 		}
 		info, err := os.Lstat(p)
 		if err != nil || backlogroot.IsSymlinkOrReparsePoint(p) || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !info.Mode().IsRegular() {
-			return fmt.Errorf("%w: setup source %s is not a regular non-linked file", ops.ErrPathEscape, p)
+			return fmt.Errorf("%w: setup source %s is not a regular non-linked file", safefs.ErrPathEscape, p)
 		}
 		dstFile := filepath.Join(dstDir, rel)
 		raw, err := os.ReadFile(p)

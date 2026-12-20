@@ -9,7 +9,7 @@ import (
 	"testing"
 
 	"github.com/softwaresalt/GSD/internal/checkpoint"
-	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/procexec"
 )
 
 // fakeRunner records delegated create calls instead of invoking backlogit.
@@ -20,9 +20,9 @@ type fakeRunner struct {
 
 func (f *fakeRunner) install(t *testing.T) {
 	t.Helper()
-	restore := checkpoint.SetRunner(func(_ context.Context, _ string, argv []string) (ops.ExecResult, error) {
+	restore := checkpoint.SetRunner(func(_ context.Context, _ string, argv []string) (procexec.ExecResult, error) {
 		f.calls = append(f.calls, append([]string(nil), argv...))
-		return ops.ExecResult{Stdout: []byte(`{"path":"checkpoints/x.json"}`), ExitCode: f.exit}, nil
+		return procexec.ExecResult{Stdout: []byte(`{"path":"checkpoints/x.json"}`), ExitCode: f.exit}, nil
 	})
 	t.Cleanup(restore)
 }

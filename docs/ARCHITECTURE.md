@@ -137,6 +137,13 @@ contracts, registry access, capability-cache APIs, lifecycle recording, or
 verification policy continue to import `internal/ops` for those non-facade
 APIs.
 
+Facade batch 3a migrated every compatibility-facade selector in
+`internal/deploy`, `internal/gates`, and `internal/cli` to
+`internal/safefs` or `internal/procexec`. These packages still legitimately
+import `internal/ops` in files that use operation contracts, registry access,
+capability probes, lifecycle recording, or verification policy; those imports
+do not represent remaining compatibility-facade use.
+
 The fixed-argv subprocess executor now lives in `internal/procexec`; the
 verification runner and sleep-inhibition implementation remain in `internal/ops`.
 Existing callers keep compiling through the thin `internal/ops/exec_compat.go`
@@ -149,9 +156,6 @@ Packages outside `internal/ops` that still use its compatibility facades are:
 | Package | Remaining facade owner(s) |
 |---|---|
 | `internal/checkpoint` | `safefs`, `procexec` |
-| `internal/cli` | `safefs`, `procexec` |
-| `internal/deploy` | `safefs`, `procexec` |
-| `internal/gates` | `safefs`, `procexec` |
 | `internal/review` | `safefs`, `procexec` |
 
 The compatibility facade files are deleted when this remaining-selector list is

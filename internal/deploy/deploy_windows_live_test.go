@@ -17,7 +17,7 @@ import (
 	"time"
 
 	"github.com/softwaresalt/GSD/internal/bundle"
-	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/safefs"
 	"github.com/softwaresalt/GSD/internal/version"
 )
 
@@ -106,7 +106,7 @@ func TestRunUpdateLiveRunningExecutableAndContention(t *testing.T) {
 		if reaped.Load() {
 			return
 		}
-		for _, dpid := range ops.FindDescendantPIDs(childPID) {
+		for _, dpid := range safefs.FindDescendantPIDs(childPID) {
 			if dpid <= 1 || dpid == os.Getpid() {
 				continue
 			}

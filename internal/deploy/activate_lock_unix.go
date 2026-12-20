@@ -9,7 +9,7 @@ import (
 	"os"
 	"syscall"
 
-	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/safefs"
 )
 
 const unixLockOpenAttempts = 8
@@ -23,7 +23,7 @@ func rejectUnsafeActivationLockLeaf(lockAbs string) error {
 		return err
 	}
 	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-		return fmt.Errorf("%w: activation lock leaf %s is not a regular file", ops.ErrPathEscape, lockAbs)
+		return fmt.Errorf("%w: activation lock leaf %s is not a regular file", safefs.ErrPathEscape, lockAbs)
 	}
 	return nil
 }
@@ -41,7 +41,7 @@ func acquireOSActivationLock(lockAbs string) (func(), error) {
 		f, err := os.OpenFile(lockAbs, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0o600)
 		if err != nil {
 			if errors.Is(err, syscall.ELOOP) || errors.Is(err, syscall.EMLINK) {
-				return nil, fmt.Errorf("%w: activation lock file is a symlink", ops.ErrPathEscape)
+				return nil, fmt.Errorf("%w: activation lock file is a symlink", safefs.ErrPathEscape)
 			}
 			return nil, err
 		}
@@ -52,7 +52,7 @@ func acquireOSActivationLock(lockAbs string) (func(), error) {
 		}
 		if !fdStat.Mode().IsRegular() || unixMultiplyLinked(fdStat) {
 			_ = f.Close()
-			return nil, fmt.Errorf("%w: activation lock file is not a single-linked regular file", ops.ErrPathEscape)
+			return nil, fmt.Errorf("%w: activation lock file is not a single-linked regular file", safefs.ErrPathEscape)
 		}
 		if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 			_ = f.Close()
@@ -73,7 +73,7 @@ func acquireOSActivationLock(lockAbs string) (func(), error) {
 			if err != nil {
 				return nil, err
 			}
-			return nil, fmt.Errorf("%w: activation lock file is not a regular file", ops.ErrPathEscape)
+			return nil, fmt.Errorf("%w: activation lock file is not a regular file", safefs.ErrPathEscape)
 		}
 		released := false
 		release := func() {

@@ -4,6 +4,13 @@
 
 ### Changed
 
+- **Operation-substrate facade migration batch 3a (Phase 2, Milestone 3):**
+  `deploy`, `gates`, and `cli` now import `internal/safefs` and/or
+  `internal/procexec` directly for every former compatibility-facade name.
+  Files in these packages retain `internal/ops` only where they still consume
+  non-facade operation APIs. The remaining facade consumers are `checkpoint`
+  and `review`.
+
 - **Operation-substrate facade migration batch 2 (Phase 2, Milestone 3):** the
   `detectors/par`, `detectors/art`, `detectors/doc`, `eval/benchmark`,
   `telemetry`, `gitops`, `session`, and `verifyworkspace` packages now use

@@ -9,7 +9,7 @@ import (
 	"testing"
 
 	"github.com/softwaresalt/GSD/internal/bundle"
-	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/safefs"
 )
 
 func TestRuntimeActivationLockCommitPointAndCrashRecovery(t *testing.T) {
@@ -363,7 +363,7 @@ func TestRuntimeActivationRejectsLinkedSidecarDirectory(t *testing.T) {
 	if err := os.Symlink(realDir, linkDir); err != nil {
 		t.Skipf("symlink unavailable: %v", err)
 	}
-	if _, err := AcquireRuntimeActivationLock(linkDir); !errors.Is(err, ops.ErrPathEscape) {
+	if _, err := AcquireRuntimeActivationLock(linkDir); !errors.Is(err, safefs.ErrPathEscape) {
 		t.Fatalf("expected ErrPathEscape for linked activation directory, got %v", err)
 	}
 }

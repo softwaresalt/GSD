@@ -30,6 +30,7 @@ import (
 	"github.com/softwaresalt/GSD/internal/gates"
 	"github.com/softwaresalt/GSD/internal/ops"
 	"github.com/softwaresalt/GSD/internal/review"
+	"github.com/softwaresalt/GSD/internal/safefs"
 	"github.com/softwaresalt/GSD/internal/workflow"
 )
 
@@ -90,7 +91,7 @@ func readEfficiencyRaw(workspace, rel string) ([]byte, error) {
 	if strings.TrimSpace(rel) == "" {
 		return nil, errors.New("input path is required")
 	}
-	raw, _, err := ops.ReadContainedReviewFile(workspace, rel, 1<<20)
+	raw, _, err := safefs.ReadContainedReviewFile(workspace, rel, 1<<20)
 	if err != nil {
 		return nil, err
 	}
@@ -180,7 +181,7 @@ func runGateCadenceCheck(args []string, stdout, stderr io.Writer) int {
 	planPath := extra["--plan"]
 	var planRaw []byte
 	if planPath != "" {
-		raw, _, readErr := ops.ReadContainedReviewFile(opts.Workspace, planPath, 1<<20)
+		raw, _, readErr := safefs.ReadContainedReviewFile(opts.Workspace, planPath, 1<<20)
 		if readErr != nil {
 			writef(stderr, "%v\n", readErr)
 			return 2
@@ -257,7 +258,7 @@ func runGateCadenceCheck(args []string, stdout, stderr io.Writer) int {
 		return efficiencyJSONOrText(stdout, stderr, opts.JSON, nil,
 			errors.New("CADENCE_APPROVAL_DIGEST_MISMATCH: current plan graph differs from trusted base"))
 	}
-	manifestRaw, _, readErr := ops.ReadContainedReviewFile(opts.Workspace, manifestPath, 1<<20)
+	manifestRaw, _, readErr := safefs.ReadContainedReviewFile(opts.Workspace, manifestPath, 1<<20)
 	if readErr != nil {
 		return efficiencyJSONOrText(stdout, stderr, opts.JSON, nil, fmt.Errorf("CADENCE_APPROVAL_DIGEST_MISSING: %w", readErr))
 	}
@@ -499,11 +500,11 @@ func readBacklogArtifact(workspace, itemID string) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("resolve backlog root: %w", err)
 	}
-	workspaceRoot, err := ops.ResolveContainedPath(workspace, ".")
+	workspaceRoot, err := safefs.ResolveContainedPath(workspace, ".")
 	if err != nil {
 		return nil, fmt.Errorf("resolve workspace for backlog artifact: %w", err)
 	}
-	resolvedRoot, err := ops.ResolveContainedPath(workspace, root)
+	resolvedRoot, err := safefs.ResolveContainedPath(workspace, root)
 	if err != nil {
 		return nil, fmt.Errorf("resolve backlog artifact root: %w", err)
 	}
@@ -535,7 +536,7 @@ func readBacklogArtifact(workspace, itemID string) ([]byte, error) {
 	if found == "" {
 		return nil, fmt.Errorf("backlog artifact %s was not found", itemID)
 	}
-	raw, _, err := ops.ReadContainedReviewFile(workspace, found, 1<<20)
+	raw, _, err := safefs.ReadContainedReviewFile(workspace, found, 1<<20)
 	if err != nil {
 		return nil, err
 	}

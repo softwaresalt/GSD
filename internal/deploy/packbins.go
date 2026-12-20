@@ -26,7 +26,8 @@ import (
 
 	"github.com/softwaresalt/GSD/internal/backlogroot"
 	"github.com/softwaresalt/GSD/internal/bundle"
-	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/procexec"
+	"github.com/softwaresalt/GSD/internal/safefs"
 )
 
 // RuntimeDistribution describes how a capability-pack executable is published.
@@ -176,7 +177,7 @@ func validatePackDestination(packID string, dist *RuntimeDistribution) error {
 		return nil
 	}
 	if !isCleanSingleName(dist.BinaryName) {
-		return fmt.Errorf("%w: unsafe %s binary name %q", ops.ErrPathEscape, packID, dist.BinaryName)
+		return fmt.Errorf("%w: unsafe %s binary name %q", safefs.ErrPathEscape, packID, dist.BinaryName)
 	}
 	if packID != "backlogit" {
 		for _, name := range []string{dist.BinaryName, platformPackExecutableName(dist.BinaryName)} {
@@ -200,7 +201,7 @@ func ProvisionSelectedPackBinaries(ctx context.Context, workspace string, opts I
 		return nil, err
 	}
 	if info, statErr := os.Lstat(workspaceAbs); statErr != nil || backlogroot.IsSymlinkOrReparsePoint(workspaceAbs) || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !info.IsDir() {
-		return nil, fmt.Errorf("%w: workspace %s is not a safe directory", ops.ErrPathEscape, workspaceAbs)
+		return nil, fmt.Errorf("%w: workspace %s is not a safe directory", safefs.ErrPathEscape, workspaceAbs)
 	}
 	if opts.SkipPackBinaries && len(selectedPacks) == 1 && strings.TrimSpace(selectedPacks[0]) == "backlogit" {
 		if _, err := resolveBacklogitApproval(opts, []string{"backlogit"}); err != nil {
@@ -257,13 +258,13 @@ func ProvisionSelectedPackBinaries(ctx context.Context, workspace string, opts I
 	} else if _, err := EnsureWorkspaceRuntimeIgnoreRulesContext(ctx, workspaceAbs, ""); err != nil {
 		return nil, fmt.Errorf("verify runtime ignore rules before pack provisioning: %w", err)
 	}
-	binDir, err := ops.ResolveContainedPath(workspaceAbs, ".bin")
+	binDir, err := safefs.ResolveContainedPath(workspaceAbs, ".bin")
 	if err != nil {
 		return nil, err
 	}
 	if info, statErr := os.Lstat(binDir); statErr == nil {
 		if backlogroot.IsSymlinkOrReparsePoint(binDir) || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !info.IsDir() {
-			return nil, fmt.Errorf("%w: %s is not a safe directory", ops.ErrPathEscape, binDir)
+			return nil, fmt.Errorf("%w: %s is not a safe directory", safefs.ErrPathEscape, binDir)
 		}
 	} else if !errors.Is(statErr, fs.ErrNotExist) {
 		return nil, statErr
@@ -422,9 +423,9 @@ func safePackCandidate(workspace, rel string) (string, bool, error) {
 	}
 	if backlogroot.IsSymlinkOrReparsePoint(workspaceAbs) ||
 		rootInfo.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !rootInfo.IsDir() {
-		return "", false, fmt.Errorf("%w: pack probe workspace %s is not a safe directory", ops.ErrPathEscape, workspaceAbs)
+		return "", false, fmt.Errorf("%w: pack probe workspace %s is not a safe directory", safefs.ErrPathEscape, workspaceAbs)
 	}
-	candidate, err := ops.ResolveContainedPath(workspaceAbs, rel)
+	candidate, err := safefs.ResolveContainedPath(workspaceAbs, rel)
 	if err != nil {
 		return "", false, err
 	}
@@ -442,13 +443,13 @@ func safePackCandidate(workspace, rel string) (string, bool, error) {
 			return "", false, statErr
 		}
 		if backlogroot.IsSymlinkOrReparsePoint(current) || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
-			return "", false, fmt.Errorf("%w: pack probe path %s traverses a symlink or reparse point", ops.ErrPathEscape, rel)
+			return "", false, fmt.Errorf("%w: pack probe path %s traverses a symlink or reparse point", safefs.ErrPathEscape, rel)
 		}
 		if i < len(parts)-1 && !info.IsDir() {
-			return "", false, fmt.Errorf("%w: pack probe ancestor %s is not a directory", ops.ErrPathEscape, current)
+			return "", false, fmt.Errorf("%w: pack probe ancestor %s is not a directory", safefs.ErrPathEscape, current)
 		}
 		if i == len(parts)-1 && !info.Mode().IsRegular() {
-			return "", false, fmt.Errorf("%w: pack binary %s is not a regular file", ops.ErrPathEscape, rel)
+			return "", false, fmt.Errorf("%w: pack binary %s is not a regular file", safefs.ErrPathEscape, rel)
 		}
 	}
 	return candidate, true, nil
@@ -456,7 +457,7 @@ func safePackCandidate(workspace, rel string) (string, bool, error) {
 
 func gitTracksPackCandidate(ctx context.Context, workspace, rel string) (bool, error) {
 	env := append(ChildGitEnv(), "LC_ALL=C")
-	spec := ops.ExecSpec{
+	spec := procexec.ExecSpec{
 		Allowlist:      []string{"git"},
 		Argv:           []string{"git", "rev-parse", "--is-inside-work-tree"},
 		Dir:            workspace,
@@ -464,7 +465,7 @@ func gitTracksPackCandidate(ctx context.Context, workspace, rel string) (bool, e
 		WorkspaceRoot:  workspace,
 		MaxOutputBytes: 1 << 20,
 	}
-	repo, err := ops.ExecFixedArgv(ctx, spec)
+	repo, err := procexec.ExecFixedArgv(ctx, spec)
 	if err != nil {
 		return false, err
 	}
@@ -486,7 +487,7 @@ func gitTracksPackCandidate(ctx context.Context, workspace, rel string) (bool, e
 		pathspec = ":(icase,literal)" + want
 	}
 	spec.Argv = []string{"git", "ls-files", "-z", "--", pathspec}
-	result, err := ops.ExecFixedArgv(ctx, spec)
+	result, err := procexec.ExecFixedArgv(ctx, spec)
 	if err != nil {
 		return false, err
 	}
@@ -564,10 +565,10 @@ func probePackBinaryVersion(ctx context.Context, workspace, binaryPath string) (
 	return bundle.NormalizeSemver(match), nil
 }
 
-func runPackVersionProbe(ctx context.Context, workspace, binaryPath string, timeout time.Duration, args ...string) (ops.ExecResult, error) {
+func runPackVersionProbe(ctx context.Context, workspace, binaryPath string, timeout time.Duration, args ...string) (procexec.ExecResult, error) {
 	probeCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	return ops.ExecFixedArgv(probeCtx, ops.ExecSpec{
+	return procexec.ExecFixedArgv(probeCtx, procexec.ExecSpec{
 		Allowlist:      []string{binaryPath},
 		Argv:           append([]string{binaryPath}, args...),
 		Dir:            workspace,
@@ -819,7 +820,7 @@ func downloadPackAsset(ctx context.Context, opts InstallOptions, rawURL, dst str
 	if int64(len(raw)) > maxDownloadFileBytes {
 		return "", fmt.Errorf("download %s exceeds maximum allowed size (%d bytes)", rawURL, maxDownloadFileBytes)
 	}
-	if err := ops.AtomicWriteFile(dst, raw, 0o600); err != nil {
+	if err := safefs.AtomicWriteFile(dst, raw, 0o600); err != nil {
 		return "", err
 	}
 	sum := sha256.Sum256(raw)
@@ -926,13 +927,13 @@ func extractPackTarGz(src, stageDir string, candidates []string) (string, error)
 			return "", errors.New("pack tar archive exceeds entry or expanded-size limit")
 		}
 		if !validPackArchivePath(header.Name) {
-			return "", fmt.Errorf("%w: unsafe pack tar path %q", ops.ErrPathEscape, header.Name)
+			return "", fmt.Errorf("%w: unsafe pack tar path %q", safefs.ErrPathEscape, header.Name)
 		}
 		if header.Typeflag == tar.TypeDir {
 			continue
 		}
 		if header.Typeflag != tar.TypeReg && header.Typeflag != 0 {
-			return "", fmt.Errorf("%w: unsupported pack tar entry %q", ops.ErrPathEscape, header.Name)
+			return "", fmt.Errorf("%w: unsupported pack tar entry %q", safefs.ErrPathEscape, header.Name)
 		}
 		base := packBinaryBaseName(header.Name)
 		wanted := false
@@ -973,14 +974,14 @@ func extractPackZip(src, stageDir string, candidates []string) (string, error) {
 	var total uint64
 	for _, file := range zr.File {
 		if !validPackArchivePath(file.Name) {
-			return "", fmt.Errorf("%w: unsafe pack zip path %q", ops.ErrPathEscape, file.Name)
+			return "", fmt.Errorf("%w: unsafe pack zip path %q", safefs.ErrPathEscape, file.Name)
 		}
 		mode := file.Mode()
 		if file.FileInfo().IsDir() {
 			continue
 		}
 		if mode&(os.ModeSymlink|os.ModeIrregular|os.ModeDevice|os.ModeNamedPipe|os.ModeSocket) != 0 || !mode.IsRegular() {
-			return "", fmt.Errorf("%w: unsupported pack zip entry %q", ops.ErrPathEscape, file.Name)
+			return "", fmt.Errorf("%w: unsupported pack zip entry %q", safefs.ErrPathEscape, file.Name)
 		}
 		total += file.UncompressedSize64
 		if total > 512<<20 || file.UncompressedSize64 > 256<<20 {
@@ -1022,7 +1023,7 @@ func writeExtractedPackBinary(stageDir string, candidates []string, found map[st
 		}
 		name := platformPackExecutableName(candidate)
 		out := filepath.Join(stageDir, name)
-		if err := ops.AtomicWriteFile(out, raw, 0o755); err != nil {
+		if err := safefs.AtomicWriteFile(out, raw, 0o755); err != nil {
 			return "", err
 		}
 		return out, nil
@@ -1040,15 +1041,15 @@ func provisionPackBinary(ctx context.Context, workspace, binDir, stageDir string
 		return ProvisionedBinaryReport{}, err
 	}
 	if !isCleanSingleName(asset.Name) {
-		return ProvisionedBinaryReport{}, fmt.Errorf("%w: unsafe pack release filename %q", ops.ErrPathEscape, asset.Name)
+		return ProvisionedBinaryReport{}, fmt.Errorf("%w: unsafe pack release filename %q", safefs.ErrPathEscape, asset.Name)
 	}
-	assetPath, err := ops.ResolveContainedPath(stageDir, asset.Name)
+	assetPath, err := safefs.ResolveContainedPath(stageDir, asset.Name)
 	if err != nil {
 		return ProvisionedBinaryReport{}, err
 	}
 	rel, err := filepath.Rel(stageDir, assetPath)
 	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return ProvisionedBinaryReport{}, fmt.Errorf("%w: pack release destination %s escapes staging root", ops.ErrPathEscape, assetPath)
+		return ProvisionedBinaryReport{}, fmt.Errorf("%w: pack release destination %s escapes staging root", safefs.ErrPathEscape, assetPath)
 	}
 	gotSHA, err := downloadPackAsset(ctx, opts, asset.BrowserDownloadURL, assetPath)
 	if err != nil {
