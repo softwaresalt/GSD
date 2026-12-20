@@ -21,7 +21,8 @@ import (
 	"github.com/softwaresalt/GSD/internal/backlogroot"
 	"github.com/softwaresalt/GSD/internal/checkpoint"
 	"github.com/softwaresalt/GSD/internal/gates"
-	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/procexec"
+	"github.com/softwaresalt/GSD/internal/safefs"
 	"github.com/softwaresalt/GSD/internal/shipmentclose"
 	"gopkg.in/yaml.v3"
 )
@@ -848,11 +849,11 @@ func acquireSessionAdmissionLock(ctx context.Context, root *os.Root) (func(), er
 		if testHookBeforeSessionAdmissionLock != nil {
 			testHookBeforeSessionAdmissionLock()
 		}
-		release, err := ops.AcquireOSLockFileInRoot(ctx, root, admissionLock)
+		release, err := safefs.AcquireOSLockFileInRoot(ctx, root, admissionLock)
 		if err == nil {
 			return release, nil
 		}
-		if !errors.Is(err, ops.ErrRecordingActive) {
+		if !errors.Is(err, safefs.ErrRecordingActive) {
 			return nil, leaseInput(SessionPersistenceFailure, "acquire session admission lock", err)
 		}
 		timer := time.NewTimer(admissionRetry)
@@ -1237,7 +1238,7 @@ func readRootFile(root *os.Root, leaf string, limit int64) ([]byte, error) {
 		return nil, err
 	}
 	defer func() { _ = file.Close() }()
-	if err := ops.InspectRegularSingleLinkFile(file); err != nil {
+	if err := safefs.InspectRegularSingleLinkFile(file); err != nil {
 		return nil, err
 	}
 	opened, err := file.Stat()
@@ -1342,7 +1343,7 @@ func readPinnedRelativeFile(root *os.Root, relative string, limit int64) ([]byte
 		return nil, err
 	}
 	defer func() { _ = file.Close() }()
-	if err := ops.InspectRegularSingleLinkFile(file); err != nil {
+	if err := safefs.InspectRegularSingleLinkFile(file); err != nil {
 		return nil, err
 	}
 	opened, err := file.Stat()
@@ -1369,7 +1370,7 @@ func writeRootedFile(root *os.Root, leaf string, raw []byte, perm fs.FileMode) e
 		if openErr != nil {
 			return openErr
 		}
-		inspectErr := ops.InspectRegularSingleLinkFile(existing)
+		inspectErr := safefs.InspectRegularSingleLinkFile(existing)
 		_ = existing.Close()
 		if inspectErr != nil {
 			return inspectErr
@@ -1393,7 +1394,7 @@ func writeRootedFile(root *os.Root, leaf string, raw []byte, perm fs.FileMode) e
 			_ = root.Remove(tmp)
 		}
 	}()
-	if err := ops.InspectRegularSingleLinkFile(file); err != nil {
+	if err := safefs.InspectRegularSingleLinkFile(file); err != nil {
 		return err
 	}
 	tempInfo, err := file.Stat()
@@ -1418,7 +1419,7 @@ func writeRootedFile(root *os.Root, leaf string, raw []byte, perm fs.FileMode) e
 		return err
 	}
 	currentInfo, statErr := current.Stat()
-	inspectErr := ops.InspectRegularSingleLinkFile(current)
+	inspectErr := safefs.InspectRegularSingleLinkFile(current)
 	_ = current.Close()
 	if statErr != nil || inspectErr != nil || !os.SameFile(tempInfo, currentInfo) {
 		return errors.New("rooted atomic replacement identity changed")
@@ -1464,8 +1465,8 @@ func activeCascadeHolder(workspace, shipmentID string) bool {
 }
 
 func verifyMergeAncestry(ctx context.Context, workspace, mergeSHA, anchorSHA string) error {
-	runGit := func(args ...string) (ops.ExecResult, error) {
-		return ops.ExecFixedArgv(ctx, ops.ExecSpec{
+	runGit := func(args ...string) (procexec.ExecResult, error) {
+		return procexec.ExecFixedArgv(ctx, procexec.ExecSpec{
 			Allowlist:      []string{"git"},
 			Argv:           append([]string{"git"}, args...),
 			Dir:            workspace,

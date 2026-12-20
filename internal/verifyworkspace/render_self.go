@@ -16,7 +16,7 @@ import (
 
 	"github.com/softwaresalt/GSD/internal/backlogroot"
 	"github.com/softwaresalt/GSD/internal/bundle"
-	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/safefs"
 )
 
 const (
@@ -257,7 +257,7 @@ func RenderSelf(ctx context.Context, workspace string, opts RenderSelfOptions) (
 			if err := os.MkdirAll(filepath.Dir(w.dest), 0o755); err != nil {
 				return report, fmt.Errorf("create parent for %s: %w", w.rel, err)
 			}
-			if err := ops.AtomicWriteFile(w.dest, w.data, w.mode); err != nil {
+			if err := safefs.AtomicWriteFile(w.dest, w.data, w.mode); err != nil {
 				return report, fmt.Errorf("write %s: %w", w.rel, err)
 			}
 		}

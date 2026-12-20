@@ -31,7 +31,8 @@ import (
 	"github.com/softwaresalt/GSD/internal/gates"
 	"github.com/softwaresalt/GSD/internal/jsonschema"
 	"github.com/softwaresalt/GSD/internal/modelrouting"
-	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/procexec"
+	"github.com/softwaresalt/GSD/internal/safefs"
 	"github.com/softwaresalt/GSD/internal/schemacontracts"
 	"github.com/softwaresalt/GSD/internal/startupscript"
 	"gopkg.in/yaml.v3"
@@ -1121,7 +1122,7 @@ func resolveContainedRel(root, rel string) (string, error) {
 	if filepath.IsAbs(native) || filepath.VolumeName(native) != "" || !filepath.IsLocal(native) || hasDotDotComponent(native) {
 		return "", fmt.Errorf("path %q is not a local relative path", rel)
 	}
-	return ops.ResolveContainedPath(root, native)
+	return safefs.ResolveContainedPath(root, native)
 }
 
 var testLstatModeOverride func(relPath string, info os.FileInfo) os.FileMode
@@ -1228,7 +1229,7 @@ func canonicalInstalledArtifactDigest(relPath string, raw []byte) string {
 	if bytes.HasPrefix(raw, []byte{0xef, 0xbb, 0xbf}) {
 		return sha256Bytes(raw)
 	}
-	return sha256Bytes(ops.NormalizeManagedTextBytes(relPath, raw))
+	return sha256Bytes(safefs.NormalizeManagedTextBytes(relPath, raw))
 }
 
 func installedArtifactChecksumMatches(relPath string, raw []byte, expected string) bool {
@@ -1949,7 +1950,7 @@ func CheckEscalationChainDirectiveParityForWorkspace(wsAbs, homeAbs string, home
 			}
 		}
 		if homeAbs != "" {
-			if safePath, err := ops.ResolveContainedPath(homeAbs, tmplRel); err == nil {
+			if safePath, err := safefs.ResolveContainedPath(homeAbs, tmplRel); err == nil {
 				return os.ReadFile(safePath)
 			} else {
 				return nil, err
@@ -2653,7 +2654,7 @@ func verifyWorkspaceMapContext(
 			testdriveCfg, _ = profile["testdrive"].(map[string]any)
 		}
 		testdrivePath := strOr(testdriveCfg["binary_path"], ".bin/testdrive")
-		if _, err := ops.ResolveContainedPath(wsAbs, testdrivePath); err != nil {
+		if _, err := safefs.ResolveContainedPath(wsAbs, testdrivePath); err != nil {
 			blockers = append(blockers, map[string]any{
 				"kind":    "invalid-testdrive-binary-path",
 				"message": fmt.Sprintf("testdrive.binary_path must remain inside the workspace: %v", err),
@@ -2846,7 +2847,7 @@ func verifyWorkspaceMapContext(
 				if archiveOnly {
 					srcBytes, srcReadErr = homeBundle.ReadFile(path.Join("templates", filepath.ToSlash(tmplRel)))
 				} else {
-					contained, perr := ops.ResolveContainedPath(homeAbs, filepath.Join("templates", filepath.FromSlash(tmplRel)))
+					contained, perr := safefs.ResolveContainedPath(homeAbs, filepath.Join("templates", filepath.FromSlash(tmplRel)))
 					if perr != nil {
 						blockers = append(blockers, unsafeTemplateBlocker(srcPath, relPath, perr))
 						continue
@@ -2873,7 +2874,7 @@ func verifyWorkspaceMapContext(
 			}
 
 			stagePath := filepath.Join(stagingRoot, filepath.FromSlash(relPath))
-			if _, perr := ops.ResolveContainedPath(stagingRoot, filepath.FromSlash(relPath)); perr != nil {
+			if _, perr := safefs.ResolveContainedPath(stagingRoot, filepath.FromSlash(relPath)); perr != nil {
 				blockers = append(blockers, map[string]any{
 					"kind":     "unsafe-artifact-path",
 					"artifact": relPath,
@@ -3118,7 +3119,7 @@ func resolveBacklogitBinaryForWorkspaceContext(
 		}
 		if backlogroot.IsSymlinkOrReparsePoint(abs) ||
 			info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !info.Mode().IsRegular() {
-			return "", false, fmt.Errorf("%w: GSD_BACKLOGIT_BIN %s is not a regular non-linked file", ops.ErrPathEscape, abs)
+			return "", false, fmt.Errorf("%w: GSD_BACKLOGIT_BIN %s is not a regular non-linked file", safefs.ErrPathEscape, abs)
 		}
 		return abs, true, nil
 	}
@@ -3136,7 +3137,7 @@ func resolveBacklogitBinaryForWorkspaceContext(
 	}
 	for _, name := range names {
 		rel := filepath.Join(".bin", name)
-		candidate, resolveErr := ops.ResolveContainedPath(workspacePath, rel)
+		candidate, resolveErr := safefs.ResolveContainedPath(workspacePath, rel)
 		if resolveErr != nil {
 			return "", false, resolveErr
 		}
@@ -3148,9 +3149,9 @@ func resolveBacklogitBinaryForWorkspaceContext(
 			return "", false, fmt.Errorf("inspect workspace backlogit candidate %s: %w", rel, statErr)
 		}
 		if backlogroot.IsSymlinkOrReparsePoint(candidate) || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !info.Mode().IsRegular() {
-			return "", false, fmt.Errorf("%w: workspace backlogit candidate %s is not a regular non-linked file", ops.ErrPathEscape, rel)
+			return "", false, fmt.Errorf("%w: workspace backlogit candidate %s is not a regular non-linked file", safefs.ErrPathEscape, rel)
 		}
-		tracked, trackedErr := ops.ExecFixedArgv(ctx, ops.ExecSpec{
+		tracked, trackedErr := procexec.ExecFixedArgv(ctx, procexec.ExecSpec{
 			Allowlist:      []string{"git"},
 			Argv:           []string{"git", "ls-files", "-z", "--", ".bin"},
 			Dir:            workspacePath,

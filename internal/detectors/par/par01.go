@@ -20,6 +20,7 @@ import (
 	"github.com/softwaresalt/GSD/internal/detectors"
 	"github.com/softwaresalt/GSD/internal/ops"
 	_ "github.com/softwaresalt/GSD/internal/review" // Registers review MCP operations.
+	"github.com/softwaresalt/GSD/internal/safefs"
 	"github.com/softwaresalt/GSD/internal/version"
 )
 
@@ -89,7 +90,7 @@ func (s *parTemplateSource) hasTemplate(tmplSub string) (bool, error) {
 	if base == "" && s.bundle != nil {
 		base = filepath.Join(s.bundle.SourcePath(), "templates")
 	}
-	resolved, err := ops.ResolveContainedPath(base, cleanSub)
+	resolved, err := safefs.ResolveContainedPath(base, cleanSub)
 	if err != nil {
 		return false, err
 	}
@@ -117,7 +118,7 @@ func (s *parTemplateSource) readTemplateFile(relUnderTemplates string) ([]byte, 
 	if base == "" && s.bundle != nil {
 		base = filepath.Join(s.bundle.SourcePath(), "templates")
 	}
-	resolved, err := ops.ResolveContainedPath(base, cleanSub)
+	resolved, err := safefs.ResolveContainedPath(base, cleanSub)
 	if err != nil {
 		return nil, false, err
 	}
@@ -156,7 +157,7 @@ func openParExternalCandidate(cand string) (*parTemplateSource, []detectors.Dete
 		}
 		return &parTemplateSource{bundle: b}, nil
 	}
-	if tmplDir, err := ops.ResolveContainedPath(cand, "templates"); err == nil {
+	if tmplDir, err := safefs.ResolveContainedPath(cand, "templates"); err == nil {
 		if info, serr := os.Stat(tmplDir); serr == nil && info.IsDir() {
 			return &parTemplateSource{templatesRoot: tmplDir}, nil
 		}
@@ -199,7 +200,7 @@ func isRegularNonLinkedMarker(tmplDir, marker string) bool {
 			return false
 		}
 	}
-	resolved, err := ops.ResolveContainedPath(tmplDir, marker)
+	resolved, err := safefs.ResolveContainedPath(tmplDir, marker)
 	if err != nil {
 		return false
 	}
@@ -238,7 +239,7 @@ func par01ResolveTemplateRoot(ctx detectors.DetectorContext) (*parTemplateSource
 	rawTmplDir := filepath.Join(root, "templates")
 	if !backlogroot.IsSymlinkOrReparsePoint(rawTmplDir) {
 		if linfo, lerr := os.Lstat(rawTmplDir); lerr == nil && linfo.IsDir() && linfo.Mode()&(os.ModeSymlink|os.ModeIrregular) == 0 {
-			if tmplDir, terr := ops.ResolveContainedPath(root, "templates"); terr == nil && IsGSDEngineTemplatesRoot(tmplDir) {
+			if tmplDir, terr := safefs.ResolveContainedPath(root, "templates"); terr == nil && IsGSDEngineTemplatesRoot(tmplDir) {
 				return &parTemplateSource{templatesRoot: tmplDir}, nil
 			}
 		}
@@ -358,7 +359,7 @@ func parFinding(summary string, artifacts []string, rec string) detectors.Detect
 }
 
 func checkManifestParity(root string, src *parTemplateSource) []detectors.DetectorFinding {
-	manifestPath, err := ops.ResolveContainedPath(root, ".gsd/harness-manifest.yaml")
+	manifestPath, err := safefs.ResolveContainedPath(root, ".gsd/harness-manifest.yaml")
 	if err != nil {
 		return []detectors.DetectorFinding{
 			parFinding(fmt.Sprintf("Manifest path escapes workspace root: %v", err), []string{".gsd/harness-manifest.yaml"}, "Ensure .gsd/harness-manifest.yaml is a contained regular file."),
@@ -387,7 +388,7 @@ func checkManifestParity(root string, src *parTemplateSource) []detectors.Detect
 			findings = append(findings, parFinding("Manifest artifact entry is missing a path", []string{".gsd/harness-manifest.yaml"}, "Populate path for every artifact in .gsd/harness-manifest.yaml."))
 			continue
 		}
-		resolvedArt, rerr := ops.ResolveContainedPath(root, artPath)
+		resolvedArt, rerr := safefs.ResolveContainedPath(root, artPath)
 		if rerr != nil {
 			findings = append(findings, parFinding(
 				fmt.Sprintf("Manifest artifact %q escapes workspace root: %v", artPath, rerr),
@@ -429,7 +430,7 @@ func checkManifestParity(root string, src *parTemplateSource) []detectors.Detect
 }
 
 func checkMCPParity(root string) []detectors.DetectorFinding {
-	mcpPath, err := ops.ResolveContainedPath(root, ".mcp.json")
+	mcpPath, err := safefs.ResolveContainedPath(root, ".mcp.json")
 	if err != nil {
 		return []detectors.DetectorFinding{
 			parFinding(fmt.Sprintf(".mcp.json escapes workspace root: %v", err), []string{".mcp.json"}, "Ensure .mcp.json is a contained regular file."),
@@ -505,7 +506,7 @@ func checkMCPParity(root string) []detectors.DetectorFinding {
 }
 
 func checkBacklogRegistryParity(root string, src *parTemplateSource) []detectors.DetectorFinding {
-	regPath, err := ops.ResolveContainedPath(root, ".gsd/backlog-registry.yaml")
+	regPath, err := safefs.ResolveContainedPath(root, ".gsd/backlog-registry.yaml")
 	if err != nil {
 		return []detectors.DetectorFinding{
 			parFinding(fmt.Sprintf(".gsd/backlog-registry.yaml escapes workspace root: %v", err), []string{".gsd/backlog-registry.yaml"}, "Ensure .gsd/backlog-registry.yaml is a contained regular file."),

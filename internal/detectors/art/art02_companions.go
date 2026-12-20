@@ -13,7 +13,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/softwaresalt/GSD/internal/backlogroot"
-	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/safefs"
 )
 
 const art02CompanionMetadataMaxBytes = 1 << 20
@@ -108,7 +108,7 @@ func art02LoadCompanionConfig(root string) (*art02LanguageProfile, map[string]st
 	if backlogroot.IsSymlinkOrReparsePoint(profilePath) {
 		return nil, nil, fmt.Errorf("read .gsd companion metadata: %s is a symlink or reparse point", profilePath)
 	}
-	profileRaw, _, err := ops.ReadContainedReviewFile(root, filepath.ToSlash(filepath.Join(".gsd", "workspace-profile.yaml")), art02CompanionMetadataMaxBytes)
+	profileRaw, _, err := safefs.ReadContainedReviewFile(root, filepath.ToSlash(filepath.Join(".gsd", "workspace-profile.yaml")), art02CompanionMetadataMaxBytes)
 	var profile *art02LanguageProfile
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
@@ -126,7 +126,7 @@ func art02LoadCompanionConfig(root string) (*art02LanguageProfile, map[string]st
 	if backlogroot.IsSymlinkOrReparsePoint(manifestPath) {
 		return nil, nil, fmt.Errorf("read .gsd companion metadata: %s is a symlink or reparse point", manifestPath)
 	}
-	manifestRaw, _, err := ops.ReadContainedReviewFile(root, filepath.ToSlash(filepath.Join(".gsd", "harness-manifest.yaml")), art02CompanionMetadataMaxBytes)
+	manifestRaw, _, err := safefs.ReadContainedReviewFile(root, filepath.ToSlash(filepath.Join(".gsd", "harness-manifest.yaml")), art02CompanionMetadataMaxBytes)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		return profile, nil, nil

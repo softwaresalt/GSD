@@ -10,6 +10,7 @@ import (
 
 	"github.com/softwaresalt/GSD/internal/gates"
 	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/procexec"
 )
 
 // Outcome tokens.
@@ -25,8 +26,8 @@ func refuse(code, msg string) ops.OperationResult {
 	return ops.OperationResult{Outcome: OutcomeRefused, OK: false, Code: code, Message: msg}
 }
 
-func runGit(ctx context.Context, workspace string, argv ...string) (ops.ExecResult, error) {
-	return ops.ExecFixedArgv(ctx, ops.ExecSpec{
+func runGit(ctx context.Context, workspace string, argv ...string) (procexec.ExecResult, error) {
+	return procexec.ExecFixedArgv(ctx, procexec.ExecSpec{
 		Allowlist: gitAllowlist,
 		Argv:      append([]string{"git"}, argv...),
 		Dir:       workspace,

@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/safefs"
 )
 
 func TestPhaseSpanValidationAndContiguousTrancheAccounting(t *testing.T) {
@@ -235,7 +235,7 @@ func TestPhaseSpanValidationAndContiguousTrancheAccounting(t *testing.T) {
 		if !swapped {
 			t.Skipf("directory symlink unavailable for ancestor-swap regression")
 		}
-		if !errors.Is(err, ops.ErrPathEscape) {
+		if !errors.Is(err, safefs.ErrPathEscape) {
 			t.Fatalf("%s: expected ErrPathEscape on .gsd ancestor swap, got %v", marker, err)
 		}
 		if _, statErr := os.Stat(filepath.Join(extTarget, "telemetry")); statErr == nil {

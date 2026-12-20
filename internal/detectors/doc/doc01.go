@@ -15,7 +15,7 @@ import (
 	"github.com/softwaresalt/GSD/internal/backlogroot"
 	"github.com/softwaresalt/GSD/internal/detectors"
 	"github.com/softwaresalt/GSD/internal/gates"
-	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/safefs"
 )
 
 // Identity constants for DOC-01.
@@ -183,7 +183,7 @@ func selectCandidateClosures(ctx detectors.DetectorContext, root, realRoot, clos
 		}
 		targetSet[rel] = true
 		resolvedRel := ""
-		if resolvedAbs, err := ops.ResolveContainedPath(root, rel); err == nil {
+		if resolvedAbs, err := safefs.ResolveContainedPath(root, rel); err == nil {
 			if rrel, rerr := filepath.Rel(realRoot, resolvedAbs); rerr == nil {
 				resolvedRel = strings.TrimPrefix(filepath.ToSlash(rrel), "./")
 				if resolvedRel != "" {
@@ -252,7 +252,7 @@ func extractClosureEvidenceRel(root, realRoot, closureRel string) (string, strin
 	}
 	lexRel := normalizeTargetRel(root, ev)
 	resolvedRel := ""
-	if evAbs, eerr := ops.ResolveContainedPath(root, ev); eerr == nil {
+	if evAbs, eerr := safefs.ResolveContainedPath(root, ev); eerr == nil {
 		if rel, rerr := filepath.Rel(realRoot, evAbs); rerr == nil {
 			resolvedRel = strings.TrimPrefix(filepath.ToSlash(rel), "./")
 		}
@@ -261,7 +261,7 @@ func extractClosureEvidenceRel(root, realRoot, closureRel string) (string, strin
 }
 
 func readDOC01File(root, relPath string) ([]byte, os.FileInfo, error) {
-	return ops.ReadContainedReviewFile(root, relPath, maxDOC01ReadBytes)
+	return safefs.ReadContainedReviewFile(root, relPath, maxDOC01ReadBytes)
 }
 
 func splitClosureFrontmatter(raw string) (map[string]any, string, bool) {
@@ -644,7 +644,7 @@ func backlogItemExists(backlogDir, id string) bool {
 		return false
 	}
 	for _, sub := range []string{"queue", "archive"} {
-		resolved, err := ops.ResolveContainedPath(backlogDir, sub+"/"+id+".md")
+		resolved, err := safefs.ResolveContainedPath(backlogDir, sub+"/"+id+".md")
 		if err != nil {
 			continue
 		}

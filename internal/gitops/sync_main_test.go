@@ -13,7 +13,7 @@ import (
 	"testing"
 
 	"github.com/softwaresalt/GSD/internal/gates"
-	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/safefs"
 )
 
 func setupSyncMainFixture(t *testing.T) (ws, remoteDir string, runGit func(dir string, args ...string) string) {
@@ -128,17 +128,17 @@ func TestSyncMain_StashesDirtyCarryForwardSwitchesPullsAndRestoresIndex(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	if sha256String(string(ops.NormalizeManagedTextBytes(".backlogit/stash.jsonl", gotWorktree))) != sha256String(worktreeStash) {
+	if sha256String(string(safefs.NormalizeManagedTextBytes(".backlogit/stash.jsonl", gotWorktree))) != sha256String(worktreeStash) {
 		t.Fatalf("working-tree stash.jsonl mismatch: got %q, want %q", string(gotWorktree), worktreeStash)
 	}
 	gotIndex := runGit(ws, "show", ":.backlogit/stash.jsonl") + "\n"
-	if sha256String(string(ops.NormalizeManagedTextBytes(".backlogit/stash.jsonl", []byte(gotIndex)))) != sha256String(stagedStash) {
+	if sha256String(string(safefs.NormalizeManagedTextBytes(".backlogit/stash.jsonl", []byte(gotIndex)))) != sha256String(stagedStash) {
 		t.Fatalf("index stash.jsonl mismatch: got %q, want %q", gotIndex, stagedStash)
 	}
 
 	// Verify untracked carry-forward file was restored.
 	gotUntracked, err := os.ReadFile(untrackedCarry)
-	if err != nil || string(ops.NormalizeManagedTextBytes("new-task.md", gotUntracked)) != untrackedContent {
+	if err != nil || string(safefs.NormalizeManagedTextBytes("new-task.md", gotUntracked)) != untrackedContent {
 		t.Fatalf("untracked carry-forward file not restored: err=%v content=%q", err, string(gotUntracked))
 	}
 

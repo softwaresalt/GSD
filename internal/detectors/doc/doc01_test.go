@@ -11,7 +11,7 @@ import (
 
 	"github.com/softwaresalt/GSD/internal/checkpoint"
 	"github.com/softwaresalt/GSD/internal/detectors"
-	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/procexec"
 )
 
 func writeDocTestFile(t *testing.T, root, rel, content string) {
@@ -533,39 +533,39 @@ close_evidence: "docs/closure/evidence/242-S-235-F-close-evidence.json"
 	resolveCount := 0
 	showCount := 0
 	ancestryCount := 0
-	runner := func(_ context.Context, _ string, argv []string) (ops.ExecResult, error) {
+	runner := func(_ context.Context, _ string, argv []string) (procexec.ExecResult, error) {
 		joined := strings.Join(argv, " ")
 		if len(argv) >= 4 && argv[0] == "git" && argv[1] == "rev-parse" && argv[2] == "--verify" && argv[3] == "origin/main^{commit}" {
 			resolveCount++
 			if resolveCount > 1 {
-				return ops.ExecResult{ExitCode: 1}, fmt.Errorf("origin/main resolved more than once")
+				return procexec.ExecResult{ExitCode: 1}, fmt.Errorf("origin/main resolved more than once")
 			}
-			return ops.ExecResult{ExitCode: 0, Stdout: []byte(baseSHA + "\n")}, nil
+			return procexec.ExecResult{ExitCode: 0, Stdout: []byte(baseSHA + "\n")}, nil
 		}
 		if len(argv) >= 4 && argv[0] == "git" && argv[1] == "ls-tree" {
 			if argv[3] == baseSHA+":"+filepath.ToSlash("docs/closure") {
-				return ops.ExecResult{ExitCode: 0, Stdout: []byte(filepath.Base(closureRel) + "\n")}, nil
+				return procexec.ExecResult{ExitCode: 0, Stdout: []byte(filepath.Base(closureRel) + "\n")}, nil
 			}
-			return ops.ExecResult{ExitCode: 1}, fmt.Errorf("mutable or unexpected ls-tree: %s", joined)
+			return procexec.ExecResult{ExitCode: 1}, fmt.Errorf("mutable or unexpected ls-tree: %s", joined)
 		}
 		if len(argv) == 3 && argv[0] == "git" && argv[1] == "show" {
 			showCount++
 			switch argv[2] {
 			case baseSHA + ":" + archiveRel:
-				return ops.ExecResult{ExitCode: 0, Stdout: []byte(archiveRaw)}, nil
+				return procexec.ExecResult{ExitCode: 0, Stdout: []byte(archiveRaw)}, nil
 			case baseSHA + ":" + closureRel:
-				return ops.ExecResult{ExitCode: 0, Stdout: []byte(closureRaw)}, nil
+				return procexec.ExecResult{ExitCode: 0, Stdout: []byte(closureRaw)}, nil
 			case baseSHA + ":" + evidenceRel:
-				return ops.ExecResult{ExitCode: 0, Stdout: []byte(evidenceRaw)}, nil
+				return procexec.ExecResult{ExitCode: 0, Stdout: []byte(evidenceRaw)}, nil
 			}
-			return ops.ExecResult{ExitCode: 1}, fmt.Errorf("mutable or unexpected blob read: %s", joined)
+			return procexec.ExecResult{ExitCode: 1}, fmt.Errorf("mutable or unexpected blob read: %s", joined)
 		}
 		if len(argv) == 5 && argv[0] == "git" && argv[1] == "merge-base" && argv[2] == "--is-ancestor" &&
 			argv[3] == anchorSHA && argv[4] == baseSHA {
 			ancestryCount++
-			return ops.ExecResult{ExitCode: 0}, nil
+			return procexec.ExecResult{ExitCode: 0}, nil
 		}
-		return ops.ExecResult{ExitCode: 1}, fmt.Errorf("unexpected command: %s", joined)
+		return procexec.ExecResult{ExitCode: 1}, fmt.Errorf("unexpected command: %s", joined)
 	}
 
 	rec := checkpoint.CheckpointRecord{
@@ -620,30 +620,30 @@ close_evidence: "docs/closure/evidence/242-S-235-F-close-evidence.json"
 `
 	evidenceRaw := `{"shipment_id":"242-S","feature_id":"235-F","phase":"post_close","closure_mode":"in_branch","last_code_affecting_head":"` + anchorSHA + `","merge_commit_sha":null,"close_path":"safe_close","selected_close_path":"safe_close","post_close":{"postcondition_verdict":"pass"}}`
 	readClosures := 0
-	runner := func(_ context.Context, _ string, argv []string) (ops.ExecResult, error) {
+	runner := func(_ context.Context, _ string, argv []string) (procexec.ExecResult, error) {
 		joined := strings.Join(argv, " ")
 		if len(argv) >= 4 && argv[0] == "git" && argv[1] == "rev-parse" {
-			return ops.ExecResult{ExitCode: 0, Stdout: []byte(baseSHA + "\n")}, nil
+			return procexec.ExecResult{ExitCode: 0, Stdout: []byte(baseSHA + "\n")}, nil
 		}
 		if len(argv) >= 4 && argv[0] == "git" && argv[1] == "ls-tree" {
-			return ops.ExecResult{ExitCode: 0, Stdout: []byte(legacyName + "\n" + branchName + "\n242-S-999-F-closure.md\n")}, nil
+			return procexec.ExecResult{ExitCode: 0, Stdout: []byte(legacyName + "\n" + branchName + "\n242-S-999-F-closure.md\n")}, nil
 		}
 		if len(argv) == 3 && argv[0] == "git" && argv[1] == "show" {
 			switch argv[2] {
 			case baseSHA + ":" + branchRel:
 				readClosures++
-				return ops.ExecResult{ExitCode: 0, Stdout: []byte(branchRaw)}, nil
+				return procexec.ExecResult{ExitCode: 0, Stdout: []byte(branchRaw)}, nil
 			case baseSHA + ":" + archiveRel:
-				return ops.ExecResult{ExitCode: 0, Stdout: []byte(archiveRaw)}, nil
+				return procexec.ExecResult{ExitCode: 0, Stdout: []byte(archiveRaw)}, nil
 			case baseSHA + ":" + evidenceRel:
-				return ops.ExecResult{ExitCode: 0, Stdout: []byte(evidenceRaw)}, nil
+				return procexec.ExecResult{ExitCode: 0, Stdout: []byte(evidenceRaw)}, nil
 			}
 		}
 		if len(argv) == 5 && argv[0] == "git" && argv[1] == "merge-base" &&
 			argv[3] == anchorSHA && argv[4] == baseSHA {
-			return ops.ExecResult{ExitCode: 0}, nil
+			return procexec.ExecResult{ExitCode: 0}, nil
 		}
-		return ops.ExecResult{ExitCode: 1}, fmt.Errorf("unexpected command: %s", joined)
+		return procexec.ExecResult{ExitCode: 1}, fmt.Errorf("unexpected command: %s", joined)
 	}
 	rec := checkpoint.CheckpointRecord{
 		Agent:  "ship",

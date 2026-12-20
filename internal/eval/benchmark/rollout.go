@@ -18,7 +18,9 @@ import (
 
 	"github.com/softwaresalt/GSD/internal/gates"
 	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/procexec"
 	"github.com/softwaresalt/GSD/internal/review"
+	"github.com/softwaresalt/GSD/internal/safefs"
 )
 
 // RolloutBenchmarkSchemaVersion identifies measured rollout benchmark reports.
@@ -412,7 +414,7 @@ func runReferenceIteration(ctx context.Context, root string, cache *ops.PhaseCap
 }
 
 func referenceCandidateOID(ctx context.Context, root string) (string, error) {
-	result, err := ops.ExecFixedArgv(ctx, ops.ExecSpec{
+	result, err := procexec.ExecFixedArgv(ctx, procexec.ExecSpec{
 		Allowlist:      []string{"git"},
 		Argv:           []string{"git", "--no-replace-objects", "rev-parse", "--verify", "HEAD^{commit}"},
 		Dir:            root,
@@ -436,7 +438,7 @@ func createReferenceBenchmarkRoot(root string) (string, func(), error) {
 		return "", func() {}, fmt.Errorf("reference workload cache nonce: %w", err)
 	}
 	relative := ".gsd/runtime/tmp/rollout-" + hex.EncodeToString(nonce[:])
-	contained, err := ops.ResolveContainedPath(root, filepath.FromSlash(relative))
+	contained, err := safefs.ResolveContainedPath(root, filepath.FromSlash(relative))
 	if err != nil {
 		return "", func() {}, fmt.Errorf("reference workload cache containment: %w", err)
 	}
@@ -449,7 +451,7 @@ func createReferenceBenchmarkRoot(root string) (string, func(), error) {
 	if err := os.MkdirAll(contained, 0o700); err != nil {
 		return "", func() {}, fmt.Errorf("reference workload cache root: %w", err)
 	}
-	postCreate, err := ops.ResolveContainedPath(root, filepath.FromSlash(relative))
+	postCreate, err := safefs.ResolveContainedPath(root, filepath.FromSlash(relative))
 	if err != nil {
 		return "", func() {}, fmt.Errorf("reference workload cache changed after creation: %w", err)
 	}
@@ -457,7 +459,7 @@ func createReferenceBenchmarkRoot(root string) (string, func(), error) {
 		return "", func() {}, errors.New("reference workload cache changed after creation")
 	}
 	return relative, func() {
-		current, err := ops.ResolveContainedPath(root, relative)
+		current, err := safefs.ResolveContainedPath(root, relative)
 		if err == nil && filepath.Clean(current) == filepath.Clean(contained) {
 			_ = os.RemoveAll(current)
 		}

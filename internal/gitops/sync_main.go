@@ -14,6 +14,7 @@ import (
 	"github.com/softwaresalt/GSD/internal/backlogroot"
 	"github.com/softwaresalt/GSD/internal/gates"
 	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/safefs"
 )
 
 // Outcome tokens and codes for git sync-main.
@@ -54,7 +55,7 @@ func threeWayMergeCarryForwardDigest(ctx context.Context, workspace, rel string,
 		if ext == ".bat" || ext == ".cmd" {
 			return raw
 		}
-		return ops.NormalizeManagedTextBytes(rel, raw)
+		return safefs.NormalizeManagedTextBytes(rel, raw)
 	}
 	currentBytes, baseBytes, otherBytes = normalize(currentBytes), normalize(baseBytes), normalize(otherBytes)
 	if !baseExists {
@@ -127,7 +128,7 @@ func syncRefuse(code, msg string, data map[string]any) ops.OperationResult {
 func canonicalBytesDigest(rel string, raw []byte) string {
 	ext := strings.ToLower(filepath.Ext(rel))
 	if ext != ".bat" && ext != ".cmd" {
-		raw = ops.NormalizeManagedTextBytes(rel, raw)
+		raw = safefs.NormalizeManagedTextBytes(rel, raw)
 	}
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:])

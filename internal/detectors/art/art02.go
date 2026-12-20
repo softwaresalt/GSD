@@ -15,7 +15,7 @@ import (
 	"github.com/softwaresalt/GSD/internal/backlogroot"
 	"github.com/softwaresalt/GSD/internal/detectors"
 	"github.com/softwaresalt/GSD/internal/gates"
-	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/safefs"
 )
 
 // Identity constants for ART-02.
@@ -769,7 +769,7 @@ func art02RefExists(root, ref string) bool {
 	if clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
 		return false
 	}
-	resolved, err := ops.ResolveContainedPath(root, clean)
+	resolved, err := safefs.ResolveContainedPath(root, clean)
 	if err != nil {
 		return false
 	}

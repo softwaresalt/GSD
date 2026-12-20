@@ -105,6 +105,9 @@ remaining ops consumers
 
 migrated facade-only consumers ----------------> internal/procexec
                                                 and/or internal/safefs
+
+migrated facade selectors --------------------> internal/procexec
+(some retain internal/ops for non-facade APIs)  and/or internal/safefs
 ```
 
 `internal/safefs` imports only the standard library, `golang.org/x/sys`, and the
@@ -125,6 +128,15 @@ The facade-only batch-1 consumers `internal/backlogexec`, `internal/bundle`,
 `internal/safefs` and/or `internal/procexec` directly and no longer import
 `internal/ops`.
 
+Facade batch 2 migrated every compatibility-facade selector in
+`internal/detectors/par`, `internal/detectors/art`, `internal/detectors/doc`,
+`internal/eval/benchmark`, `internal/telemetry`, `internal/gitops`,
+`internal/session`, and `internal/verifyworkspace` to `internal/safefs` or
+`internal/procexec`. Files in these packages that still need operation
+contracts, registry access, capability-cache APIs, lifecycle recording, or
+verification policy continue to import `internal/ops` for those non-facade
+APIs.
+
 The fixed-argv subprocess executor now lives in `internal/procexec`; the
 verification runner and sleep-inhibition implementation remain in `internal/ops`.
 Existing callers keep compiling through the thin `internal/ops/exec_compat.go`
@@ -139,16 +151,8 @@ Packages outside `internal/ops` that still use its compatibility facades are:
 | `internal/checkpoint` | `safefs`, `procexec` |
 | `internal/cli` | `safefs`, `procexec` |
 | `internal/deploy` | `safefs`, `procexec` |
-| `internal/detectors/art` | `safefs` |
-| `internal/detectors/doc` | `safefs`, `procexec` |
-| `internal/detectors/par` | `safefs` |
-| `internal/eval/benchmark` | `safefs`, `procexec` |
 | `internal/gates` | `safefs`, `procexec` |
-| `internal/gitops` | `safefs`, `procexec` |
 | `internal/review` | `safefs`, `procexec` |
-| `internal/session` | `safefs`, `procexec` |
-| `internal/telemetry` | `safefs` |
-| `internal/verifyworkspace` | `safefs`, `procexec` |
 
 The compatibility facade files are deleted when this remaining-selector list is
 empty.
