@@ -27,8 +27,8 @@ Task 251.009-T's `## File Budget` is a Markdown table; `parseWorkflowFileBudget`
 Receipts (task-finish, rubber-duck, pre-PR, lineage) all parse that section, so no flag bypasses it.
 
 Ship cannot fix it: planning fields are Stage-owned and `.backlogit/**` must change only via the backlogit CLI,
-whose task template exposes no `file-budget` section. A Stage attempt appended a stray empty
-`<!-- BEGIN:file-budget -->` block at the end of `.backlogit/queue/251.009-T.md` (uncommitted); do not commit it.
+whose task template exposes no `file-budget` section. A Stage attempt appended a stray empty file-budget marker
+comment pair at the end of the queue copy of task 251.009-T (uncommitted); do not commit it.
 
 ## Required correction (Stage or operator)
 
