@@ -57,3 +57,20 @@ carried forward), `5e30568` (revert), leaf snapshot captured at `5e30568`, `8c79
   identical implementation (`8c79660`). `8c79660`, not `f84cef3`, is the implementation commit on the branch.
 * Task 251.009-T was completed and now lives at `.backlogit/archive/251.009-T.md`; the queue path cited above is
   historical.
+
+## Second halt: backlog EOF newline (pre-PR gate)
+
+Last code-affecting head: `465d5ac` (review-fix; delta review PASS). Review pass 1 (7 personas, packet at
+`aa4888b`): no P0/P1; in-scope P2 test-strength findings fixed in `465d5ac`; remaining P2/P3 are review notes only.
+Review routing used default subagent models (declared degradation: no model-diversity coverage-matrix gate run).
+
+`gsd ship verify --shipment 259-S` fails pre-PR fast hygiene (`missing_eof_newline`) because this session's Stage
+CLI writes dropped the final LF. Stage repaired `251-F` and `259-S` with the published backlogit v1.13.0 CLI
+(SHA-256 `62804242796d3bd7965794218d30bacbb8906b6ed61783c24aa14aa814d969d0`). `.backlogit/memories.json` (Stage entry
+`stage:752683E0`) still lacks the final LF and no supported CLI route adds it (both writers use `json.MarshalIndent`
+without a trailing LF). Ship and Stage may not hand-edit `.backlogit/**`.
+
+Operator decision needed (not available when asked): A) authorize a one-time whitespace-only LF append recorded in
+closure evidence (recommended); B) restore `memories.json` to the `main` version (drops the entry from the working
+file); C) fix the backlogit memory writer first. After the decision, run `gsd ship verify --shipment 259-S
+--session-id ship-259-s-243212b3 --format toon` and continue with the Draft PR (lease still held).
