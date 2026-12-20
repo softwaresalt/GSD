@@ -24,9 +24,9 @@ plan_revision: 4
 verdict: PASS
 ---
 
-## Latest Review Summary
+# Zero-Edge Retry Diagnostics Review
 
-# Zero-Edge Retry Diagnostics Targeted Binding Review
+## Latest Review Summary
 
 dispatch_mode: single-agent-declared-degradation
 decision: PASS
@@ -62,7 +62,7 @@ Final Stage verification, manifest read-back, harness resolver, validated zero-u
 
 P0 open: 0. P1 open: 0. P2/P3: none. PASS at revision 4 supersedes the revision-3 scope review and attests the concrete harvested graph without expanding implementation authority.
 
-# Zero-Edge Retry Diagnostics Plan Review
+## Previous Scope Review
 
 dispatch_mode: single-agent-declared-degradation
 decision: PASS

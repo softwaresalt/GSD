@@ -246,4 +246,7 @@ Never invent task IDs, create unreviewed tasks, or waive a failing assembly gate
 
 ## Plan Review
 
+dispatch_mode: single-agent-declared-degradation
+decision: PASS
+
 Review pass 2: **PASS** (plan revision 4). See `docs/reviews/zero-edge-retry-diagnostics-plan-review.md`.
