@@ -201,3 +201,40 @@ superseding lineage that folds in the five P1 dispositions (plus the
 carried P2 list in the review manifest) or choose a different disposition.
 Do not append a third attempt to either lineage and do not rename or copy a
 plan to reset a cap.
+
+## Route-2 Cycle Outcome (recorded 2026-12-21T20:50Z)
+
+The operator approved route 2 ("I agree with all three suggestions"): three slices under the Option A
+parent contract; supersede the review-grant artifacts; capture five process-gap follow-ups.
+
+Done (Stage-owned, preserved):
+
+- Slicing decision `docs/decisions/2026-12-21-operational-evidence-slicing-deliberation.md`.
+- Grant deliberation `docs/decisions/2026-12-21-plan-review-pass-extension-grant-deliberation.md`
+  marked `decision_status: superseded` (no grant spec or plan was created; the review cap is untouched).
+- Deferred stash entries: Slice 2 `705F89CF`, Slice 3 `56DE46D7`; follow-ups `235F1144` (restage mode for
+  `gsd stage verify`), `8C80564B` (return-to-Stage protocol), `1A0EF00E` (no hard-coded predicted IDs),
+  `BAE949FD` (Stage pre-handoff dry run of the Ship gate chain), `3A66D4D8` (plan slicing and
+  program-lineage conventions).
+- Slice 1 plan `docs/plans/2026-12-21-operational-evidence-slice-1-unblock-plan.md` (revision 2, 18 units)
+  and manifest `docs/reviews/operational-evidence-slice-1-unblock-plan-review.md`: attempt 1 FAIL
+  (0 P0 / 3 P1, revision 1), attempt 2 FAIL (0 P0 / 4 P1, revision 2, digest
+  `f5ab354faf383f140bf0f074f99f1585b3fb4082b2cd163bac2bb88e422de7f0`). The two-pass budget is spent.
+
+Not done (deliberate stop; the Slice 1 P1 rule): no harvest, no feature or task, no dependency edge, no
+`shipment add` to 260-S, no `blocks` edge onto 252.001-T. Stash `5C59FB86` stays active. Stash `B8500390`
+(grant, superseded) could not be archived: the permission gate denied the archive request and it was not
+retried; its text carries a superseded note and the operator must archive it. Shipment 260-S is **not**
+Ship-ready for 252.001-T: that task still cannot pass `task-finish` and nothing unblocks it.
+
+The four attempt-2 P1s (precise fixes are in the manifest): (A) thread `HistoricalRoutePin` through U13, U14,
+U17, U18 with `...WithPin` variants; (B) define clean-at-HEAD through git's normalization
+(`git hash-object --path` oid or `git diff --quiet HEAD`), not raw SHA-256, and add `headBlobOID` and
+exported fields; (C) the v1-to-v3 relabel needs an explicit directory-observation filter with a real-shaped
+fixture and a Ship dry classification; (D) the runbook must resolve older Stage records before computing
+`final_commit_paths` and the `stage_checkpoints` digests.
+
+Next action requires an operator decision (see the slicing decision): a further genuinely distinct
+decomposition (for example separate lineages for the pin and receipt consumers, the v1 adapter, and the
+commit-level validators, each carrying the manifest dispositions) or another disposition for the
+252.001-T block. Do not add a third pass to Slice 1 and do not rename or copy it to reset the cap.
