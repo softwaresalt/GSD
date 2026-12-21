@@ -7,17 +7,64 @@ attempts:
       p1_open: 0
       plan_revision: 1
       verdict: PASS
+    - artifact: docs/reviews/hermetic-git-binding-fixtures-plan-review.md
+      attempt: 2
+      dispatch_mode: single-agent-declared-degradation
+      p0_open: 0
+      p1_open: 0
+      plan_revision: 2
+      verdict: PASS
 latest_artifact: docs/reviews/hermetic-git-binding-fixtures-plan-review.md
-latest_attempt: 1
+latest_attempt: 2
 p0_open: 0
 p1_open: 0
 plan_id: hermetic-git-binding-fixtures
 plan_path: docs/plans/2026-12-21-hermetic-git-binding-fixtures-plan.md
-plan_revision: 1
+plan_revision: 2
 verdict: PASS
 ---
 
 ## Latest Review Summary
+
+## Concrete Harvest and Shipment Metadata Review
+
+dispatch_mode: single-agent-declared-degradation
+decision: PASS
+plan_graph_digest_sha256: 765bf52c532c0616c88ca2178f9aa4812752afa8dccc2fc07d37ae1b0340f4b6
+
+Attempt 2 is the one targeted metadata delta after full scope review. Plan revision 2 binds actual feature 252-F, U1 task 252.001-T and shipment 260-S. It corrects the concrete pre-claim UNSEQUENCED_SHIPMENT condition by recording explicit blocks lineage to completed origin 259-S, not an unrelated work item or dag-root bypass. The implementation scope, File Budget, requirements, four scenarios, S/medium estimate, and rollback remain exactly those admitted at revision 1. No third review pass is authorized.
+
+## Concrete Admission Evidence
+
+Native cadence plan-simulation at pre_approval passed for one real task, with the digest above. Backlogit read-back verifies 252.001-T parent 252-F, queued status, exactly one harness-surface:harness-architect declaration, custom_fields.size S with size_source agent and ah-stage-sizing-v1, and complexity medium written separately. Feature carries no harness declaration. Manifest membership is exactly feature then task; no subtasks, no other queue member.
+
+Native harness resolution returned HARNESS_READY, ALL_SURFACES_PRESENT, exit_code 0. Shipment size_composition has integer unsized 0 and mapping histogram {S:1}; ruleset_version null is permitted. Binder created the GSD-owned ignored 260-S branch record for feat/hermetic-git-binding-fixtures. Initial branch_ownership and single-worktree checks passed. The uncommitted manifest condition remains for the Stage persistence commit and final topology recheck, not a waiver.
+
+259-S read-back is archived_status shipped. Both conditions in docs/closure/259-S-251-F-closure.md are satisfied, so no open-condition item edge is needed. Its merged code is the actual starting lineage. The dependency 260-S -> 259-S encodes that provenance and satisfies the multi-shipment sequencing contract; it does not delay execution behind unrelated 256-S. No source stash has been archived yet.
+
+## Persona Coverage and Rubber-Duck Delta
+
+| Persona | Targeted inline check | Result |
+| --- | --- | --- |
+| Constitution Reviewer | Actual IDs allocated after PASS, parent-first creation, no source/test/claim/PR action by Stage, same branch and no inherited waiver | No P0/P1 |
+| Go Reviewer | Worker/default probe, errors.Is, real Git and no publication assertions unchanged | No P0/P1 |
+| Scope Boundary Auditor | Exact two-path budget, one S/medium task, only harvest IDs in 260-S, no scope expansion | No P0/P1 |
+| Learnings Researcher | Delayed source archival, real tool state and checkpoint-before-sync still required | No contradiction |
+| Architecture Strategist | One unit/wave; completed origin is shipment-level lineage only, not a task edge or parallel worktree | No P0/P1 |
+| Agent-Native Parity Reviewer | Bound semantic branch and fresh Ship handoff are explicit; no new runtime surface | No P0/P1 |
+| Security Lens Reviewer | Containment, sanitizer and production ancestor checks unchanged; no bypass label | No P0/P1 |
+
+Rubber-duck delta challenged fabricated IDs, stale revision/digest, artificial task dependencies, unrelated manifest members and claiming readiness before persistence. Real CLI allocation, native digest, explicit origin edge and final required gates resolve those handoff risks. Every selected persona is covered inline; this is not independent fan-out or model consensus.
+
+## Capabilities and Remaining Lifecycle Gates
+
+TOOL_OK: local Backlogit CLI, atomic review recorder, native cadence and harness resolver. TOOL_DEGRADED: reviewer-subagent-dispatch under the bounded direct-review rule; single-agent persona coverage applies. ROUTING_DEGRADED and ENGRAM_DEGRADED remain explicit; KBDB is disabled. No inherited exception is used.
+
+Hardening and runtime/closure expectations remain satisfied. Before handoff, Stage must commit the plan/manifest and concrete backlog, then pass native cadence pre_claim against the committed approval, Stage verify with actual shipment/plan, topology, and size read-back. Only then archive consumed 6077299B with forward references, resolve its completion checkpoint, commit Stage artifacts with foreign-byte/mode preservation, and finish with index sync. No tests/builds/linters/claims/closes/pushes/PRs/merges are authorized.
+
+## Findings
+
+P0 open: 0. P1 open: 0. P2/P3: none. PASS at revision 2 attests the concrete harvested graph and corrects the metadata admission gap without widening the authorized change.
 
 # Hermetic Git Binding Fixtures: Scope Review
 

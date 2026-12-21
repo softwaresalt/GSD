@@ -1,7 +1,7 @@
 ---
 plan_id: hermetic-git-binding-fixtures
-revision: 1
-plan_revision: 1
+revision: 2
+plan_revision: 2
 plan_path: docs/plans/2026-12-21-hermetic-git-binding-fixtures-plan.md
 title: "Make Git binding fixtures location-independent"
 description: "Preserve branch-binding checks while isolating no-repository fixtures from ambient Git ancestors."
@@ -10,6 +10,10 @@ status: planned
 source: docs/decisions/2026-12-21-hermetic-git-binding-fixtures-deliberation.md
 source_stash_id: "6077299B"
 source_deliberation_id: "048-DL"
+feature_id: "252-F"
+shipment_id: "260-S"
+depends_on_shipments:
+  - "259-S"
 created_at: "2026-12-21T00:51:30Z"
 workflow_pr_mode: combined
 enforce_session_per_shipment: true
@@ -26,6 +30,7 @@ owned_paths:
 review_manifest: docs/reviews/hermetic-git-binding-fixtures-plan-review.md
 source_history:
   - "review attempt 1: PASS (plan revision 1) -\u003e docs/reviews/hermetic-git-binding-fixtures-plan-review.md"
+  - "review attempt 2: PASS (plan revision 2) -\u003e docs/reviews/hermetic-git-binding-fixtures-plan-review.md"
 ---
 
 # Make Git Binding Fixtures Location-Independent
@@ -55,7 +60,7 @@ No production runner change is selected.
 
 ## Implementation Units
 
-### U1: Isolate binding fixtures without changing production discovery
+### U1 (252.001-T): Isolate binding fixtures without changing production discovery
 
 - **Domain**: Go branch binding and exact-stem colocated regression tests.
 - **Wave**: 1.
@@ -150,10 +155,13 @@ explicit disposition; do not broaden this task to fix them.
 One covering feature, one executable task, one wave, no subtasks or artificial
 task edges. Create the feature first and add it to the shipment before its task.
 Only IDs actually returned by this harvest may enter the shipment.
-`259-S` is provenance, not an execution predecessor: its merged changes are
-already on the starting main revision. No predecessor dependency or open
-closure-condition dependency is needed for this independently executable fix.
-Do not add `dag-root` to bypass a gate.
+Shipment `260-S` contains exactly `252-F` and `252.001-T`. Its explicit
+`blocks` predecessor is completed canary `259-S`, the origin of this gap and
+the existing code on starting main. This records already-satisfied provenance
+sequencing for the multi-shipment admission contract, not an artificial task
+edge or a dependency on unrelated queued work. Both predecessor closure
+conditions are satisfied; no unresolved condition item requires an extra edge.
+No `dag-root` label or exception is used.
 
 ## Decisions and Rationale
 
@@ -243,6 +251,15 @@ After allocation, bind the actual IDs, attest the concrete graph in a bounded
 metadata delta, commit its authority, and validate cadence and the assembled
 shipment against that committed authority. Numeric binding never expands scope.
 
+The first concrete topology preflight reported `UNSEQUENCED_SHIPMENT` and
+the uncommitted manifest condition. Revision 2 binds the actual harvested IDs
+and the verified completed origin predecessor before final admission. This is
+the single bounded metadata delta after the full revision-1 scope review;
+the implementation, acceptance checks, budget and estimates are unchanged.
+
 ## Plan Review
 
-Review pass 1: **PASS** (plan revision 1). See `docs/reviews/hermetic-git-binding-fixtures-plan-review.md`.
+dispatch_mode: single-agent-declared-degradation
+decision: PASS
+
+Review pass 2: **PASS** (plan revision 2). See `docs/reviews/hermetic-git-binding-fixtures-plan-review.md`.
