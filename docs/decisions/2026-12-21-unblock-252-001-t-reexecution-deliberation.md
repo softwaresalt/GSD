@@ -55,14 +55,13 @@ The operator was shown three routes and replied `1` to the form
 2. Keep building the in-place historical rescue as further split plans.
 3. A one-time operator-accepted disposition with a fresh baseline.
 
-Route 1 is selected. The cleanup items offered in the same form (commit the
-captured stash entries, archive stash `B8500390`, resolve superseded Stage
-checkpoints) were **not** separately answered. The permission gate also refused
-creating a replacement Stage handoff checkpoint ("lacks specific human
-authorization"), so none of those items were performed. They remain explicit
-operator decisions: the eight new stash entries are still uncommitted in
-`.backlogit/stash.jsonl`, `B8500390` is still active, and Stage checkpoints
-`050953`, `060730` and `204023` are still active.
+Route 1 is selected. The cleanup items offered in the same form were first
+refused by the permission gate and then approved action by action by the
+operator on 2026-12-21: a Stage `handoff` checkpoint was created
+(`checkpoint-20261221-212037.json`), the eight captured stash entries were
+committed (`015fb98`), stash `B8500390` (superseded, not consumed) was archived
+as a deliberate exception to "archive only the consumed stash", and Stage
+checkpoints `050953`, `060730` and `204023` were resolved in place.
 
 ## Evidence
 

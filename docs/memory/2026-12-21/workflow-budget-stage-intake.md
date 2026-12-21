@@ -262,8 +262,9 @@ File Budget change results; 260-S keeps exactly 252-F and 252.001-T.
   lineages (budgets, native-producers, Slice 1) stay as immutable reference designs and are not to be built.
 - **Honest limits:** Stage ran no gate on this route; every step needs Ship verification, and any refusal
   returns the shipment to Stage without a waiver.
-- **Cleanup not performed (operator decisions):** the cleanup items in the same form were not separately
-  answered, and the permission gate refused creating a replacement Stage handoff checkpoint. So the eight new
-  stash entries remain uncommitted in `.backlogit/stash.jsonl`, `B8500390` is still active, and Stage
-  checkpoints `050953`, `060730` and `204023` are still active. Until they are resolved, this memo and the
-  decision record are the handoff of record; Ship's checkpoint `025718` remains the only recovery gate.
+- **Cleanup (completed on explicit operator approval):** the cleanup items in the same form were first refused
+  by the permission gate, then approved action by action on 2026-12-21. Stage handoff checkpoint
+  `checkpoint-20261221-212037.json` (phase `handoff`) was created; the eight stash entries were committed
+  (`015fb98`); `B8500390` was archived as a deliberate exception (superseded, not consumed); Stage checkpoints
+  `050953`, `060730` and `204023` were resolved in place. The only active Stage checkpoint is `212037`; Ship's
+  `025718` remains the recovery gate and was not touched.
