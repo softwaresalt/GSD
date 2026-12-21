@@ -5,7 +5,7 @@ doc_type: memory
 created_at: "2026-12-21T02:50:07Z"
 stash_id: "5C59FB86"
 shipment_id: "260-S"
-stage_phase: review_blocked
+stage_phase: awaiting-contract-disposition
 ---
 
 # Workflow-Budget Stage Intake
@@ -34,8 +34,10 @@ verified 021704, 024811, and 025056 resolved. Stage has not modified or
 resolved the active Ship checkpoint. Earlier fixture and timeout
 investigations are resolved per Ship's report, not pending approval.
 
-HEAD and branch remain `5b2052ec1d0df0876ad9739427ad15d69f5f1488` /
-`feat/hermetic-git-binding-fixtures`. No branch/worktree switch, code/test/config
+The original task source commit remains
+`5b2052ec1d0df0876ad9739427ad15d69f5f1488` on
+`feat/hermetic-git-binding-fixtures`; Stage artifact commits now follow it.
+No branch/worktree switch, code/test/config
 edit, test/build/linter run, rebaseline, task-budget change, waiver, receipt,
 PR or release action occurred. Prior active stash records and Ship/foreign
 files were hash/mode checked unchanged around the intake write.
@@ -60,3 +62,106 @@ matrix, and the unplanned pre-PR close-anchor receipt consumer. The review
 pass budget is exhausted. Harvest, backlog assembly, and stash archival are
 blocked; do not revise/re-review this plan or resume Ship without a new
 operator disposition. The plan and manifest preserve exact findings.
+
+## Follow-up Evidence and Corrected Conclusions
+
+Recorded at `2026-12-21T05:08:15Z`. The operator challenged the blanket claim
+that neither restaging nor a preceding shipment could be staged. That claim
+was overbroad and is withdrawn.
+
+The requested read-only investigation was dispatched explicitly through
+`task` to `_Stage` with `claude-sonnet-5.5` and `reasoning_effort: high`.
+It was design grounding, not another plan-review pass. No review verdict,
+plan revision, File Budget, snapshot, lease, or shipment was changed.
+
+### Existing Plan Admission
+
+`internal/review/reviewrecord.go:64-73` defines
+`MaxPlanReviewPasses = 2` and rejects another recording when the existing
+manifest's latest attempt is at least two. The in-place recorder applies
+that check at `reviewrecord.go:574`. No operator-reopen parameter is
+registered for `review record-result`.
+
+`internal/review/reviewvalidate.go:186-232` requires a normalized, correctly
+bound manifest with a real latest attempt whose verdict is PASS at the
+current plan revision. The existing attempt-2 FAIL therefore does not
+authorize harvest. A copied plan cannot inherit another plan's PASS.
+This is a constraint on the existing plan, not proof that every genuinely
+different prerequisite is forbidden.
+
+### Staging Versus Lease Admission
+
+The current shipment read-back reports `260-S` active, containing only
+`252-F` and `252.001-T`, with a blocks dependency on `259-S` and
+`size_composition.unsized: 0`.
+
+`internal/session/lease.go:788-800` rejects another active shipment's owner
+only when that process is alive or not provably dead. The read-only owner
+check printed:
+
+```text
+HOST_MATCH=True
+LEASE_PROCESS_RUNNING=False
+```
+
+Thus the retained active lease alone does not prove a different shipment
+could never be admitted. This observation is not a claim, lease release,
+owner-dead resume confirmation, or complete pre-claim verdict.
+`lease.go:597-610` still requires in-branch closure and merge ancestry for
+ordinary combined-mode release. Stage must not invoke that release.
+
+### Native Stage Verification
+
+The read-only command was:
+
+```text
+.\.bin\gsd.exe stage verify --shipment 260-S --plan docs\plans\2026-12-21-workflow-operational-budgets-plan.md --format toon
+```
+
+It exited 1. Render-self and DAG checks passed; the report also returned:
+
+```text
+docs/reviews/workflow-operational-budgets-plan-review.md: MD025 H1 count 0
+SHIPMENT_NOT_CLAIMABLE: target shipment must be a queued shipment in the live queue
+CADENCE_EMPTY_PLAN_GRAPH: plan has no structured U<n> units
+```
+
+`internal/cli/stage_cmd.go:153-156` invokes shipment readiness at
+`pre_claim`, even for an active shipment. That queued-only result is not
+evidence that active-shipment restaging is forbidden.
+`stage_cmd.go:169-180` separately requires a parseable cadence graph.
+The missing review heading and cadence representation are real artifact
+defects, not the three P1 findings already recorded.
+
+### Unresolved Operator Disposition
+
+The child operator requested deterministic categorical workflow budgets;
+the host-authenticated invoker requirement was added by the prior planning
+and review, not supplied by the operator. Current session verification
+matches caller-supplied identity to a lease; it does not authenticate a
+host controller or distinguish a same-credential hostile leaf.
+
+The recommended substantive alternative is canonical producer evidence,
+lease/session consistency, exact state comparisons, and the existing
+edit-only-worker boundary, explicitly without hostile same-user invoker
+authentication. This must not be a renamed copy of the failed plan or a
+disguised third review. Preserve the rejected design and failed manifest.
+
+The operator was asked to authorize that changed contract and a genuinely
+superseding Stage cycle, retaining the preference for a prerequisite within
+260-S. The question was not answered because the operator was unavailable.
+Do not treat the suggested default as authorization, change the security
+contract, fabricate PASS, or present a shipment as execution-ready.
+
+The configured Stage escalation route resolved successfully, but Engram
+remains unavailable for the prescribed asynchronous analysis handoff:
+`ESCALATION_DEGRADED`. The explicit Sonnet investigation does not reset any
+review budget. Keep the active Ship checkpoint untouched. Next action:
+obtain an explicit contract disposition, then select a legitimate planning
+route and apply its gates; do not resume the failed operation automatically.
+
+The guarded adapter recorded Stage recovery checkpoint
+`.backlogit/checkpoints/checkpoint-20261221-050953.json` for this session.
+It carries the pending decision and does not authorize automatic re-entry.
+It is the only active Stage recovery candidate; the Ship checkpoint remains
+separately owned and unchanged.
