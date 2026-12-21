@@ -5,7 +5,7 @@ doc_type: memory
 created_at: "2026-12-21T02:50:07Z"
 stash_id: "5C59FB86"
 shipment_id: "260-S"
-stage_phase: awaiting-contract-disposition
+stage_phase: disposition-ready-for-ship
 ---
 
 # Workflow-Budget Stage Intake
@@ -238,3 +238,32 @@ Next action requires an operator decision (see the slicing decision): a further 
 decomposition (for example separate lineages for the pin and receipt consumers, the v1 adapter, and the
 commit-level validators, each carrying the manifest dispositions) or another disposition for the
 252.001-T block. Do not add a third pass to Slice 1 and do not rename or copy it to reset the cap.
+
+## Route-1 Disposition (recorded 2026-12-21T21:10Z)
+
+The operator replied `1` to the unblock-route form: **Ship re-executes 252.001-T under a fresh snapshot**.
+The record is `docs/decisions/2026-12-21-unblock-252-001-t-reexecution-deliberation.md`; it supersedes the
+"Next action requires an operator decision" paragraph above. No new task, harvest, shipment, branch or
+File Budget change results; 260-S keeps exactly 252-F and 252.001-T.
+
+- **Why this route:** Slice 1 was 18 units (79 KB), about ten of them only to account for one completed
+  task under its v1 snapshot. The 259-S closure already used revert and re-apply as a precedent.
+- **What Ship does** (runbook and acceptance checks AC-R1 to AC-R5 are in the decision record): resume as
+  Ship from checkpoint `checkpoint-20261221-025718.json`; keep the existing `.bin/gsd.exe` for this run
+  (written 2026-12-18T17:08:32Z, before `a99358e`; stricter current source is untested in a real window);
+  revert `5b2052e`; capture a new snapshot under a new file name; restore the two reviewed blobs; verify and
+  commit exactly the two budget paths; run `task-finish` with no Backlogit or checkpoint write in the window.
+- **Preserved pre-state:** original snapshot SHA-256
+  `51ea1eda427aa4ceb8f308be511fa6aadbe13533116c87301b9003e55f4d57ba`; `.bin/gsd.exe` SHA-256
+  `4c46aff8b77933b7e70786d4d46567e8b3e1a037773cbb09b7aa313d06bd7580`; HEAD before this disposition
+  `913b0572b26a33fc5fbe91e808eba794d1433619`. Ship checkpoint `025718` was not touched.
+- **Still open:** the steady-state defect fix stays in stash `5C59FB86` for a later small plan without the
+  historical-route units; Slice 2 `705F89CF` and Slice 3 `56DE46D7` now depend on that fix. The failed
+  lineages (budgets, native-producers, Slice 1) stay as immutable reference designs and are not to be built.
+- **Honest limits:** Stage ran no gate on this route; every step needs Ship verification, and any refusal
+  returns the shipment to Stage without a waiver.
+- **Cleanup not performed (operator decisions):** the cleanup items in the same form were not separately
+  answered, and the permission gate refused creating a replacement Stage handoff checkpoint. So the eight new
+  stash entries remain uncommitted in `.backlogit/stash.jsonl`, `B8500390` is still active, and Stage
+  checkpoints `050953`, `060730` and `204023` are still active. Until they are resolved, this memo and the
+  decision record are the handoff of record; Ship's checkpoint `025718` remains the only recovery gate.
