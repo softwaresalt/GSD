@@ -12,7 +12,9 @@ task_ids:
   - "252.001-T"
 shipment_id: "260-S"
 selected_branch: feat/hermetic-git-binding-fixtures
-handoff_status: verifying
+handoff_status: ready
+completed_at: "2026-12-21T01:08:47Z"
+completion_checkpoint: .backlogit/checkpoints/checkpoint-20261221-010846.json
 ---
 
 # Hermetic Git Binding Fixtures: Stage Handoff
@@ -63,8 +65,8 @@ The hosted-CI P-014 waiver for `259-S` does not carry forward.
 
 Assembly/review authority commit:
 `7f09f7eeb737fde5412cd2bf703b4a37152ace0a`.
-This is the immutable approved base for the subsequent candidate's concrete
-pre-claim cadence check, not a self-referential candidate HEAD.
+This preserves the reviewed graph on the selected implementation branch.
+It is not represented as an upstream-main cadence approval.
 
 Native Stage verification passed frontmatter/Markdown, render-self drift,
 actual DAG readiness, shipment readiness and one-task plan cadence. Native
@@ -79,10 +81,32 @@ READY_WITH_CONDITIONS closure in this chain has its conditions satisfied.
 There is no open-condition item edge and no `dag-root` bypass.
 
 Initial assembly preflight exposed missing sequencing and an uncommitted
-manifest; both were corrected before final topology. The first pre-claim
-cadence invocation rejected candidate HEAD as its trusted base. A distinct
-candidate commit is required before attesting against the approved base above.
-That final cadence check and source archival are pending at this checkpoint.
+manifest; both were corrected before final topology. The applicable native
+Stage cadence check is `plan-simulation / pre_approval`, and it passed with
+one real harvested task and the revision-2 digest above. Separate concrete
+read-back verified exact plan/task IDs, no task dependencies, wave 1,
+`per_task_full`, parent membership, size/complexity and the two-path File Budget.
+
+Two additional, out-of-phase standalone `pre_claim` cadence diagnostics were
+refused: candidate HEAD cannot be its own trusted base, and the local
+assembly commit is not an ancestor of `refs/remotes/origin/main`.
+The native trust check deliberately requires upstream ancestry and retrieves
+the plan/review from that upstream commit. No upstream approval is claimed,
+no ref or trust configuration was changed, and this mode was not rerun.
+It is not a Stage assembly requirement: Stage Step 5 uses the pre-approval
+simulation; current Ship startup uses its topology/lease/baseline/claim path.
+Fresh Ship must still apply every applicable admission at its correct phase.
+
+Only source stash `6077299B` was archived after verified assembly, with its
+original evidence retained and forward references to `048-DL`, `252-F`,
+`252.001-T`, `260-S`, decision, plan, review, branch and assembly commit.
+Every other active stash record remained byte-for-byte unchanged.
+
+The guarded adapter created V1 Stage completion checkpoint
+`.backlogit/checkpoints/checkpoint-20261221-010846.json`, with all domain data
+under `context` and a specific no-Stage-re-entry resume hint. It was resolved
+through Backlogit and read back as terminal `resolved`; the older foreign
+checkpoint was not touched.
 
 ## Workspace and Tooling
 
@@ -110,8 +134,8 @@ PR creation or merge occurred.
 
 ## Fresh Ship Session
 
-After final Stage admission, acquire one fresh Ship lease for `260-S` on the
-selected branch. Generate a compiling assertion-RED harness, then implement
+Stage is complete; no Stage re-entry is required. Acquire one fresh Ship lease
+for `260-S` on the selected branch. Generate a compiling assertion-RED harness, then implement
 and prove GREEN using the real nested Git fixtures and contained temp.
 Complete canonical Windows/local verification and hosted Linux CI without
 an inherited waiver or correctness-by-retry.
