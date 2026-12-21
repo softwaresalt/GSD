@@ -165,3 +165,39 @@ The guarded adapter recorded Stage recovery checkpoint
 It carries the pending decision and does not authorize automatic re-entry.
 It is the only active Stage recovery candidate; the Ship checkpoint remains
 separately owned and unchanged.
+
+## Superseding Cycle Outcome (recorded 2026-12-21T06:10Z)
+
+The operator accepted Option A (cooperative native-producer evidence; no
+invoker authentication) and authorized the superseding record set:
+
+- `docs/decisions/2026-12-21-workflow-operational-evidence-native-producers-deliberation.md`
+- `docs/product-specs/2026-12-21-workflow-operational-evidence-native-producers-spec.md`
+- `docs/plans/2026-12-21-workflow-operational-evidence-native-producers-plan.md`
+  (new lineage `workflow-operational-evidence-native-producers`)
+- `docs/reviews/workflow-operational-evidence-native-producers-plan-review.md`
+
+The old lineage (`workflow-operational-budgets`, attempt 2 FAIL, 3 P1) is
+unchanged. The new lineage used both permitted passes: attempt 1 (revision 1,
+16 units) FAIL with 10 P1; attempt 2 (revision 2, 18 units, digest
+`ced1b0d6a4bb680b0e2ef1f8eb4165470cef3747bb346c4e0c9aa9ae6fab8be4`) FAIL with
+0 P0 / 5 P1. All ten attempt-1 P1 findings were confirmed resolved. The five
+open P1 findings are: (A) `harvest_ids` missing from the Stage disposition
+record while V-QUEUE depends on it; (B) V-CHECKPOINT has no Stage-record
+branch; (C) the `paths_sha256` preimage is ambiguous; (D) the permanent Ship
+template text would carry the bootstrap-only rule that contradicts matrix row
+4; (E) U12 has an out-of-budget conditional edit. Security and Go reviewers
+returned PASS.
+
+The lineage cap is exhausted. Nothing was harvested: no feature, task,
+dependency edge, shipment member, or stash archive was created. Stash
+`5C59FB86` stays active. Shipment `260-S`, task `252.001-T`, the v1 snapshot,
+and the Ship lease and checkpoint `025718` are untouched. Residual evidence
+limit (stated and accepted): a well-formed write by the wrong actor, or a leaf
+that inherits the controller session environment, is not detectable.
+
+Next action requires a new operator decision: either authorize a further
+superseding lineage that folds in the five P1 dispositions (plus the
+carried P2 list in the review manifest) or choose a different disposition.
+Do not append a third attempt to either lineage and do not rename or copy a
+plan to reset a cap.
