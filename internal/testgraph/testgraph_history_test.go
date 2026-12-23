@@ -58,6 +58,26 @@ func TestSelectedTargetDurationsMergesP90AndExecutionLog(t *testing.T) {
 	}
 }
 
+func TestSelectedTargetDurationsIgnoresNonFiniteP90BeforeMerge(t *testing.T) {
+	g := durationHistoryGraph(t)
+	writeFile(t, g.Workspace, ".gsd/runtime/test-durations.tsv", ""+
+		"package\t50th_ms\tp90_ms\tp99_ms\tsamples\n"+
+		"example.com/demo/pkg/a\t10\tNaN\t110\t1\n"+
+		"example.com/demo/pkg/b\t20\t+Inf\t185\t1\n")
+	g.ExecutionLog = []RunRecord{
+		{PackageDurationsMs: map[string]float64{"./pkg/a": 150, "./pkg/b": 160}},
+	}
+	selection := SelectionResult{SelectedTests: []string{"./pkg/a", "./pkg/b"}}
+
+	got := selectedTargetDurations(g, selection)
+	if got["./pkg/a"] != 150 {
+		t.Fatalf("pkg/a duration=%v, want recorded 150 despite NaN p90", got["./pkg/a"])
+	}
+	if got["./pkg/b"] != 160 {
+		t.Fatalf("pkg/b duration=%v, want recorded 160 despite +Inf p90", got["./pkg/b"])
+	}
+}
+
 func TestSelectiveWorkerUsesInjectedRunner(t *testing.T) {
 	ws := setupGoWorkspaceFixture(t)
 	const shipmentID = "history-worker"

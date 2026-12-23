@@ -14,6 +14,7 @@ import (
 	"go/parser"
 	"go/token"
 	"io/fs"
+	"math"
 	"os"
 	"os/exec"
 	"path"
@@ -1227,13 +1228,13 @@ func selectedTargetDurations(g *Graph, sel SelectionResult) map[string]float64 {
 		selected[nodeID] = struct{}{}
 	}
 	for nodeID, duration := range readP90DurationsByNode(g) {
-		if _, ok := selected[nodeID]; ok {
+		if _, ok := selected[nodeID]; ok && usableHistoryDuration(duration) {
 			durations[nodeID] = duration
 		}
 	}
 	for _, record := range g.ExecutionLog {
 		for nodeID, duration := range record.PackageDurationsMs {
-			if _, ok := selected[nodeID]; !ok {
+			if _, ok := selected[nodeID]; !ok || !usableHistoryDuration(duration) {
 				continue
 			}
 			if previous, ok := durations[nodeID]; !ok || duration > previous {
@@ -1242,6 +1243,13 @@ func selectedTargetDurations(g *Graph, sel SelectionResult) map[string]float64 {
 		}
 	}
 	return durations
+}
+
+// usableHistoryDuration reports whether an untrusted recorded duration can take
+// part in the max-merge: a NaN or infinite value would otherwise win or block
+// every later comparison and silently discard valid history.
+func usableHistoryDuration(duration float64) bool {
+	return !math.IsNaN(duration) && !math.IsInf(duration, 0) && duration > 0
 }
 
 // SelectImpacted resolves the transitive reverse-dependency closure and impacted test targets
