@@ -193,9 +193,9 @@ func TestTimeoutPolicyIgnoresNonFiniteHistory(t *testing.T) {
 	plan := mustBudgetPlan(t, inputs, policy)
 	assertStrictBudgetSequence(t, plan)
 	for _, budget := range plan.Budgets {
-		nan := math.IsNaN(float64(budget))
-		inf := math.IsInf(float64(budget), 0)
-		if budget <= 0 || nan || inf {
+		// time.Duration is an integer: it can neither be NaN nor Inf, so assert
+		// positivity and that no saturated overflow value was produced.
+		if budget <= 0 || budget == time.Duration(math.MaxInt64) {
 			t.Fatalf("unsafe budget %v", budget)
 		}
 	}
