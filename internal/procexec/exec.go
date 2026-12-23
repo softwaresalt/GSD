@@ -26,9 +26,6 @@ var (
 	// ErrExecOutputTooLarge is returned when a child's stdout or stderr exceeds
 	// the configured cap.
 	ErrExecOutputTooLarge = errors.New("exec output exceeds limit")
-	// ErrExecCleanupFailed is returned when a context-expired process could not be
-	// cleaned up reliably.
-	ErrExecCleanupFailed = errors.New("exec cleanup failed")
 )
 
 // DefaultMaxExecOutputBytes caps each of stdout and stderr when
@@ -168,42 +165,11 @@ func ExecFixedArgv(ctx context.Context, spec ExecSpec) (ExecResult, error) {
 			return res, nil
 		}
 		if ctx.Err() != nil {
-			if !ordinaryExpiredRunError(runErr) {
-				return res, errors.Join(ctx.Err(), fmt.Errorf("%w: %v", ErrExecCleanupFailed, runErr))
-			}
 			return res, ctx.Err()
 		}
 		return res, fmt.Errorf("exec: %w", runErr)
 	}
 	return res, nil
-}
-
-func ordinaryExpiredRunError(err error) bool {
-	if err == nil {
-		return false
-	}
-	if joined, ok := err.(interface{ Unwrap() []error }); ok {
-		leaves := joined.Unwrap()
-		if len(leaves) == 0 {
-			return false
-		}
-		for _, leaf := range leaves {
-			if !ordinaryExpiredRunError(leaf) {
-				return false
-			}
-		}
-		return true
-	}
-	if wrapped, ok := err.(interface{ Unwrap() error }); ok {
-		leaf := wrapped.Unwrap()
-		return leaf != nil && ordinaryExpiredRunError(leaf)
-	}
-	var exitErr *exec.ExitError
-	return errors.As(err, &exitErr) ||
-		errors.Is(err, context.Canceled) ||
-		errors.Is(err, context.DeadlineExceeded) ||
-		errors.Is(err, os.ErrProcessDone) ||
-		errors.Is(err, exec.ErrWaitDelay)
 }
 
 // boundedBuffer keeps at most limit bytes. On the first byte past the limit it
