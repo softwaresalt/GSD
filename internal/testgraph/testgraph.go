@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"go/parser"
 	"go/token"
@@ -59,6 +60,7 @@ type RunRecord struct {
 	Completed          bool               `json:"completed,omitempty"`
 	TimedOut           bool               `json:"timed_out,omitempty"`
 	PackageDurationsMs map[string]float64 `json:"package_durations_ms,omitempty"`
+	TimeoutDecision    *TimeoutDecision   `json:"timeout_decision,omitempty"`
 }
 
 // ArtifactEdge maps non-code artifact globs (templates, schemas, configs, SQL migrations)
@@ -109,14 +111,15 @@ type SelectionResult struct {
 
 // RunResult is the result of executing the selected tests.
 type RunResult struct {
-	Selection  SelectionResult `json:"selection"`
-	Executed   bool            `json:"executed"`
-	Passed     bool            `json:"passed"`
-	ExitCode   int             `json:"exit_code"`
-	Stdout     string          `json:"stdout"`
-	Stderr     string          `json:"stderr"`
-	DurationMs float64         `json:"duration_ms"`
-	GraphPath  string          `json:"graph_path,omitempty"`
+	Selection       SelectionResult  `json:"selection"`
+	Executed        bool             `json:"executed"`
+	Passed          bool             `json:"passed"`
+	ExitCode        int              `json:"exit_code"`
+	Stdout          string           `json:"stdout"`
+	Stderr          string           `json:"stderr"`
+	DurationMs      float64          `json:"duration_ms"`
+	GraphPath       string           `json:"graph_path,omitempty"`
+	TimeoutDecision *TimeoutDecision `json:"timeout_decision,omitempty"`
 }
 
 var (
@@ -1498,19 +1501,28 @@ func DiscoverChangedAndUntrackedFiles(workspace, ref string) ([]string, error) {
 // RunSelective builds/loads the shipment graph, selects impacted tests for explicitFiles (or git diff vs baseRef),
 // executes the selective test command, appends a RunRecord, and saves the updated shipment graph.
 func RunSelective(workspace, shipmentID, baseRef string, explicitFiles []string, cumulative bool, baseRunnerCmd string) (*RunResult, error) {
-	return runSelectiveSinceContext(context.Background(), workspace, shipmentID, baseRef, "", explicitFiles, cumulative, baseRunnerCmd, procexec.ExecFixedArgv)
+	return runSelectiveSinceContextWithPolicy(
+		context.Background(), workspace, shipmentID, baseRef, "", explicitFiles, cumulative, baseRunnerCmd,
+		defaultTimeoutPolicy(), procexec.ExecFixedArgv,
+	)
 }
 
 // RunSelectiveSince is like RunSelective, but when sinceRef is non-empty it computes the
 // incremental git diff + untracked files against sinceRef without overwriting g.BaseRef.
 func RunSelectiveSince(workspace, shipmentID, baseRef, sinceRef string, explicitFiles []string, cumulative bool, baseRunnerCmd string) (*RunResult, error) {
-	return runSelectiveSinceContext(context.Background(), workspace, shipmentID, baseRef, sinceRef, explicitFiles, cumulative, baseRunnerCmd, procexec.ExecFixedArgv)
+	return runSelectiveSinceContextWithPolicy(
+		context.Background(), workspace, shipmentID, baseRef, sinceRef, explicitFiles, cumulative, baseRunnerCmd,
+		defaultTimeoutPolicy(), procexec.ExecFixedArgv,
+	)
 }
 
 // RunSelectiveSinceContext is RunSelectiveSince with caller-controlled cancellation.
 // Test commands execute directly through a fixed-argv allowlist; no shell is involved.
 func RunSelectiveSinceContext(ctx context.Context, workspace, shipmentID, baseRef, sinceRef string, explicitFiles []string, cumulative bool, baseRunnerCmd string) (*RunResult, error) {
-	return runSelectiveSinceContext(ctx, workspace, shipmentID, baseRef, sinceRef, explicitFiles, cumulative, baseRunnerCmd, procexec.ExecFixedArgv)
+	return runSelectiveSinceContextWithPolicy(
+		ctx, workspace, shipmentID, baseRef, sinceRef, explicitFiles, cumulative, baseRunnerCmd,
+		defaultTimeoutPolicy(), procexec.ExecFixedArgv,
+	)
 }
 
 func runSelectiveSinceContext(
@@ -1519,6 +1531,21 @@ func runSelectiveSinceContext(
 	explicitFiles []string,
 	cumulative bool,
 	baseRunnerCmd string,
+	run func(context.Context, procexec.ExecSpec) (procexec.ExecResult, error),
+) (*RunResult, error) {
+	return runSelectiveSinceContextWithPolicy(
+		ctx, workspace, shipmentID, baseRef, sinceRef, explicitFiles, cumulative, baseRunnerCmd,
+		defaultTimeoutPolicy(), run,
+	)
+}
+
+func runSelectiveSinceContextWithPolicy(
+	ctx context.Context,
+	workspace, shipmentID, baseRef, sinceRef string,
+	explicitFiles []string,
+	cumulative bool,
+	baseRunnerCmd string,
+	policy timeoutPolicy,
 	run func(context.Context, procexec.ExecSpec) (procexec.ExecResult, error),
 ) (*RunResult, error) {
 	if ctx == nil {
@@ -1577,8 +1604,6 @@ func runSelectiveSinceContext(
 	}
 
 	start := time.Now()
-	runCtx, cancel := context.WithTimeout(ctx, 1800*time.Second)
-	defer cancel()
 	env := gates.SanitizedGitEnv()
 	if ceiling, ok := os.LookupEnv("GIT_CEILING_DIRECTORIES"); ok && ceiling != "" {
 		env = append(env, "GIT_CEILING_DIRECTORIES="+ceiling)
@@ -1594,9 +1619,40 @@ func runSelectiveSinceContext(
 	runAttempt := func(attemptCtx context.Context) (procexec.ExecResult, error) {
 		return run(attemptCtx, execSpec)
 	}
-	execResult, execErr := runAttempt(runCtx)
+	inputs, err := budgetInputsFromHistory(sel.SelectedTests, selectedTargetDurations(g, sel), policy)
+	if err != nil {
+		return nil, fmt.Errorf("execute selective tests: plan timeout budget: %w", err)
+	}
+	plan, err := planBudgets(inputs, policy)
+	if err != nil {
+		return nil, fmt.Errorf("execute selective tests: plan timeout budget: %w", err)
+	}
+	execResult, decision, execErr := runWithBudget(ctx, plan, runAttempt)
 	durMs := float64(time.Since(start).Microseconds()) / 1000.0
+	res.TimeoutDecision = decision
+	res.DurationMs = durMs
 	if execErr != nil {
+		if errors.Is(execErr, ErrTestBudgetExhausted) {
+			res.Executed = true
+			res.Passed = false
+			g.ExecutionLog = append(g.ExecutionLog, RunRecord{
+				Timestamp:       time.Now().UTC().Format(time.RFC3339),
+				TouchedFiles:    sel.TouchedFiles,
+				SelectedTests:   sel.SelectedTests,
+				Command:         sel.Command,
+				DurationMs:      durMs,
+				TimedOut:        true,
+				Completed:       false,
+				TimeoutDecision: boundedTimeoutDecision(decision),
+			})
+			wrapped := fmt.Errorf("execute selective tests: %w", execErr)
+			gp, saveErr := Save(g)
+			if saveErr != nil {
+				return res, errors.Join(wrapped, fmt.Errorf("save timed-out selective test record: %w", saveErr))
+			}
+			res.GraphPath = gp
+			return res, wrapped
+		}
 		return nil, fmt.Errorf("execute selective tests: %w", execErr)
 	}
 	exitCode := execResult.ExitCode
@@ -1620,12 +1676,26 @@ func runSelectiveSinceContext(
 		DurationMs:         durMs,
 		Completed:          true,
 		PackageDurationsMs: packageDurations,
+		TimeoutDecision:    boundedTimeoutDecision(decision),
 	})
 
 	if gp, sErr := Save(g); sErr == nil {
 		res.GraphPath = gp
 	}
 	return res, nil
+}
+
+func boundedTimeoutDecision(decision *TimeoutDecision) *TimeoutDecision {
+	if decision == nil {
+		return nil
+	}
+	clone := *decision
+	clone.BudgetsMs = append([]int64(nil), decision.BudgetsMs...)
+	if len(clone.BudgetsMs) > 8 {
+		clone.BudgetsMs = clone.BudgetsMs[:8]
+	}
+	clone.Attempts = min(max(clone.Attempts, 0), 8)
+	return &clone
 }
 
 func resolveSelectiveRunner(argv []string) ([]string, []string, error) {
