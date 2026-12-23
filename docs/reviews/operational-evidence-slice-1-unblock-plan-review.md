@@ -23,10 +23,9 @@ plan_path: docs/plans/2026-12-21-operational-evidence-slice-1-unblock-plan.md
 plan_revision: 2
 verdict: FAIL
 ---
+# Slice 1 Plan Review - Attempt 2 (revision 2): FAIL
 
 ## Latest Review Summary
-
-# Slice 1 Plan Review - Attempt 2 (revision 2): FAIL
 
 dispatch_mode: multi-agent
 decision: FAIL

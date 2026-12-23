@@ -23,10 +23,9 @@ plan_path: docs/plans/2026-12-21-workflow-operational-evidence-native-producers-
 plan_revision: 2
 verdict: FAIL
 ---
+# Workflow Operational Evidence Native Producers: Plan Review
 
 ## Latest Review Summary
-
-# Workflow Operational Evidence Native Producers: Plan Review
 
 ## Latest Review Summary
 

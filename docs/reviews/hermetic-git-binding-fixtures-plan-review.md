@@ -23,6 +23,7 @@ plan_path: docs/plans/2026-12-21-hermetic-git-binding-fixtures-plan.md
 plan_revision: 2
 verdict: PASS
 ---
+# Hermetic Git Binding Fixtures: Scope Review
 
 ## Latest Review Summary
 
@@ -65,8 +66,6 @@ Hardening and runtime/closure expectations remain satisfied. Before handoff, Sta
 ## Findings
 
 P0 open: 0. P1 open: 0. P2/P3: none. PASS at revision 2 attests the concrete harvested graph and corrects the metadata admission gap without widening the authorized change.
-
-# Hermetic Git Binding Fixtures: Scope Review
 
 ## Authority
 

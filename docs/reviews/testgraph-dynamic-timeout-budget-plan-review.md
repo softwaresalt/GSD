@@ -23,10 +23,9 @@ plan_path: docs/plans/2026-12-22-testgraph-dynamic-timeout-budget-plan.md
 plan_revision: 3
 verdict: PASS
 ---
+# Plan review: testgraph-dynamic-timeout-budget (attempt 2, plan revision 3, targeted delta)
 
 ## Latest Review Summary
-
-# Plan review: testgraph-dynamic-timeout-budget (attempt 2, plan revision 3, targeted delta)
 
 dispatch_mode: multi-agent
 decision: PASS
