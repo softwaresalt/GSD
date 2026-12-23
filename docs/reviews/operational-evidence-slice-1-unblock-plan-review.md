@@ -80,7 +80,7 @@ failed disposition record handling; stash IDs outside the ID grammar; control ch
 
 The lineage budget is spent (`MaxPlanReviewPasses = 2`): two passes recorded, final verdict FAIL with 0 P0 / 4 P1. Stage does **not** harvest, add to shipment 260-S, or revise this plan. Plan revision 2 and this manifest stay immutable as audit history. Any continuation requires an explicit operator decision (for example a further genuinely distinct decomposition with its own scope and lineage); it is not a cap reset.
 
-# Slice 1 Plan Review - Attempt 1 (revision 1): FAIL
+## Slice 1 Plan Review - Attempt 1 (revision 1): FAIL
 
 dispatch_mode: multi-agent
 decision: FAIL

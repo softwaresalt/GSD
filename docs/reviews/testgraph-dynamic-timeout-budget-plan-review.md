@@ -74,7 +74,7 @@ keep `go vet` and lint clean while U4's closure is unused until U5.
 
 No P0 and no P1 remain after attempt 2: the plan may be harvested. No third pass.
 
-# Plan review: testgraph-dynamic-timeout-budget (attempt 1, plan revision 2)
+## Plan review: testgraph-dynamic-timeout-budget (attempt 1, plan revision 2)
 
 dispatch_mode: multi-agent
 decision: FAIL

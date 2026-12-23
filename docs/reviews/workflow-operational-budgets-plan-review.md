@@ -23,6 +23,7 @@ plan_path: docs/plans/2026-12-21-workflow-operational-budgets-plan.md
 plan_revision: 3
 verdict: FAIL
 ---
+# Plan review: workflow-operational-budgets
 
 ## Latest Review Summary
 

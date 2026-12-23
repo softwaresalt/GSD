@@ -90,7 +90,7 @@ plan_graph_digest_sha256: bc4d25bd8482c789a83fa5c9ae053e5bba6bba82481b9c222f6b7f
 
 Attempt 1 of this plan lineage (`workflow-operational-evidence-native-producers`) reviewed plan revision 1 with six independent reviewer personas. Result: P0 open 0, P1 open 10 (consolidated), so the verdict is FAIL. The predecessor lineage `workflow-operational-budgets` (attempt 2 FAIL, 0 P0 / 3 P1) is a separate, immutable record and does not count against this lineage. One targeted second pass (attempt 2) remains; it is the last pass for this lineage and a surviving P1 stops the Stage cycle without harvest.
 
-# Workflow Operational Evidence Native Producers: Plan Review
+## Workflow Operational Evidence Native Producers: Plan Review
 
 ## Authority
 
