@@ -1026,7 +1026,18 @@ func precheckInBranchWorkflowReviewReceipt(
 		}
 		relBacklog = filepath.ToSlash(relBacklog)
 	}
+	var residualBacklogPaths []string
 	for _, rel := range carryForwardPaths {
+		if relBacklog != "" &&
+			(rel == path.Join(relBacklog, "stash.jsonl") ||
+				rel == path.Join(relBacklog, "archive", "stash.jsonl")) {
+			continue
+		}
+		if relBacklog != "" &&
+			(rel == relBacklog || strings.HasPrefix(rel, relBacklog+"/")) {
+			residualBacklogPaths = append(residualBacklogPaths, rel)
+			continue
+		}
 		mode, err := workflowWorkingTreePathModeContext(ctx, workspace, rel)
 		if err != nil {
 			return "", fmt.Errorf("resolve post-anchor path %s: %w", rel, err)
@@ -1034,14 +1045,24 @@ func precheckInBranchWorkflowReviewReceipt(
 		if isWorkflowPureProsePath(roots, rel, mode) {
 			continue
 		}
-		if relBacklog != "" &&
-			(rel == path.Join(relBacklog, "stash.jsonl") ||
-				rel == path.Join(relBacklog, "archive", "stash.jsonl")) {
-			continue
-		}
 		return "", fmt.Errorf(
 			"post-anchor carry-forward path %s is not validated documentation or flake disposition",
 			rel,
+		)
+	}
+	if err := workflowLifecycleCarryForwardCheck(
+		ctx, workspace, relBacklog, anchorSHA, currentHead, residualBacklogPaths,
+	); err != nil {
+		refusedPath := ""
+		var refusal *workflowLifecycleRefusal
+		if errors.As(err, &refusal) {
+			refusedPath = refusal.path
+		} else if len(residualBacklogPaths) > 0 {
+			refusedPath = residualBacklogPaths[0]
+		}
+		return "", fmt.Errorf(
+			"post-anchor carry-forward path %q is not validated documentation or flake disposition: %w",
+			refusedPath, err,
 		)
 	}
 	return currentHead, nil
