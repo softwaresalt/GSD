@@ -41,7 +41,12 @@ func runWithBudget(
 			return result, decision, execErr
 		}
 		if parentErr := parentContextError(ctx); parentErr != nil {
-			return result, decision, fmt.Errorf("execute test attempt under parent: %w", parentErr)
+			wrapped := fmt.Errorf("execute test attempt under parent: %w", parentErr)
+			if errors.Is(execErr, procexec.ErrExecCleanupFailed) {
+				// Keep the cleanup-failure signal: descendants may still be running.
+				wrapped = errors.Join(wrapped, execErr)
+			}
+			return result, decision, wrapped
 		}
 		if !errors.Is(execErr, context.DeadlineExceeded) ||
 			!errors.Is(attemptErr, context.DeadlineExceeded) ||
@@ -82,5 +87,5 @@ func parentContextError(ctx context.Context) error {
 
 func nextBudgetFitsParent(ctx context.Context, budget time.Duration) bool {
 	deadline, ok := ctx.Deadline()
-	return !ok || deadline.Sub(time.Now()) >= budget
+	return !ok || time.Until(deadline) >= budget
 }

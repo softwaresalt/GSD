@@ -243,6 +243,30 @@ func TestBudgetRunnerParentDeadlineSuppressesRetry(t *testing.T) {
 	assertCompleteDecision(t, decision, plan, 1, plan.Budgets[:1], "parent_deadline")
 }
 
+func TestBudgetRunnerParentCancellationKeepsCleanupFailure(t *testing.T) {
+	plan := runnerTestPlan([]time.Duration{time.Second, 2 * time.Second}, 2*time.Second, 2)
+	ctx, cancel := context.WithCancel(context.Background())
+	calls := 0
+	_, _, err := runWithBudget(ctx, plan, func(attempt context.Context) (procexec.ExecResult, error) {
+		calls++
+		cancel()
+		<-attempt.Done()
+		return procexec.ExecResult{}, errors.Join(attempt.Err(), fmt.Errorf("%w: terminate failed", procexec.ErrExecCleanupFailed))
+	})
+	if calls != 1 {
+		t.Fatalf("calls=%d, want 1", calls)
+	}
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("error=%v, want wrapped parent cancellation", err)
+	}
+	if !errors.Is(err, procexec.ErrExecCleanupFailed) {
+		t.Fatalf("error=%v, want the cleanup failure preserved", err)
+	}
+	if errors.Is(err, ErrTestBudgetExhausted) {
+		t.Fatalf("parent cancellation returned budget exhaustion: %v", err)
+	}
+}
+
 func TestBudgetRunnerNeverRetriesAfterCleanupFailure(t *testing.T) {
 	plan := runnerTestPlan([]time.Duration{80 * time.Millisecond, 120 * time.Millisecond}, 120*time.Millisecond, 3)
 	calls := 0
