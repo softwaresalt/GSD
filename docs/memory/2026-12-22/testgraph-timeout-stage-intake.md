@@ -13,6 +13,81 @@ plan_id: "testgraph-dynamic-timeout-budget"
 
 # Testgraph Dynamic-Timeout Prerequisite: Stage Cycle (blocked)
 
+## EXECUTION AMENDMENT (2026-12-23T02:00Z): bootstrap build for the whole 253 series (operator Option 1)
+
+**Finding (source-verified by Stage, read-only).** The plan's "use the existing binary
+until 253.005-T" and the numeric precheck rule's one-time exception cannot work for
+`253.001-T`. `gsd test-graph select --runner '<cmd>'` only supplies a command PREFIX:
+`SelectImpacted` builds `runnerPrefix + " " + strings.Join(selectedTests, " ")`
+(`internal/testgraph/testgraph.go` ~1428; `normalizeBaseRunner` strips only `./...`), and
+selection comes from the changed files (`gsd test-graph select` at `test_graph_cmd.go:155`;
+`gsd workflow task-finish` calls `testgraph.RunSelectiveSinceContext(ctx, ..., nil, false,
+opts.runner)` at `task_finish.go:198`), so a narrower `--runner` leaves all impacted
+packages (24 for the procexec change, matching Ship's measurement). Therefore the existing
+binary (SHA-256 `4c46aff8b77933b7e70786d4d46567e8b3e1a037773cbb09b7aa313d06bd7580`, built
+2026-12-18T17:08Z) with its hard-coded 1800s deadline cannot finish `253.001-T`: this is a
+bootstrapping problem.
+
+**Operator choice: Option 1, bootstrap build, for the whole 253 series.** Ship builds a
+scratch copy under ignored `.gsd/runtime/tmp/bootstrap-src` (`git archive HEAD`, no
+worktree), implements 253.002..005 there, builds `.gsd/runtime/tmp/gsd-bootstrap.exe`, and
+runs each real task's `task-finish` with that binary (the runner's own per-attempt budget
+governs from the start; the circuit-breaker file is unchanged; alignment stays in stash
+`C78FE219`). After `253.005-T` Ship rebuilds `.bin/gsd.exe` once and records the SHA-256,
+then performs the `252.001-T` Option-a bracket (revert, fresh snapshot, re-apply,
+`--since` = the new revert commit; `leaf-r2` not reused).
+**Not chosen:** (a) a patched stopgap binary (it would hard-code a timeout, the antipattern
+the series removes; rejected); (b) a new small prerequisite task (another review cycle;
+the review budget is spent).
+
+**What it supersedes.** Only two execution rules of the reviewed plan: "every earlier task
+uses the existing binary until 253.005-T" and the applicability of the numeric precheck
+(N>14, N/T>0.5, p90>1,200,000 ms) as a stop rule (it no longer applies when the bootstrap
+binary runs `task-finish`; it may still be recorded informationally). The reviewed plan,
+spec, deliberation and manifest are unchanged and stay immutable.
+
+**Consistency with the plan.** Same diffs, same five tasks, same File Budgets and
+verification commands; the real files committed in the real tree must be byte-identical to
+the scratch copy's files for each task; no File Budget change; the bootstrap binary is an
+ignored scratch artifact, never committed or shipped.
+
+**Source check: where the execution fingerprint is compared (read-only; Stage did not run
+anything).** `workflowPrePROSArchToolFingerprintForWorkspaceContext` (`fingerprint.go:61-107`)
+hashes `gsd=` the state of `os.Executable()` plus runner, linter and go tool states and the
+environment. It is compared: (1) `task_finish.go:85` vs `:223`, within one `task-finish`
+run (the same process, so the bootstrap binary is consistent); (2) `task_finish.go:277`
+in `reusableTaskFinishReceipt`, where a task receipt is reused only when its
+`ExecutionFingerprint` matches the current one; a different `gsd` executable means the
+receipt is NOT reused and `task-finish` simply reruns (not a failure); (3) `pre_pr.go:236-247`
+and `:363-373`, before/after comparisons within one pre-PR run, and `pre_pr.go:439-440`,
+where a pre-PR receipt is accepted only if its `OSArchToolFingerprint` equals the current
+one. `ExecutionFingerprint` is not read by any other non-test consumer (grep of
+`internal/` found it only in `task_finish.go` and `receipts.go`), and
+`workflowTaskReceiptFresh` (`lineage.go:1042`) checks passed, shipment, task, owned-paths
+digest and head ancestry, not the fingerprint. Conclusion: task receipts from the bootstrap
+binary should not be rejected by pre-PR or close lineage checks on fingerprint grounds; but
+a pre-PR receipt is bound to the binary that produced it, so Ship must run pre-PR and the
+later close/merge steps with the SAME rebuilt `.bin/gsd.exe` (rebuilding again between them,
+or switching binaries, invalidates the pre-PR receipt). Could not determine: whether
+`gsd=` is a content hash or an executable path/mtime state (`workflowFingerprintToolStateContext`
+was not read), whether any gate outside `internal/workflow` (for example close-bundle or
+Skill-C evidence) reads task-receipt fields beyond these, and whether Go build/test cache
+effects change `runner=`/`go=` states. Ship was already told to verify this empirically and
+stop if a later gate rejects such a receipt.
+
+**Risks and stop conditions.** (1) Copy drift: the scratch copy is `git archive HEAD` at one
+commit; if real HEAD moves (for example Stage or Ship commits) before a task's real commit,
+the copy and real tree can diverge; Ship must diff each task's real files against the
+scratch copy and stop if they differ. (2) Receipt-fingerprint acceptance, above. (3) Scratch
+binary provenance: Ship records `gsd-bootstrap.exe` SHA-256, the source commit and the build
+command in its report (reproducible from `git archive HEAD`). (4) Go module/build cache
+effects: the bootstrap build and test runs share the user cache with the real tree; do not
+trust cached results across differing sources (use `-count=1`; mind the cache when
+interpreting selective results). Stop and report if: any later gate rejects a
+bootstrap-binary receipt; the copy and real files differ; a task's typed
+`test budget exhausted:` outcome appears; or any task needs a File Budget change. Stash
+`CC970366` is NOT archived (decision pending).
+
 ## Status update 5 (2026-12-22T23:10Z): attempt 2 recorded PASS; harvested into 260-S
 
 Attempt 2 recorded: PASS, plan_revision 3, 0 P0 / 0 P1 (manifest latest_attempt 2).
