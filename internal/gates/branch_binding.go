@@ -150,10 +150,6 @@ func loadShipmentBranchBinding(workspace, shipmentID string) (*string, error) {
 // branch (delete the record to unbind). Concurrent binders are not coordinated: a workspace
 // holds one branch at a time, so one operator binds a shipment once.
 func BindShipmentBranch(workspace, shipmentID, branch string) (BindOutcome, error) {
-	return bindShipmentBranch(workspace, shipmentID, branch, insideGitCandidate)
-}
-
-func bindShipmentBranch(workspace, shipmentID, branch string, candidate func(string) (bool, error)) (BindOutcome, error) {
 	state, found, err := LoadShipmentBranchState(workspace, shipmentID)
 	if err != nil {
 		return "", fmt.Errorf("%s: %w", TokenShipmentRecordUnreadable, err)
@@ -181,7 +177,7 @@ func bindShipmentBranch(workspace, shipmentID, branch string, candidate func(str
 		return BindUnchanged, nil
 	}
 	path := ShipmentBranchBindingPath(workspace, shipmentID)
-	if err := requireBindingIgnored(workspace, path, candidate); err != nil {
+	if err := requireBindingIgnored(workspace, path); err != nil {
 		return "", err
 	}
 	if err := prepareBindingDir(workspace, filepath.Dir(path)); err != nil {
@@ -196,8 +192,8 @@ func bindShipmentBranch(workspace, shipmentID, branch string, candidate func(str
 // requireBindingIgnored refuses to create a binding that git would treat as committable work.
 // Only a confirmed non-repository (no .git entry above the workspace) is exempt; any other git
 // failure is propagated with git's diagnostic, never treated as "ignored".
-func requireBindingIgnored(workspace, path string, candidate func(string) (bool, error)) error {
-	inRepo, err := candidate(workspace)
+func requireBindingIgnored(workspace, path string) error {
+	inRepo, err := insideGitCandidate(workspace)
 	if err != nil {
 		return err
 	}

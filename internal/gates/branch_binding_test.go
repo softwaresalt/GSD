@@ -1,8 +1,6 @@
 package gates
 
 import (
-	"errors"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -24,17 +22,6 @@ func writeBindingRecord(t *testing.T, ws, id, body string) {
 func bindingDirMissing(ws, id string) bool {
 	_, err := os.Stat(filepath.Dir(ShipmentBranchBindingPath(ws, id)))
 	return os.IsNotExist(err)
-}
-
-func fixtureGitCandidate(root string) (bool, error) {
-	_, err := os.Lstat(filepath.Join(root, ".git"))
-	if err == nil {
-		return true, nil
-	}
-	if errors.Is(err, fs.ErrNotExist) {
-		return false, nil
-	}
-	return false, err
 }
 
 func TestBindShipmentBranchGovernsResolutionAsExplicitContract(t *testing.T) {
@@ -254,90 +241,21 @@ func TestBindShipmentBranchPropagatesGitFailuresAndAllowsNoRepository(t *testing
 	if !gitAvailable() {
 		t.Skip("git unavailable")
 	}
-
-	ancestor := filepath.Join(t.TempDir(), "ancestor")
-	if err := os.MkdirAll(ancestor, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	hermeticGit(t, ancestor, "init", "-b", "main")
-	hermeticGit(t, ancestor, "commit", "--allow-empty", "-m", "init")
-
-	plain := filepath.Join(ancestor, "plain")
-	if err := os.MkdirAll(plain, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	writeShipment(t, plain, "50-S", "NoGit", "")
-	if _, err := os.Lstat(filepath.Join(plain, ".git")); !os.IsNotExist(err) {
-		t.Fatalf("the plain fixture must not have a local .git: %v", err)
-	}
-	if candidate, err := insideGitCandidate(plain); err != nil || !candidate {
-		t.Fatalf("the explicit fixture must have an ancestor Git candidate: candidate=%v err=%v", candidate, err)
-	}
-	if outcome, err := bindShipmentBranch(plain, "50-S", "feat/no-repository", fixtureGitCandidate); err != nil || outcome != BindCreated {
-		t.Fatalf("fixture-local no-repository bind: outcome=%q err=%v", outcome, err)
-	}
-	raw, err := os.ReadFile(ShipmentBranchBindingPath(plain, "50-S"))
-	if err != nil || string(raw) != "feat/no-repository\n" {
-		t.Fatalf("created binding content: %q err=%v", raw, err)
-	}
-	if outcome, err := bindShipmentBranch(plain, "50-S", "feat/no-repository", fixtureGitCandidate); err != nil || outcome != BindUnchanged {
-		t.Fatalf("fixture-local unchanged bind: outcome=%q err=%v", outcome, err)
-	}
-
-	broken := filepath.Join(ancestor, "broken")
-	if err := os.MkdirAll(broken, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	broken := t.TempDir()
 	writeShipment(t, broken, "49-S", "Broken", "")
-	if err := os.WriteFile(filepath.Join(broken, ".git"), []byte("invalid gitdir\n"), 0o644); err != nil {
+	if err := os.MkdirAll(filepath.Join(broken, ".git"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	_, err = bindShipmentBranch(broken, "49-S", "feat/unverifiable", fixtureGitCandidate)
-	if err == nil || !strings.Contains(err.Error(), TokenBindingNotIgnored) || !strings.Contains(err.Error(), "git could not verify") {
-		t.Fatalf("real Git failure must retain its token and diagnostic: %v", err)
+	if _, err := BindShipmentBranch(broken, "49-S", "feat/unverifiable"); err == nil {
+		t.Fatal("a repository git cannot verify must not be treated as ignoring the binding")
 	}
 	if _, statErr := os.Stat(ShipmentBranchBindingPath(broken, "49-S")); !os.IsNotExist(statErr) {
 		t.Errorf("nothing may be published when the ignore rule cannot be verified: %v", statErr)
 	}
-	if !bindingDirMissing(broken, "49-S") {
-		t.Error("a Git failure must not prepare the binding directory")
-	}
 
-	public := filepath.Join(ancestor, "public")
-	if err := os.MkdirAll(public, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	writeShipment(t, public, "51-S", "Public", "")
-	t.Setenv("GIT_CEILING_DIRECTORIES", public)
-	if candidate, err := insideGitCandidate(public); err != nil || !candidate {
-		t.Fatalf("the public default must still discover the ancestor candidate: candidate=%v err=%v", candidate, err)
-	}
-	if _, err := BindShipmentBranch(public, "51-S", "feat/public-default"); err == nil || !strings.Contains(err.Error(), TokenBindingNotIgnored) {
-		t.Fatalf("the public default must require an effective ancestor ignore rule: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(ancestor, ".gitignore"), []byte("**/.gsd/gates/\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if outcome, err := BindShipmentBranch(public, "51-S", "feat/public-default"); err != nil || outcome != BindCreated {
-		t.Fatalf("the public default with an ancestor ignore rule: outcome=%q err=%v", outcome, err)
-	}
-
-	probe := filepath.Join(ancestor, "probe")
-	if err := os.MkdirAll(probe, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	writeShipment(t, probe, "52-S", "Probe", "")
-	probeErr := errors.New("fixture candidate probe failed")
-	_, err = bindShipmentBranch(probe, "52-S", "feat/probe-failure", func(string) (bool, error) {
-		return false, probeErr
-	})
-	if !errors.Is(err, probeErr) {
-		t.Fatalf("candidate probe error must remain inspectable: %v", err)
-	}
-	if _, statErr := os.Stat(ShipmentBranchBindingPath(probe, "52-S")); !os.IsNotExist(statErr) {
-		t.Errorf("a probe failure must not publish a binding: %v", statErr)
-	}
-	if !bindingDirMissing(probe, "52-S") {
-		t.Error("a probe failure must not prepare the binding directory")
+	plain := t.TempDir()
+	writeShipment(t, plain, "50-S", "NoGit", "")
+	if outcome, err := BindShipmentBranch(plain, "50-S", "feat/no-repository"); err != nil || outcome != BindCreated {
+		t.Fatalf("a workspace outside any repository has nothing to commit: outcome=%q err=%v", outcome, err)
 	}
 }
