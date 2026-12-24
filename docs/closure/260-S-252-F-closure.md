@@ -93,8 +93,9 @@ changes only `internal/workflow/lineage.go` and `internal/workflow/lineage_membe
 - **Bootstrap build.** The 253 tasks were verified with a scratch-built `gsd` binary because the pre-fix binary's
   1800-second deadline could not run the 24-package selection. Pre-PR lineage accepted the bootstrap-binary and
   rebuilt-binary task receipts.
-- **Hosted CI.** Green at `c0d9987` and at `e8db4e0` (nine of nine checks). The earlier `c8c89bf` run failed on the
-  `markdownlint` job (and the aggregate `ci gate` that depends on it), fixed by Stage in `c0d9987`.
+- **Hosted CI.** Green at `c0d9987`, at `e8db4e0` and at the closure commit `50d8bf0` (nine of nine checks each). The
+  earlier `c8c89bf` run failed on the `markdownlint` job (and the aggregate `ci gate` that depends on it), fixed by
+  Stage in `c0d9987`.
 
 ## Deviations
 
@@ -115,17 +116,21 @@ changes only `internal/workflow/lineage.go` and `internal/workflow/lineage_membe
   (single H1) and the operator's deletion of `.github/github-app.yml` were also one-time exceptions.
 - **Held scratch files.** `testgraph-attempt1.md` and `testgraph-attempt2.md` stay under
   `.gsd/runtime/scratch/held/review-scratch/` and are not part of the shipment.
-- **Mid-flight additions.** The `253` prerequisite series (`8327301`) and the `254` series (Stage commits `2b9c167`,
-  `628b0e0`, `3eb0492`, `ae98393`) were added to the shipment manifest after Ship started; Stage committed the
-  membership before any code.
+- **Mid-flight additions.** Both series were added to the shipment manifest after Ship started, but with different
+  ordering. The `254` series was amended in before any implementation: Stage committed its membership (`628b0e0`)
+  before Ship's first code commit (`e6ed7b8`), and its other Stage commits are `2b9c167`, `3eb0492` and `ae98393`. The
+  `253` prerequisite series was amended in late: its membership landed in Ship's lifecycle commit `8327301`, after its
+  code and review-fix commits (`b6a7eae`..`96245c7`, `f7f4afb`, `af3b5c0`, `c09c819`, `d40bd43`), so at the original
+  anchor `d40bd43` the manifest listed only `252-F` and `252.001-T`. That retrospective membership is exactly the
+  close-gate defect fixed by the `254` series; it is not prior authorization.
 - **Review routing.** `distinct_model_routes: 3` records declared agent routing, not runtime attestation.
 
 ## Pre-deploy and rollout path
 
 The release path is merge-only. No deployment, migration, service process or data transition is part of this shipment.
-Before merge: push the closure commit, wait for hosted CI on the new head, promote the pull request from Draft, pass
-the P-014 readiness and P-018 Copilot completion gates for the current head, and merge with a merge commit (P-009). No
-post-merge git commit is permitted in combined mode.
+Before merge: wait for green hosted CI on the head to be merged (each push re-arms it), pass the P-014 readiness and
+P-018 Copilot completion gates for that head, and merge with a merge commit (P-009). The pull request was promoted from
+Draft after the closure commit. No post-merge git commit is permitted in combined mode.
 
 ## Healthy, failure, and monitoring signals
 
@@ -170,17 +175,24 @@ deferred, and this record does not claim it ran.
 
 Outcome: `AUDIT_FINDINGS_RESOLVED`.
 
-The audit (all ten categories of `.github/instructions/shipment-documentation-audit.instructions.md`) applied directly by
-Ship to this record, the close evidence record and the pull request body, reading the committed branch tree at observed
-code revision `9dcefbeecbf313ed5b4eacae6fce487e1af4e00d` (the evidence cites no revision after the lifecycle-only
-descendant `e8db4e085e3a4c81cab69c0014499aecb580d8ad`). Every cited commit resolved to the stated subject, the cited
+The audit (all ten categories of `.github/instructions/shipment-documentation-audit.instructions.md`) was applied
+directly by Ship to this record, the close evidence record and the pull request body. This record and the evidence JSON
+were first committed in `50d8bf0`; the audit read them as the candidate files (their SHA-256 values were re-verified
+unchanged when they were staged for that commit), so the audited closure tree is the tree of `50d8bf0`, with
+`9dcefbeecbf313ed5b4eacae6fce487e1af4e00d` as the observed code revision and anchor, and
+`e8db4e085e3a4c81cab69c0014499aecb580d8ad` as that anchor's lifecycle-only CI-proof descendant. The later Stage-only
+commit `a694cb1` (resolution of checkpoint `20261223-015028` and a stash entry) came after this audit and was not part
+of it. A bounded delta re-audit of the wording corrections made for the Copilot review of pull request `#149` was
+applied to the candidate before it was committed. Every cited commit resolved to the stated subject, the cited
 stash identifiers exist as active stash entries, and the status values (`READY_WITH_CONDITIONS`, `degraded`, `cascade`,
 `in_branch_closed`) agree across frontmatter, headings and prose. Three in-scope findings were fixed in the candidate
 before it was committed: the manifest count wording (now "eleven manifest items (three features and eight tasks)"), a
-stale "planned" delta re-audit sentence, and an imprecise description of the earlier `c8c89bf` CI failure. Advisory
-notes, kept in the pull request notes with no stash write: several evidence pointers name machine-local files under the
-git-ignored `.gsd/runtime/` tree (the review receipt, the pre-PR receipt and the held stale evidence record) that are
-not on the committed tree, and the shipment's merge-time lease release cannot be recorded in this immutable record.
+stale "planned" delta re-audit sentence, and an imprecise description of the earlier `c8c89bf` CI failure. Two further
+findings from the Copilot review of `50d8bf0` were corrected afterwards: the late-versus-early manifest-membership
+chronology for the `253` and `254` series, and the tree this audit is bound to. Advisory notes, kept in the pull
+request notes with no stash write: several evidence pointers name machine-local files under the git-ignored
+`.gsd/runtime/` tree (the review receipt, the pre-PR receipt and the held stale evidence record) that are not on the
+committed tree, and the shipment's merge-time lease release cannot be recorded in this immutable record.
 
 ## Follow-ups
 
@@ -225,7 +237,8 @@ These disclosures remain open outside the shipment and do not clear or alter the
 `READY_WITH_CONDITIONS`. Build, lint, targeted and full-package tests, local pre-PR and `ship verify` at `e8db4e0`,
 hosted CI at the code anchor's lifecycle-only descendant, close-bundle verification (cascade, postcondition `pass`),
 the P-020 read-only preflight, documentation audit and local review passed. The following remain open and are
-deliberately not listed as satisfied conditions: pushing this closure record and obtaining green hosted CI on the new
-head; the P-014 readiness record and the P-018 Copilot completion gate for the current head; the P-020 compaction,
+deliberately not listed as satisfied conditions: green hosted CI on the head to be merged; the P-014 readiness record
+and the P-018 Copilot completion gate for that head (the Copilot review of `50d8bf0` left findings that Stage and the
+operator are dispositioning); the P-020 compaction,
 which is deferred (`compaction_status: degraded`); and the merge-commit path (P-009) followed by the merge-time lease
 release.
