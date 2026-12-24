@@ -188,6 +188,62 @@ func TestCloseReceiptMembershipEmptyRefKeepsLegacyBehavior(t *testing.T) {
 	assertWorkflowMembershipError(t, err, "outside the shipment File Budget")
 }
 
+func TestCloseReceiptMembershipRejectsTaskRecordAuthoredByAnchor(t *testing.T) {
+	// A HEAD-only member whose record the anchor commit itself created or
+	// changed must not contribute its File Budget: the anchor would
+	// authorize its own delta.
+	for _, tc := range []struct {
+		name     string
+		baseline map[string]string
+		writes   map[string]string
+	}{
+		{
+			name:     "created-by-anchor",
+			baseline: map[string]string{},
+			writes: map[string]string{
+				".backlogit/queue/254.009-T.md": workflowMembershipTask(
+					"254.009-T", "queued", "internal/self_authorized.go", ".backlogit/queue/254.009-T.md",
+				),
+			},
+		},
+		{
+			name: "budget-widened-by-anchor",
+			baseline: map[string]string{
+				".backlogit/queue/254.009-T.md": workflowMembershipTask(
+					"254.009-T", "queued", "internal/planned.go", ".backlogit/queue/254.009-T.md",
+				),
+			},
+			writes: map[string]string{
+				".backlogit/queue/254.009-T.md": workflowMembershipTask(
+					"254.009-T", "queued", "internal/planned.go", ".backlogit/queue/254.009-T.md", "internal/self_authorized.go",
+				),
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			baseline := map[string]string{
+				".backlogit/queue/254.000-T.md": workflowMembershipTask(
+					"254.000-T", "active", "internal/base.go",
+				),
+			}
+			for rel, content := range tc.baseline {
+				baseline[rel] = content
+			}
+			f := newWorkflowCloseReceiptMembershipFixtureWithAnchorWrites(
+				t,
+				[]string{"254-F", "254.000-T"},
+				baseline,
+				tc.writes,
+				"internal/self_authorized.go",
+			)
+			f.commitHead(t, []string{"254-F", "254.000-T", "254.009-T"}, nil)
+
+			err := f.validate(t, f.head)
+			assertWorkflowMembershipError(t, err, "outside the shipment File Budget")
+		})
+	}
+}
+
 func TestCloseReceiptMembershipRequiresTaskMember(t *testing.T) {
 	f := newWorkflowCloseReceiptMembershipFixture(
 		t,
@@ -245,6 +301,22 @@ func newWorkflowCloseReceiptMembershipFixture(
 	changedPath string,
 ) *workflowCloseReceiptMembershipFixture {
 	t.Helper()
+	return newWorkflowCloseReceiptMembershipFixtureWithAnchorWrites(
+		t, anchorMembers, anchorRecords, nil, changedPath,
+	)
+}
+
+// newWorkflowCloseReceiptMembershipFixtureWithAnchorWrites is the fixture
+// builder where the anchor commit itself may also write backlog records
+// (anchorWrites), modelling an anchor that authors or edits a task record.
+func newWorkflowCloseReceiptMembershipFixtureWithAnchorWrites(
+	t *testing.T,
+	anchorMembers []string,
+	anchorRecords map[string]string,
+	anchorWrites map[string]string,
+	changedPath string,
+) *workflowCloseReceiptMembershipFixture {
+	t.Helper()
 	workspace := t.TempDir()
 	mustWorkflowGit(t, workspace, "init", "-q")
 	mustWorkflowGit(t, workspace, "config", "user.email", "test@example.com")
@@ -260,6 +332,10 @@ func newWorkflowCloseReceiptMembershipFixture(
 
 	writeWorkflowHarnessFile(t, workspace, changedPath, "package membership\n\nconst After = true\n")
 	mustWorkflowGit(t, workspace, "add", changedPath)
+	for rel, content := range anchorWrites {
+		writeWorkflowHarnessFile(t, workspace, rel, content)
+		mustWorkflowGit(t, workspace, "add", rel)
+	}
 	mustWorkflowGit(t, workspace, "commit", "-qm", "immutable code anchor")
 	anchor := mustWorkflowGit(t, workspace, "rev-parse", "HEAD")
 	return &workflowCloseReceiptMembershipFixture{

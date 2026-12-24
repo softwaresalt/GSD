@@ -1481,6 +1481,18 @@ func workflowShipmentHistoricalOwnedPathUnion(
 			continue
 		}
 		if !anchorMember {
+			// The anchor commit must not author or change the record that
+			// would authorize its own delta: the record has to exist, unchanged,
+			// at the anchor's parent (before the code).
+			parentFound, _, parentRaw, err := workflowHistoricalTaskRecord(
+				ctx, workspace, relBacklog, memberID, commit+"^", true,
+			)
+			if err != nil {
+				return nil, fmt.Errorf("read manifest task %s at the parent of %s: %w", memberID, commit, err)
+			}
+			if !parentFound || !bytes.Equal(parentRaw, raw) {
+				continue
+			}
 			frontmatter, err := workflowMarkdownFrontmatter(raw)
 			if err != nil {
 				return nil, fmt.Errorf("parse manifest task %s at %s: %w", memberID, commit, err)
