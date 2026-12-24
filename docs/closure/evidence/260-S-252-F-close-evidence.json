@@ -1,0 +1,930 @@
+{
+  "captured_at": "2026-12-24T02:24:06.070857Z",
+  "classifier_verdict": "CASCADE",
+  "closure_mode": "in_branch",
+  "completed_at": "2026-12-24T02:29:09.289983Z",
+  "engine_verdict": "VERIFIED",
+  "feature_id": "252-F",
+  "invocation": {
+    "duration_ms": 284456.47,
+    "exit_code": 0,
+    "finished_at": "2026-12-24T02:28:50.602549Z",
+    "started_at": "2026-12-24T02:24:06.141167Z",
+    "stderr_truncated": false,
+    "stdout_truncated": false,
+    "timed_out": false
+  },
+  "last_code_affecting_head": "9dcefbeecbf313ed5b4eacae6fce487e1af4e00d",
+  "merge_commit_sha": null,
+  "mutation_state": "completed",
+  "phase": "post_close",
+  "post_close": {
+    "bundle": {
+      "command_duration_ms": 284456.47,
+      "command_executed": [
+        "C:\\Source\\GitHub\\GSD\\.bin\\backlogit.exe",
+        "shipment",
+        "ship",
+        "260-S",
+        "--sha",
+        "9dcefbeecbf313ed5b4eacae6fce487e1af4e00d",
+        "--message",
+        "[REDACTED_MESSAGE]",
+        "--author",
+        "software.salt@gmail.com",
+        "--no-update-check"
+      ],
+      "command_exit_code": 0,
+      "command_stderr_snippet": "time=2026-12-23T18:24:06.291-08:00 level=INFO msg=\"shipment command invoked\" operation=shipment-ship shipment_id=260-S\ntime=2026-12-23T18:24:06.295-08:00 level=INFO msg=\"INFO config loaded package=config workspace=C:\\\\Source\\\\GitHub\\\\GSD\\\\.backlogit\"\ntime=2026-12-23T18:24:06.317-08:00 level=INFO msg=\"workspace initialized\" storage_root=C:\\Source\\GitHub\\GSD\\.backlogit auto_recover=true duration_ms=25\nvalidating member 1/11: 252-F (skipped: not a task or subtask member)\nvalidating member 2/11: 252.001-T\nvalidating member 3/11: 253-F (skipped: not a task or subtask member)\nvalidating member 4/11: 253.001-T\nvalidating member 5/11: 253.002-T\nvalidating member 6/11: 253.003-T\nvalidating member 7/11: 253.004-T\nvalidating member 8/11: 253.005-T\nvalidating member 9/11: 254-F (skipped: not a task or subtask member)\nvalidating member 10/11: 254.001-T\nvalidating member 11/11: 254.002-T\nvalidating member 1/11: 252-F (skipped: not a task or subtask member)\nvalidating member 2/11: 252.001-T\nvalidating member 3/11: 253-F (skipped: not a task or subtask member)\nvalidating member 4/11: 253.001-T\nvalidating member 5/11: 253.002-T\nvalidating member 6/11: 253.003-T\nvalidating member 7/11: 253.004-T\nvalidating member 8/11: 253.005-T\nvalidating member 9/11: 254-F (skipped: not a task or subtask member)\nvalidating member 10/11: 254.001-T\nvalidating member 11/11: 254.002-T\ntime=2026-12-23T18:25:11.147-08:00 level=INFO msg=\"shipment status changed\" shipment_id=260-S new_status=shipped\ntime=2026-12-23T18:25:11.166-08:00 level=INFO msg=\"index may be stale after mutation\" item_id=260-S artifact_type=shipment\ntime=2026-12-23T18:26:22.419-08:00 level=INFO msg=\"index may be stale after mutation\" item_id=252.001-T artifact_type=task\ntime=2026-12-23T18:26:33.204-08:00 level=INFO msg=\"index may be stale after mutation\" item_id=253.001-T artifact_type=task\ntime=2026-12-23T18:26:44.133-08:00 level=INFO msg=\"index may be stale after mutation\" item_id=253.002-T artifact_type=task\ntime=2026-12-23T18:26:56.809-08:00 level=INFO msg=\"index may be stale after mutation\" item_id=253.003-T artifact_type=task\ntime=2026-12-23T18:27:08.664-08:00 level=INFO msg=\"index may be stale after mutation\" item_id=253.004-T artifact_type=task\ntime=2026-12-23T18:27:20.561-08:00 level=INFO msg=\"index may be stale after mutation\" item_id=253.005-T artifact_type=task\ntime=2026-12-23T18:27:31.559-08:00 level=INFO msg=\"index may be stale after mutation\" item_id=254.001-T artifact_type=task\ntime=2026-12-23T18:27:42.691-08:00 level=INFO msg=\"index may be stale after mutation\" item_id=254.002-T artifact_type=task\ntime=2026-12-23T18:27:53.226-08:00 level=INFO msg=\"index may be stale after mutation\" item_id=252-F artifact_type=feature\ntime=2026-12-23T18:28:04.068-08:00 level=INFO msg=\"index may be stale after mutation\" item_id=253-F artifact_type=feature\ntime=2026-12-23T18:28:15.074-08:00 level=INFO msg=\"index may be stale after mutation\" item_id=254-F artifact_type=feature\ntime=2026-12-23T18:28:27.543-08:00 level=INFO msg=\"index may be stale after mutation\" item_id=260-S artifact_type=shipment\ntime=2026-12-23T18:28:27.594-08:00 level=INFO msg=\"index may be stale after mutation\" item_id=260-S artifact_type=shipment",
+      "command_timed_out": false,
+      "deliberation_plan": {
+        "applied_count": 0,
+        "dry_run": true,
+        "entries": [
+          {
+            "action": "retained",
+            "archived_status": null,
+            "current_status": "queued",
+            "deliberation_id": "048-DL",
+            "file_path": "C:\\Source\\GitHub\\GSD\\.backlogit\\queue\\048-DL.md",
+            "link_sources": [
+              "description"
+            ],
+            "linked_via_items": [
+              "252-F",
+              "252.001-T"
+            ],
+            "location": "queue",
+            "outcome": "retained_description_mention",
+            "reason": "Deliberation '048-DL' is only mentioned in description/references ([description]), not linked via source_deliberation_id; retained.",
+            "reason_code": "retained_description_mention",
+            "target_status": "Harvested"
+          }
+        ],
+        "missing_count": 0,
+        "noop_count": 0,
+        "schema_version": "1.0.0",
+        "shipment_id": "260-S"
+      },
+      "engine_simulation": {
+        "archive_resident_done": [
+          "252.001-T",
+          "253-F",
+          "253.001-T",
+          "253.002-T",
+          "253.003-T",
+          "253.004-T",
+          "253.005-T",
+          "254-F",
+          "254.001-T",
+          "254.002-T"
+        ],
+        "expanded_children_checked": [],
+        "ignored_dependency_links": [
+          "252.001-T -\u003e 253.005-T",
+          "253.002-T -\u003e 253.001-T",
+          "253.003-T -\u003e 253.002-T",
+          "253.004-T -\u003e 253.003-T",
+          "253.005-T -\u003e 253.004-T",
+          "254.002-T -\u003e 254.001-T"
+        ],
+        "inert_already_archived": [],
+        "inert_non_cascade_status": [
+          "252-F"
+        ],
+        "shipment_id": "260-S",
+        "would_mutate_items": [
+          "252.001-T",
+          "253-F",
+          "253.001-T",
+          "253.002-T",
+          "253.003-T",
+          "253.004-T",
+          "253.005-T",
+          "254-F",
+          "254.001-T",
+          "254.002-T"
+        ]
+      },
+      "failure_diagnosis_code": "NONE",
+      "member_mutations_detected": [],
+      "passed": true,
+      "post_deliberation_snapshots": [
+        {
+          "archived_status": null,
+          "item_id": "048-DL",
+          "location": "queue",
+          "sha256": "28a71a81f58c7a28966e506bd7f6cfa09bf2670fd012deeeb3c49d3d7f7c1d74",
+          "status": "queued"
+        }
+      ],
+      "post_member_snapshots": [
+        {
+          "archived_status": "done",
+          "item_id": "252-F",
+          "location": "archive",
+          "sha256": "8d1c2d7d4c63050791a7cad2eea97798ec3cbe95c207fcd7cade31a0be89a765",
+          "status": "archived"
+        },
+        {
+          "archived_status": "done",
+          "item_id": "252.001-T",
+          "location": "archive",
+          "sha256": "f9be4ee8386f6136ba8cad4319a03b535cb1d619e46eaae5145ea4ec142cda84",
+          "status": "archived"
+        },
+        {
+          "archived_status": "done",
+          "item_id": "253-F",
+          "location": "archive",
+          "sha256": "78e18f344676a1b0cad36a7b9a6ef50a3d2f9ba599c2fa5819676ab90651b698",
+          "status": "archived"
+        },
+        {
+          "archived_status": "done",
+          "item_id": "253.001-T",
+          "location": "archive",
+          "sha256": "145acfb5b1c013d78dd3cbbbd85bbaab51077196ea59117926b6d1496a9f785f",
+          "status": "archived"
+        },
+        {
+          "archived_status": "done",
+          "item_id": "253.002-T",
+          "location": "archive",
+          "sha256": "8438b4a14e5f6f5fd70b8d69919190a66a2ef7ceb386fbf7db675dec168fd16f",
+          "status": "archived"
+        },
+        {
+          "archived_status": "done",
+          "item_id": "253.003-T",
+          "location": "archive",
+          "sha256": "1b08c463ac05ee8db7d487765933abad7a6fbea7da516fc65e9394d2651e057f",
+          "status": "archived"
+        },
+        {
+          "archived_status": "done",
+          "item_id": "253.004-T",
+          "location": "archive",
+          "sha256": "caf212e4f0ac1b7af29404b42857a36e9ad7493c961a48b6f48a50e2523d49cb",
+          "status": "archived"
+        },
+        {
+          "archived_status": "done",
+          "item_id": "253.005-T",
+          "location": "archive",
+          "sha256": "d4223206bf124d491c66f634d17bae44a798fa777edf2edfb8c6f7f56bc87e63",
+          "status": "archived"
+        },
+        {
+          "archived_status": "done",
+          "item_id": "254-F",
+          "location": "archive",
+          "sha256": "f13deafb2244c72bf5b384ffecb233effeb3688ca377ad38a926ca4b10434a86",
+          "status": "archived"
+        },
+        {
+          "archived_status": "done",
+          "item_id": "254.001-T",
+          "location": "archive",
+          "sha256": "617654aa9b5c9c91f1acec7226e00e67985c78ba3f150cdddd4f6981d8069845",
+          "status": "archived"
+        },
+        {
+          "archived_status": "done",
+          "item_id": "254.002-T",
+          "location": "archive",
+          "sha256": "e5c3d7d0d2b73d78ce361dbb1960c066ddf1e3e5113ca8d8ad088ea19fa27584",
+          "status": "archived"
+        }
+      ],
+      "post_out_of_manifest_snapshots": [],
+      "post_shipment_archived_status": "shipped",
+      "post_shipment_location": "archive",
+      "post_shipment_sha256": "02e1b1756fbdbc7500a26ce512949d14e39e990781b28317b111b8ea879426e8",
+      "post_shipment_status": "archived",
+      "pre_classification": {
+        "all_reason_codes": [
+          "ELIGIBLE_CASCADE_SHIP"
+        ],
+        "diagnostics": [],
+        "eligible_for_cascade_ship": true,
+        "linked_deliberation_ids": [
+          "048-DL"
+        ],
+        "manifest_item_ids": [
+          "252-F",
+          "252.001-T",
+          "253-F",
+          "253.001-T",
+          "253.002-T",
+          "253.003-T",
+          "253.004-T",
+          "253.005-T",
+          "254-F",
+          "254.001-T",
+          "254.002-T"
+        ],
+        "members": [
+          {
+            "archived_status": null,
+            "artifact_type": "feature",
+            "blocking_reasons": [],
+            "children": [],
+            "engine_inert": true,
+            "item_id": "252-F",
+            "location": "queue",
+            "parent_id": null,
+            "status": "active"
+          },
+          {
+            "archived_status": null,
+            "artifact_type": "task",
+            "blocking_reasons": [],
+            "children": [],
+            "engine_inert": true,
+            "item_id": "252.001-T",
+            "location": "archive",
+            "parent_id": "252-F",
+            "status": "done"
+          },
+          {
+            "archived_status": null,
+            "artifact_type": "feature",
+            "blocking_reasons": [],
+            "children": [],
+            "engine_inert": true,
+            "item_id": "253-F",
+            "location": "archive",
+            "parent_id": null,
+            "status": "done"
+          },
+          {
+            "archived_status": null,
+            "artifact_type": "task",
+            "blocking_reasons": [],
+            "children": [],
+            "engine_inert": true,
+            "item_id": "253.001-T",
+            "location": "archive",
+            "parent_id": "253-F",
+            "status": "done"
+          },
+          {
+            "archived_status": null,
+            "artifact_type": "task",
+            "blocking_reasons": [],
+            "children": [],
+            "engine_inert": true,
+            "item_id": "253.002-T",
+            "location": "archive",
+            "parent_id": "253-F",
+            "status": "done"
+          },
+          {
+            "archived_status": null,
+            "artifact_type": "task",
+            "blocking_reasons": [],
+            "children": [],
+            "engine_inert": true,
+            "item_id": "253.003-T",
+            "location": "archive",
+            "parent_id": "253-F",
+            "status": "done"
+          },
+          {
+            "archived_status": null,
+            "artifact_type": "task",
+            "blocking_reasons": [],
+            "children": [],
+            "engine_inert": true,
+            "item_id": "253.004-T",
+            "location": "archive",
+            "parent_id": "253-F",
+            "status": "done"
+          },
+          {
+            "archived_status": null,
+            "artifact_type": "task",
+            "blocking_reasons": [],
+            "children": [],
+            "engine_inert": true,
+            "item_id": "253.005-T",
+            "location": "archive",
+            "parent_id": "253-F",
+            "status": "done"
+          },
+          {
+            "archived_status": null,
+            "artifact_type": "feature",
+            "blocking_reasons": [],
+            "children": [],
+            "engine_inert": true,
+            "item_id": "254-F",
+            "location": "archive",
+            "parent_id": null,
+            "status": "done"
+          },
+          {
+            "archived_status": null,
+            "artifact_type": "task",
+            "blocking_reasons": [],
+            "children": [],
+            "engine_inert": true,
+            "item_id": "254.001-T",
+            "location": "archive",
+            "parent_id": "254-F",
+            "status": "done"
+          },
+          {
+            "archived_status": null,
+            "artifact_type": "task",
+            "blocking_reasons": [],
+            "children": [],
+            "engine_inert": true,
+            "item_id": "254.002-T",
+            "location": "archive",
+            "parent_id": "254-F",
+            "status": "done"
+          }
+        ],
+        "out_of_manifest_descendant_ids": [],
+        "qualifying_feature_ids": [
+          "252-F",
+          "253-F",
+          "254-F"
+        ],
+        "reason_code": "ELIGIBLE_CASCADE_SHIP",
+        "recommended_closure_path": "cascade_ship_shipment",
+        "schema_version": "1.0.0",
+        "shipment_archived_status": null,
+        "shipment_id": "260-S",
+        "shipment_location": "queue",
+        "shipment_status": "active",
+        "summary": "Shipment 260-S is in queue/ with status=\"active\" while all 11 manifest member(s) are engine-inert; P-015 narrow backlogit_ship_shipment exception is eligible.",
+        "unsafe_extra_live_children": []
+      },
+      "pre_deliberation_snapshots": [
+        {
+          "archived_status": null,
+          "item_id": "048-DL",
+          "location": "queue",
+          "sha256": "28a71a81f58c7a28966e506bd7f6cfa09bf2670fd012deeeb3c49d3d7f7c1d74",
+          "status": "queued"
+        }
+      ],
+      "pre_member_snapshots": [
+        {
+          "archived_status": null,
+          "item_id": "252-F",
+          "location": "queue",
+          "sha256": "565f11edcf5305f2eb41f0aa7a5d98334c53582c874f57b5be83fd1ab55e46b5",
+          "status": "active"
+        },
+        {
+          "archived_status": null,
+          "item_id": "252.001-T",
+          "location": "archive",
+          "sha256": "9e0664a40143d22e876047012d33be683c51f5f5b3c5761522be7003853f04f6",
+          "status": "done"
+        },
+        {
+          "archived_status": null,
+          "item_id": "253-F",
+          "location": "archive",
+          "sha256": "af51a5ae605bf1b6a0358602838a3f1ebd768fdae2a0106e1e2635f16cd1d0ef",
+          "status": "done"
+        },
+        {
+          "archived_status": null,
+          "item_id": "253.001-T",
+          "location": "archive",
+          "sha256": "0a715c877b82b1d8b293c31f35cae8e0e7cf90cf678e49610dc0230598bb84cf",
+          "status": "done"
+        },
+        {
+          "archived_status": null,
+          "item_id": "253.002-T",
+          "location": "archive",
+          "sha256": "38931a7e306781f2032de463ef2efbbae9dad59a4785020cfeb9b8a828b32c24",
+          "status": "done"
+        },
+        {
+          "archived_status": null,
+          "item_id": "253.003-T",
+          "location": "archive",
+          "sha256": "6c2ea2267b009e57a7214816a6adb0be6611fce1a186d8988b7335f740902d0d",
+          "status": "done"
+        },
+        {
+          "archived_status": null,
+          "item_id": "253.004-T",
+          "location": "archive",
+          "sha256": "9bc139cc9878274bad840f9cd4c9823d4a71048933a93a8d41b5142a15ffe9b4",
+          "status": "done"
+        },
+        {
+          "archived_status": null,
+          "item_id": "253.005-T",
+          "location": "archive",
+          "sha256": "85c5d75ffc0e1638a4470af448f53e68ec4bcbc5bac7ff3d6086819fac4c6dd9",
+          "status": "done"
+        },
+        {
+          "archived_status": null,
+          "item_id": "254-F",
+          "location": "archive",
+          "sha256": "0fd72d0fa44e8fd1a86b9c57b2c76e75bff3f2c756cfb4c6a1356ae65e55bc6a",
+          "status": "done"
+        },
+        {
+          "archived_status": null,
+          "item_id": "254.001-T",
+          "location": "archive",
+          "sha256": "442e155a3f8cf1d6226a12801f5d9ca41d56174bee471e21c109898bf831e187",
+          "status": "done"
+        },
+        {
+          "archived_status": null,
+          "item_id": "254.002-T",
+          "location": "archive",
+          "sha256": "f661cc9e65edfdb629d8522c13286ceb9c951d3823f583de28d1776d4c78b947",
+          "status": "done"
+        }
+      ],
+      "pre_out_of_manifest_snapshots": [],
+      "pre_shipment_sha256": "f411a37807c6991269f02729f73a941c4de2591a6a7d9d8517e2db81e8fa1554",
+      "remediation_steps": [],
+      "schema_version": "1.0.0",
+      "shipment_id": "260-S",
+      "status": "PASS",
+      "summary": "P-015 cascade closure verified for 260-S: shipment archived with archived_status='shipped' and all 11 member(s) verified in archive (11 transitioned/normalized, 0 pre-archived byte-identical; 0 unexpected mutations).",
+      "verification_mode": "execute_cascade_ship",
+      "verified_at_utc": "2026-12-24T02:28:50Z"
+    },
+    "linked_deliberation_audit": {
+      "entries": [
+        {
+          "action": "retained",
+          "deliberation_id": "048-DL",
+          "live_referrer_count": 0,
+          "live_referrer_ids": [],
+          "outcome": "retained_description_mention",
+          "post_record_sha256": "28a71a81f58c7a28966e506bd7f6cfa09bf2670fd012deeeb3c49d3d7f7c1d74",
+          "pre_record_sha256": "28a71a81f58c7a28966e506bd7f6cfa09bf2670fd012deeeb3c49d3d7f7c1d74",
+          "referrer_scan_complete": true
+        }
+      ],
+      "recorded_at": "2026-12-24T02:29:04.195695Z",
+      "schema_version": 1,
+      "shipment_id": "260-S"
+    },
+    "linked_deliberation_disposition": {
+      "applied_count": 0,
+      "dry_run": false,
+      "entries": [
+        {
+          "action": "retained",
+          "archived_status": null,
+          "current_status": "queued",
+          "deliberation_id": "048-DL",
+          "file_path": "C:\\Source\\GitHub\\GSD\\.backlogit\\queue\\048-DL.md",
+          "link_sources": [
+            "description"
+          ],
+          "linked_via_items": [
+            "252-F",
+            "252.001-T"
+          ],
+          "location": "queue",
+          "outcome": "retained_description_mention",
+          "reason": "Deliberation '048-DL' is only mentioned in description/references ([description]), not linked via source_deliberation_id; retained.",
+          "reason_code": "retained_description_mention",
+          "target_status": "Harvested"
+        }
+      ],
+      "missing_count": 0,
+      "noop_count": 0,
+      "schema_version": "1.0.0",
+      "shipment_id": "260-S"
+    },
+    "parse_error": null,
+    "postcondition_verdict": "pass",
+    "session_transition": "complete"
+  },
+  "pre_close": {
+    "authorize_validity_seconds": 120,
+    "authorize_window_seconds": 180,
+    "captured_at": "2026-12-24T02:23:35.181280Z",
+    "classifier_verdict": "CASCADE",
+    "close_path_selection": {
+      "classifier_verdict": "CASCADE",
+      "engine_verdict": "VERIFIED",
+      "reason_code": "ELIGIBLE_CASCADE_SHIP",
+      "selected_close_path": "cascade"
+    },
+    "deliberation_plan": {
+      "applied_count": 0,
+      "dry_run": true,
+      "entries": [
+        {
+          "action": "retained",
+          "archived_status": null,
+          "current_status": "queued",
+          "deliberation_id": "048-DL",
+          "file_path": "C:\\Source\\GitHub\\GSD\\.backlogit\\queue\\048-DL.md",
+          "link_sources": [
+            "description"
+          ],
+          "linked_via_items": [
+            "252-F",
+            "252.001-T"
+          ],
+          "location": "queue",
+          "outcome": "retained_description_mention",
+          "reason": "Deliberation '048-DL' is only mentioned in description/references ([description]), not linked via source_deliberation_id; retained.",
+          "reason_code": "retained_description_mention",
+          "target_status": "Harvested"
+        }
+      ],
+      "missing_count": 0,
+      "noop_count": 0,
+      "schema_version": "1.0.0",
+      "shipment_id": "260-S"
+    },
+    "engine_semantics": {
+      "commit": "5d47e8d",
+      "engine_verdict": "VERIFIED",
+      "minor_line": "1.13",
+      "probe_surface": "cli",
+      "reason_code": "ENGINE_SEMANTICS_VERIFIED",
+      "verified_minor_lines": [
+        "1.13+"
+      ],
+      "version": "1.13.0"
+    },
+    "engine_simulation": {
+      "archive_resident_done": [
+        "252.001-T",
+        "253-F",
+        "253.001-T",
+        "253.002-T",
+        "253.003-T",
+        "253.004-T",
+        "253.005-T",
+        "254-F",
+        "254.001-T",
+        "254.002-T"
+      ],
+      "expanded_children_checked": [],
+      "ignored_dependency_links": [
+        "252.001-T -\u003e 253.005-T",
+        "253.002-T -\u003e 253.001-T",
+        "253.003-T -\u003e 253.002-T",
+        "253.004-T -\u003e 253.003-T",
+        "253.005-T -\u003e 253.004-T",
+        "254.002-T -\u003e 254.001-T"
+      ],
+      "inert_already_archived": [],
+      "inert_non_cascade_status": [
+        "252-F"
+      ],
+      "shipment_id": "260-S",
+      "would_mutate_items": [
+        "252.001-T",
+        "253-F",
+        "253.001-T",
+        "253.002-T",
+        "253.003-T",
+        "253.004-T",
+        "253.005-T",
+        "254-F",
+        "254.001-T",
+        "254.002-T"
+      ]
+    },
+    "linked_deliberation_disposition": {
+      "applied_count": 0,
+      "dry_run": true,
+      "entries": [
+        {
+          "action": "retained",
+          "archived_status": null,
+          "current_status": "queued",
+          "deliberation_id": "048-DL",
+          "file_path": "C:\\Source\\GitHub\\GSD\\.backlogit\\queue\\048-DL.md",
+          "link_sources": [
+            "description"
+          ],
+          "linked_via_items": [
+            "252-F",
+            "252.001-T"
+          ],
+          "location": "queue",
+          "outcome": "retained_description_mention",
+          "reason": "Deliberation '048-DL' is only mentioned in description/references ([description]), not linked via source_deliberation_id; retained.",
+          "reason_code": "retained_description_mention",
+          "target_status": "Harvested"
+        }
+      ],
+      "missing_count": 0,
+      "noop_count": 0,
+      "schema_version": "1.0.0",
+      "shipment_id": "260-S"
+    },
+    "manifest_members": [
+      {
+        "archived_status": null,
+        "item_id": "252-F",
+        "location": "queue",
+        "sha256": "565f11edcf5305f2eb41f0aa7a5d98334c53582c874f57b5be83fd1ab55e46b5",
+        "status": "active"
+      },
+      {
+        "archived_status": null,
+        "item_id": "252.001-T",
+        "location": "archive",
+        "sha256": "9e0664a40143d22e876047012d33be683c51f5f5b3c5761522be7003853f04f6",
+        "status": "done"
+      },
+      {
+        "archived_status": null,
+        "item_id": "253-F",
+        "location": "archive",
+        "sha256": "af51a5ae605bf1b6a0358602838a3f1ebd768fdae2a0106e1e2635f16cd1d0ef",
+        "status": "done"
+      },
+      {
+        "archived_status": null,
+        "item_id": "253.001-T",
+        "location": "archive",
+        "sha256": "0a715c877b82b1d8b293c31f35cae8e0e7cf90cf678e49610dc0230598bb84cf",
+        "status": "done"
+      },
+      {
+        "archived_status": null,
+        "item_id": "253.002-T",
+        "location": "archive",
+        "sha256": "38931a7e306781f2032de463ef2efbbae9dad59a4785020cfeb9b8a828b32c24",
+        "status": "done"
+      },
+      {
+        "archived_status": null,
+        "item_id": "253.003-T",
+        "location": "archive",
+        "sha256": "6c2ea2267b009e57a7214816a6adb0be6611fce1a186d8988b7335f740902d0d",
+        "status": "done"
+      },
+      {
+        "archived_status": null,
+        "item_id": "253.004-T",
+        "location": "archive",
+        "sha256": "9bc139cc9878274bad840f9cd4c9823d4a71048933a93a8d41b5142a15ffe9b4",
+        "status": "done"
+      },
+      {
+        "archived_status": null,
+        "item_id": "253.005-T",
+        "location": "archive",
+        "sha256": "85c5d75ffc0e1638a4470af448f53e68ec4bcbc5bac7ff3d6086819fac4c6dd9",
+        "status": "done"
+      },
+      {
+        "archived_status": null,
+        "item_id": "254-F",
+        "location": "archive",
+        "sha256": "0fd72d0fa44e8fd1a86b9c57b2c76e75bff3f2c756cfb4c6a1356ae65e55bc6a",
+        "status": "done"
+      },
+      {
+        "archived_status": null,
+        "item_id": "254.001-T",
+        "location": "archive",
+        "sha256": "442e155a3f8cf1d6226a12801f5d9ca41d56174bee471e21c109898bf831e187",
+        "status": "done"
+      },
+      {
+        "archived_status": null,
+        "item_id": "254.002-T",
+        "location": "archive",
+        "sha256": "f661cc9e65edfdb629d8522c13286ceb9c951d3823f583de28d1776d4c78b947",
+        "status": "done"
+      }
+    ],
+    "observation_set": [],
+    "out_of_manifest_descendants": [],
+    "outside_shipment_sha256": "872224d4dd1b61d802c9390d4e32ae31d079cc1ceffa201a91709f5c10c901f5",
+    "pre_classification": {
+      "all_reason_codes": [
+        "ELIGIBLE_CASCADE_SHIP"
+      ],
+      "diagnostics": [],
+      "eligible_for_cascade_ship": true,
+      "linked_deliberation_ids": [
+        "048-DL"
+      ],
+      "manifest_item_ids": [
+        "252-F",
+        "252.001-T",
+        "253-F",
+        "253.001-T",
+        "253.002-T",
+        "253.003-T",
+        "253.004-T",
+        "253.005-T",
+        "254-F",
+        "254.001-T",
+        "254.002-T"
+      ],
+      "members": [
+        {
+          "archived_status": null,
+          "artifact_type": "feature",
+          "blocking_reasons": [],
+          "children": [],
+          "engine_inert": true,
+          "item_id": "252-F",
+          "location": "queue",
+          "parent_id": null,
+          "status": "active"
+        },
+        {
+          "archived_status": null,
+          "artifact_type": "task",
+          "blocking_reasons": [],
+          "children": [],
+          "engine_inert": true,
+          "item_id": "252.001-T",
+          "location": "archive",
+          "parent_id": "252-F",
+          "status": "done"
+        },
+        {
+          "archived_status": null,
+          "artifact_type": "feature",
+          "blocking_reasons": [],
+          "children": [],
+          "engine_inert": true,
+          "item_id": "253-F",
+          "location": "archive",
+          "parent_id": null,
+          "status": "done"
+        },
+        {
+          "archived_status": null,
+          "artifact_type": "task",
+          "blocking_reasons": [],
+          "children": [],
+          "engine_inert": true,
+          "item_id": "253.001-T",
+          "location": "archive",
+          "parent_id": "253-F",
+          "status": "done"
+        },
+        {
+          "archived_status": null,
+          "artifact_type": "task",
+          "blocking_reasons": [],
+          "children": [],
+          "engine_inert": true,
+          "item_id": "253.002-T",
+          "location": "archive",
+          "parent_id": "253-F",
+          "status": "done"
+        },
+        {
+          "archived_status": null,
+          "artifact_type": "task",
+          "blocking_reasons": [],
+          "children": [],
+          "engine_inert": true,
+          "item_id": "253.003-T",
+          "location": "archive",
+          "parent_id": "253-F",
+          "status": "done"
+        },
+        {
+          "archived_status": null,
+          "artifact_type": "task",
+          "blocking_reasons": [],
+          "children": [],
+          "engine_inert": true,
+          "item_id": "253.004-T",
+          "location": "archive",
+          "parent_id": "253-F",
+          "status": "done"
+        },
+        {
+          "archived_status": null,
+          "artifact_type": "task",
+          "blocking_reasons": [],
+          "children": [],
+          "engine_inert": true,
+          "item_id": "253.005-T",
+          "location": "archive",
+          "parent_id": "253-F",
+          "status": "done"
+        },
+        {
+          "archived_status": null,
+          "artifact_type": "feature",
+          "blocking_reasons": [],
+          "children": [],
+          "engine_inert": true,
+          "item_id": "254-F",
+          "location": "archive",
+          "parent_id": null,
+          "status": "done"
+        },
+        {
+          "archived_status": null,
+          "artifact_type": "task",
+          "blocking_reasons": [],
+          "children": [],
+          "engine_inert": true,
+          "item_id": "254.001-T",
+          "location": "archive",
+          "parent_id": "254-F",
+          "status": "done"
+        },
+        {
+          "archived_status": null,
+          "artifact_type": "task",
+          "blocking_reasons": [],
+          "children": [],
+          "engine_inert": true,
+          "item_id": "254.002-T",
+          "location": "archive",
+          "parent_id": "254-F",
+          "status": "done"
+        }
+      ],
+      "out_of_manifest_descendant_ids": [],
+      "qualifying_feature_ids": [
+        "252-F",
+        "253-F",
+        "254-F"
+      ],
+      "reason_code": "ELIGIBLE_CASCADE_SHIP",
+      "recommended_closure_path": "cascade_ship_shipment",
+      "schema_version": "1.0.0",
+      "shipment_archived_status": null,
+      "shipment_id": "260-S",
+      "shipment_location": "queue",
+      "shipment_status": "active",
+      "summary": "Shipment 260-S is in queue/ with status=\"active\" while all 11 manifest member(s) are engine-inert; P-015 narrow backlogit_ship_shipment exception is eligible.",
+      "unsafe_extra_live_children": []
+    },
+    "qualifying_feature_ids": [
+      "252-F",
+      "253-F",
+      "254-F"
+    ],
+    "recommended_timeout_budget": 2010,
+    "stash_observation": {
+      "links": [
+        "1A0EF00E-\u003e252.001-T",
+        "1A0EF00E-\u003e260-S",
+        "235F1144-\u003e252.001-T",
+        "235F1144-\u003e260-S",
+        "32F1F054-\u003e252-F",
+        "32F1F054-\u003e253-F",
+        "32F1F054-\u003e260-S",
+        "3A66D4D8-\u003e252.001-T",
+        "3A66D4D8-\u003e260-S",
+        "56DE46D7-\u003e252.001-T",
+        "56DE46D7-\u003e260-S",
+        "5C59FB86-\u003e252.001-T",
+        "5C59FB86-\u003e260-S",
+        "5E735C47-\u003e253-F",
+        "5E735C47-\u003e254-F",
+        "5E735C47-\u003e254.001-T",
+        "5E735C47-\u003e254.002-T",
+        "6077299B-\u003e048-DL",
+        "6077299B-\u003e252-F",
+        "6077299B-\u003e252.001-T",
+        "6077299B-\u003e260-S",
+        "705F89CF-\u003e252.001-T",
+        "705F89CF-\u003e260-S",
+        "8C80564B-\u003e252.001-T",
+        "8C80564B-\u003e260-S",
+        "B8500390-\u003e252.001-T",
+        "B8500390-\u003e260-S",
+        "BAE949FD-\u003e252.001-T",
+        "BAE949FD-\u003e260-S",
+        "C78FE219-\u003e260-S",
+        "CC970366-\u003e252.001-T",
+        "CC970366-\u003e260-S",
+        "D3CDFE72-\u003e253.002-T",
+        "D3CDFE72-\u003e260-S"
+      ],
+      "sha256": "ef2f95facf3234418af2823a34b439c6f42a3477ebdc519cce9268dc5e3c8829"
+    }
+  },
+  "run_id": "6e98fa0d60b273a49a2bac06361ec20a",
+  "schema_version": 1,
+  "selected_close_path": "cascade",
+  "shipment_id": "260-S",
+  "tool": {
+    "binary_sha256": "46974ea86852ea50c5e106b41dc7c773b27fbac4ba9b96d7a4f233084c386b27"
+  }
+}

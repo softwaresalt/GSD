@@ -45,6 +45,7 @@ type workflowReviewReceiptWriterRequest struct {
 	Workspace     string
 	ShipmentID    string
 	FixCommitSHA  string
+	MembershipRef string
 	ChangedPaths  []string
 	ClosureSource string
 }
@@ -950,6 +951,7 @@ func validateWorkflowReviewReceiptRequest(
 	}
 	owned, err := workflowShipmentHistoricalOwnedPathUnion(
 		ctx, request.Workspace, request.ShipmentID, request.FixCommitSHA,
+		request.MembershipRef,
 	)
 	if err != nil {
 		return fmt.Errorf("resolve shipment historical File Budget: %w", err)
@@ -970,9 +972,14 @@ func recordInBranchWorkflowReviewReceipt(
 	if err != nil {
 		return fmt.Errorf("derive immutable closure delta: %w", err)
 	}
+	currentHead, err := ResolveCommit(ctx, workspace, "HEAD")
+	if err != nil {
+		return fmt.Errorf("resolve receipt HEAD: %w", err)
+	}
 	if err := writeWorkflowReviewReceipt(ctx, workflowReviewReceiptWriterRequest{
 		Workspace: workspace, ShipmentID: shipmentID, FixCommitSHA: anchorSHA,
-		ChangedPaths: changed, ClosureSource: "in_branch_close_bundle",
+		MembershipRef: currentHead, ChangedPaths: changed,
+		ClosureSource: "in_branch_close_bundle",
 	}); err != nil {
 		return fmt.Errorf("write durable review receipt: %w", err)
 	}
@@ -996,7 +1003,8 @@ func precheckInBranchWorkflowReviewReceipt(
 	}
 	request := workflowReviewReceiptWriterRequest{
 		Workspace: workspace, ShipmentID: shipmentID, FixCommitSHA: anchorSHA,
-		ChangedPaths: anchorPaths, ClosureSource: "in_branch_close_bundle",
+		MembershipRef: currentHead, ChangedPaths: anchorPaths,
+		ClosureSource: "in_branch_close_bundle",
 	}
 	if err := validateWorkflowReviewReceiptRequest(ctx, request); err != nil {
 		return "", err
@@ -1018,7 +1026,18 @@ func precheckInBranchWorkflowReviewReceipt(
 		}
 		relBacklog = filepath.ToSlash(relBacklog)
 	}
+	var residualBacklogPaths []string
 	for _, rel := range carryForwardPaths {
+		if relBacklog != "" &&
+			(rel == path.Join(relBacklog, "stash.jsonl") ||
+				rel == path.Join(relBacklog, "archive", "stash.jsonl")) {
+			continue
+		}
+		if relBacklog != "" &&
+			(rel == relBacklog || strings.HasPrefix(rel, relBacklog+"/")) {
+			residualBacklogPaths = append(residualBacklogPaths, rel)
+			continue
+		}
 		mode, err := workflowWorkingTreePathModeContext(ctx, workspace, rel)
 		if err != nil {
 			return "", fmt.Errorf("resolve post-anchor path %s: %w", rel, err)
@@ -1026,14 +1045,24 @@ func precheckInBranchWorkflowReviewReceipt(
 		if isWorkflowPureProsePath(roots, rel, mode) {
 			continue
 		}
-		if relBacklog != "" &&
-			(rel == path.Join(relBacklog, "stash.jsonl") ||
-				rel == path.Join(relBacklog, "archive", "stash.jsonl")) {
-			continue
-		}
 		return "", fmt.Errorf(
 			"post-anchor carry-forward path %s is not validated documentation or flake disposition",
 			rel,
+		)
+	}
+	if err := workflowLifecycleCarryForwardCheck(
+		ctx, workspace, relBacklog, anchorSHA, currentHead, residualBacklogPaths,
+	); err != nil {
+		refusedPath := ""
+		var refusal *workflowLifecycleRefusal
+		if errors.As(err, &refusal) {
+			refusedPath = refusal.path
+		} else if len(residualBacklogPaths) > 0 {
+			refusedPath = residualBacklogPaths[0]
+		}
+		return "", fmt.Errorf(
+			"post-anchor carry-forward path %q is not validated documentation or flake disposition: %w",
+			refusedPath, err,
 		)
 	}
 	return currentHead, nil
@@ -1385,7 +1414,7 @@ func verifyWorkflowSiblingLineageCommit(
 
 func workflowShipmentHistoricalOwnedPathUnion(
 	ctx context.Context,
-	workspace, shipmentID, commit string,
+	workspace, shipmentID, commit, membershipRef string,
 ) (map[string]bool, error) {
 	backlog, err := backlogroot.Resolve(workspace, nil)
 	if err != nil {
@@ -1395,20 +1424,99 @@ func workflowShipmentHistoricalOwnedPathUnion(
 	if err != nil {
 		return nil, fmt.Errorf("resolve backlog root: %w", err)
 	}
+	relBacklog = filepath.ToSlash(relBacklog)
 	manifest, err := workflowHistoricalShipmentManifestIDsContext(
-		ctx, workspace, filepath.ToSlash(relBacklog), shipmentID, commit,
+		ctx, workspace, relBacklog, shipmentID, commit,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("read shipment manifest: %w", err)
 	}
 	union := make(map[string]bool)
 	taskCount := 0
-	for _, memberID := range manifest {
+	if membershipRef == "" {
+		for _, memberID := range manifest {
+			if !workflowTaskPattern.MatchString(memberID) {
+				continue
+			}
+			taskCount++
+			owned, err := workflowTaskOwnedPathsContext(ctx, workspace, memberID, commit)
+			if err != nil {
+				return nil, fmt.Errorf("load manifest task %s File Budget at %s: %w", memberID, commit, err)
+			}
+			for _, ownedPath := range owned {
+				union[ownedPath] = true
+			}
+		}
+		if taskCount == 0 {
+			return nil, errors.New("shipment manifest has no task members")
+		}
+		return union, nil
+	}
+
+	membershipManifest, err := workflowHistoricalShipmentManifestIDsContext(
+		ctx, workspace, relBacklog, shipmentID, membershipRef,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("read shipment membership manifest: %w", err)
+	}
+	anchorMembers := stringSet(manifest)
+	for _, memberID := range membershipManifest {
 		if !workflowTaskPattern.MatchString(memberID) {
 			continue
 		}
+		_, anchorMember := anchorMembers[memberID]
+		found, _, raw, err := workflowHistoricalTaskRecord(
+			ctx, workspace, relBacklog, memberID, commit, !anchorMember,
+		)
+		if err != nil {
+			return nil, fmt.Errorf("read manifest task %s at %s: %w", memberID, commit, err)
+		}
+		if !found {
+			if anchorMember {
+				return nil, fmt.Errorf(
+					"load manifest task %s File Budget at %s: task %s file is not present at %s",
+					memberID, commit, memberID, commit,
+				)
+			}
+			continue
+		}
+		if !anchorMember {
+			// The anchor commit must not author or change the record that
+			// would authorize its own delta: the record has to exist, unchanged,
+			// at the anchor's parent (before the code).
+			parentFound, _, parentRaw, err := workflowHistoricalTaskRecord(
+				ctx, workspace, relBacklog, memberID, commit+"^", true,
+			)
+			if err != nil {
+				return nil, fmt.Errorf("read manifest task %s at the parent of %s: %w", memberID, commit, err)
+			}
+			if !parentFound || !bytes.Equal(parentRaw, raw) {
+				continue
+			}
+			frontmatter, err := workflowMarkdownFrontmatter(raw)
+			if err != nil {
+				return nil, fmt.Errorf("parse manifest task %s at %s: %w", memberID, commit, err)
+			}
+			var record struct {
+				Status string `yaml:"status"`
+			}
+			if err := yaml.Unmarshal(frontmatter, &record); err != nil {
+				return nil, fmt.Errorf("parse manifest task %s frontmatter at %s: %w", memberID, commit, err)
+			}
+			switch strings.ToLower(strings.TrimSpace(record.Status)) {
+			case "queued", "active", "blocked", "review":
+				// A recognized non-terminal status: the planned budget existed
+				// before the code. Missing or unknown statuses fail closed.
+			default:
+				continue
+			}
+		}
 		taskCount++
-		owned, err := workflowTaskOwnedPathsContext(ctx, workspace, memberID, commit)
+		body, err := workflowMarkdownBody(raw)
+		if err != nil {
+			return nil, fmt.Errorf("parse manifest task %s at %s: %w", memberID, commit, err)
+		}
+		owned, err := parseWorkflowFileBudget(body)
 		if err != nil {
 			return nil, fmt.Errorf("load manifest task %s File Budget at %s: %w", memberID, commit, err)
 		}
@@ -1420,6 +1528,41 @@ func workflowShipmentHistoricalOwnedPathUnion(
 		return nil, errors.New("shipment manifest has no task members")
 	}
 	return union, nil
+}
+
+func workflowHistoricalTaskRecord(
+	ctx context.Context,
+	workspace, relBacklog, taskID, commit string,
+	queueOnlyRegular bool,
+) (found bool, location string, raw []byte, err error) {
+	paths := []string{
+		path.Join(relBacklog, "queue", taskID+".md"),
+		path.Join(relBacklog, "archive", taskID+".md"),
+	}
+	tree, err := workflowReadGitPathsAtRevision(ctx, workspace, commit, paths, true)
+	if err != nil {
+		return false, "", nil, err
+	}
+	for _, rel := range paths {
+		entry, exists := tree.Entries[rel]
+		if !exists {
+			continue
+		}
+		location = path.Base(path.Dir(rel))
+		if queueOnlyRegular &&
+			(location != "queue" || entry.Type != "blob" || entry.Mode != "100644") {
+			return false, location, nil, nil
+		}
+		blob, ok := tree.blob(rel)
+		if !ok {
+			if !queueOnlyRegular {
+				continue
+			}
+			return false, location, nil, nil
+		}
+		return true, location, blob, nil
+	}
+	return false, "", nil, nil
 }
 
 func workflowHistoricalShipmentManifestIDs(

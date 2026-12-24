@@ -566,6 +566,95 @@ func TestExecFixedArgv_RespectsContextCancellation(t *testing.T) {
 	}
 }
 
+func TestExecFixedArgvCleanupFailureIsDistinct(t *testing.T) {
+	exe := os.Args[0]
+	terminateErr := errors.New("terminate failed")
+	for _, tc := range []struct {
+		name string
+		run  func(context.Context) error
+	}{
+		{
+			name: "cleanup error",
+			run: func(context.Context) error {
+				return terminateErr
+			},
+		},
+		{
+			name: "joined context and cleanup error",
+			run: func(runCtx context.Context) error {
+				return errors.Join(runCtx.Err(), terminateErr)
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			prev := runFixedArgvCommand
+			t.Cleanup(func() { runFixedArgvCommand = prev })
+			runFixedArgvCommand = func(runCtx context.Context, _ *exec.Cmd) error {
+				<-runCtx.Done()
+				return tc.run(runCtx)
+			}
+
+			// The deadline must outlive ExecFixedArgv's pre-run ctx.Err() check so
+			// the fake runner is reached; the fake blocks until it expires.
+			ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+			defer cancel()
+			_, err := ExecFixedArgv(ctx, ExecSpec{
+				Allowlist: []string{exe},
+				Argv:      []string{exe},
+				Env:       helperEnv(),
+			})
+			if !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, ErrExecCleanupFailed) {
+				t.Fatalf("err = %v, want context deadline and cleanup failure", err)
+			}
+		})
+	}
+}
+
+func TestExecFixedArgvOrdinaryKillKeepsPlainContextError(t *testing.T) {
+	exe := os.Args[0]
+	ordinary := []struct {
+		name string
+		err  func(context.Context) error
+	}{
+		{"context error", func(runCtx context.Context) error { return runCtx.Err() }},
+		{"process done", func(context.Context) error { return os.ErrProcessDone }},
+		{"wait delay", func(context.Context) error { return exec.ErrWaitDelay }},
+		{"exit error", func(context.Context) error { return &exec.ExitError{} }},
+		{
+			"joined ordinary errors",
+			func(runCtx context.Context) error {
+				return errors.Join(runCtx.Err(), os.ErrProcessDone, exec.ErrWaitDelay)
+			},
+		},
+	}
+	for _, tc := range ordinary {
+		t.Run(tc.name, func(t *testing.T) {
+			prev := runFixedArgvCommand
+			t.Cleanup(func() { runFixedArgvCommand = prev })
+			runFixedArgvCommand = func(runCtx context.Context, _ *exec.Cmd) error {
+				<-runCtx.Done()
+				return tc.err(runCtx)
+			}
+
+			// The deadline must outlive ExecFixedArgv's pre-run ctx.Err() check so
+			// the fake runner is reached; the fake blocks until it expires.
+			ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+			defer cancel()
+			_, err := ExecFixedArgv(ctx, ExecSpec{
+				Allowlist: []string{exe},
+				Argv:      []string{exe},
+				Env:       helperEnv(),
+			})
+			if err != context.DeadlineExceeded {
+				t.Fatalf("err = %v, want plain context.DeadlineExceeded", err)
+			}
+			if errors.Is(err, ErrExecCleanupFailed) {
+				t.Fatalf("ordinary kill was classified as cleanup failure: %v", err)
+			}
+		})
+	}
+}
+
 // hangBound is far below the helper's one-minute hang and far above any
 // scheduling jitter, so a kill that never happens fails the test.
 const hangBound = 30 * time.Second

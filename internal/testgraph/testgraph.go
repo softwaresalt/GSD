@@ -9,10 +9,12 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"go/parser"
 	"go/token"
 	"io/fs"
+	"math"
 	"os"
 	"os/exec"
 	"path"
@@ -59,6 +61,7 @@ type RunRecord struct {
 	Completed          bool               `json:"completed,omitempty"`
 	TimedOut           bool               `json:"timed_out,omitempty"`
 	PackageDurationsMs map[string]float64 `json:"package_durations_ms,omitempty"`
+	TimeoutDecision    *TimeoutDecision   `json:"timeout_decision,omitempty"`
 }
 
 // ArtifactEdge maps non-code artifact globs (templates, schemas, configs, SQL migrations)
@@ -109,14 +112,15 @@ type SelectionResult struct {
 
 // RunResult is the result of executing the selected tests.
 type RunResult struct {
-	Selection  SelectionResult `json:"selection"`
-	Executed   bool            `json:"executed"`
-	Passed     bool            `json:"passed"`
-	ExitCode   int             `json:"exit_code"`
-	Stdout     string          `json:"stdout"`
-	Stderr     string          `json:"stderr"`
-	DurationMs float64         `json:"duration_ms"`
-	GraphPath  string          `json:"graph_path,omitempty"`
+	Selection       SelectionResult  `json:"selection"`
+	Executed        bool             `json:"executed"`
+	Passed          bool             `json:"passed"`
+	ExitCode        int              `json:"exit_code"`
+	Stdout          string           `json:"stdout"`
+	Stderr          string           `json:"stderr"`
+	DurationMs      float64          `json:"duration_ms"`
+	GraphPath       string           `json:"graph_path,omitempty"`
+	TimeoutDecision *TimeoutDecision `json:"timeout_decision,omitempty"`
 }
 
 var (
@@ -1162,10 +1166,24 @@ func withDurationEstimate(g *Graph, result SelectionResult) SelectionResult {
 	if g == nil || g.Workspace == "" || len(result.SelectedTests) == 0 {
 		return result
 	}
+	p90ByNode := readP90DurationsByNode(g)
+	var total float64
+	for _, nodeID := range result.SelectedTests {
+		total += p90ByNode[nodeID]
+	}
+	result.EstimatedDurationSumP90Ms = total
+	return result
+}
+
+func readP90DurationsByNode(g *Graph) map[string]float64 {
+	p90ByNode := make(map[string]float64)
+	if g == nil || g.Workspace == "" {
+		return p90ByNode
+	}
 	rawPath := filepath.Join(g.Workspace, ".gsd", "runtime", "test-durations.tsv")
 	raw, _, err := safefs.ReadContainedReviewFile(g.Workspace, rawPath, 8<<20)
 	if err != nil {
-		return result
+		return p90ByNode
 	}
 
 	packageToNode := make(map[string]string, len(g.Nodes)*2)
@@ -1178,7 +1196,6 @@ func withDurationEstimate(g *Graph, result SelectionResult) SelectionResult {
 			packageToNode["."] = id
 		}
 	}
-	p90ByNode := make(map[string]float64)
 	scanner := bufio.NewScanner(bytes.NewReader(raw))
 	scanner.Buffer(make([]byte, 4096), 8<<20)
 	for scanner.Scan() {
@@ -1198,12 +1215,41 @@ func withDurationEstimate(g *Graph, result SelectionResult) SelectionResult {
 			p90ByNode[nodeID] = p90
 		}
 	}
-	var total float64
-	for _, nodeID := range result.SelectedTests {
-		total += p90ByNode[nodeID]
+	return p90ByNode
+}
+
+func selectedTargetDurations(g *Graph, sel SelectionResult) map[string]float64 {
+	durations := make(map[string]float64)
+	if g == nil {
+		return durations
 	}
-	result.EstimatedDurationSumP90Ms = total
-	return result
+	selected := make(map[string]struct{}, len(sel.SelectedTests))
+	for _, nodeID := range sel.SelectedTests {
+		selected[nodeID] = struct{}{}
+	}
+	for nodeID, duration := range readP90DurationsByNode(g) {
+		if _, ok := selected[nodeID]; ok && usableHistoryDuration(duration) {
+			durations[nodeID] = duration
+		}
+	}
+	for _, record := range g.ExecutionLog {
+		for nodeID, duration := range record.PackageDurationsMs {
+			if _, ok := selected[nodeID]; !ok || !usableHistoryDuration(duration) {
+				continue
+			}
+			if previous, ok := durations[nodeID]; !ok || duration > previous {
+				durations[nodeID] = duration
+			}
+		}
+	}
+	return durations
+}
+
+// usableHistoryDuration reports whether an untrusted recorded duration can take
+// part in the max-merge: a NaN or infinite value would otherwise win or block
+// every later comparison and silently discard valid history.
+func usableHistoryDuration(duration float64) bool {
+	return !math.IsNaN(duration) && !math.IsInf(duration, 0) && duration > 0
 }
 
 // SelectImpacted resolves the transitive reverse-dependency closure and impacted test targets
@@ -1463,18 +1509,53 @@ func DiscoverChangedAndUntrackedFiles(workspace, ref string) ([]string, error) {
 // RunSelective builds/loads the shipment graph, selects impacted tests for explicitFiles (or git diff vs baseRef),
 // executes the selective test command, appends a RunRecord, and saves the updated shipment graph.
 func RunSelective(workspace, shipmentID, baseRef string, explicitFiles []string, cumulative bool, baseRunnerCmd string) (*RunResult, error) {
-	return RunSelectiveSinceContext(context.Background(), workspace, shipmentID, baseRef, "", explicitFiles, cumulative, baseRunnerCmd)
+	return runSelectiveSinceContextWithPolicy(
+		context.Background(), workspace, shipmentID, baseRef, "", explicitFiles, cumulative, baseRunnerCmd,
+		defaultTimeoutPolicy(), procexec.ExecFixedArgv,
+	)
 }
 
 // RunSelectiveSince is like RunSelective, but when sinceRef is non-empty it computes the
 // incremental git diff + untracked files against sinceRef without overwriting g.BaseRef.
 func RunSelectiveSince(workspace, shipmentID, baseRef, sinceRef string, explicitFiles []string, cumulative bool, baseRunnerCmd string) (*RunResult, error) {
-	return RunSelectiveSinceContext(context.Background(), workspace, shipmentID, baseRef, sinceRef, explicitFiles, cumulative, baseRunnerCmd)
+	return runSelectiveSinceContextWithPolicy(
+		context.Background(), workspace, shipmentID, baseRef, sinceRef, explicitFiles, cumulative, baseRunnerCmd,
+		defaultTimeoutPolicy(), procexec.ExecFixedArgv,
+	)
 }
 
 // RunSelectiveSinceContext is RunSelectiveSince with caller-controlled cancellation.
 // Test commands execute directly through a fixed-argv allowlist; no shell is involved.
 func RunSelectiveSinceContext(ctx context.Context, workspace, shipmentID, baseRef, sinceRef string, explicitFiles []string, cumulative bool, baseRunnerCmd string) (*RunResult, error) {
+	return runSelectiveSinceContextWithPolicy(
+		ctx, workspace, shipmentID, baseRef, sinceRef, explicitFiles, cumulative, baseRunnerCmd,
+		defaultTimeoutPolicy(), procexec.ExecFixedArgv,
+	)
+}
+
+func runSelectiveSinceContext(
+	ctx context.Context,
+	workspace, shipmentID, baseRef, sinceRef string,
+	explicitFiles []string,
+	cumulative bool,
+	baseRunnerCmd string,
+	run func(context.Context, procexec.ExecSpec) (procexec.ExecResult, error),
+) (*RunResult, error) {
+	return runSelectiveSinceContextWithPolicy(
+		ctx, workspace, shipmentID, baseRef, sinceRef, explicitFiles, cumulative, baseRunnerCmd,
+		defaultTimeoutPolicy(), run,
+	)
+}
+
+func runSelectiveSinceContextWithPolicy(
+	ctx context.Context,
+	workspace, shipmentID, baseRef, sinceRef string,
+	explicitFiles []string,
+	cumulative bool,
+	baseRunnerCmd string,
+	policy timeoutPolicy,
+	run func(context.Context, procexec.ExecSpec) (procexec.ExecResult, error),
+) (*RunResult, error) {
 	if ctx == nil {
 		return nil, fmt.Errorf("context is required")
 	}
@@ -1531,22 +1612,55 @@ func RunSelectiveSinceContext(ctx context.Context, workspace, shipmentID, baseRe
 	}
 
 	start := time.Now()
-	runCtx, cancel := context.WithTimeout(ctx, 1800*time.Second)
-	defer cancel()
 	env := gates.SanitizedGitEnv()
 	if ceiling, ok := os.LookupEnv("GIT_CEILING_DIRECTORIES"); ok && ceiling != "" {
 		env = append(env, "GIT_CEILING_DIRECTORIES="+ceiling)
 	}
-	execResult, execErr := procexec.ExecFixedArgv(runCtx, procexec.ExecSpec{
+	execSpec := procexec.ExecSpec{
 		Allowlist:      runnerAllowlist,
 		Argv:           argv,
 		Dir:            g.Workspace,
 		Env:            env,
 		MaxOutputBytes: 16 << 20,
 		WorkspaceRoot:  g.Workspace,
-	})
+	}
+	runAttempt := func(attemptCtx context.Context) (procexec.ExecResult, error) {
+		return run(attemptCtx, execSpec)
+	}
+	inputs, err := budgetInputsFromHistory(sel.SelectedTests, selectedTargetDurations(g, sel), policy)
+	if err != nil {
+		return nil, fmt.Errorf("execute selective tests: plan timeout budget: %w", err)
+	}
+	plan, err := planBudgets(inputs, policy)
+	if err != nil {
+		return nil, fmt.Errorf("execute selective tests: plan timeout budget: %w", err)
+	}
+	execResult, decision, execErr := runWithBudget(ctx, plan, runAttempt)
 	durMs := float64(time.Since(start).Microseconds()) / 1000.0
+	res.TimeoutDecision = decision
+	res.DurationMs = durMs
 	if execErr != nil {
+		if errors.Is(execErr, ErrTestBudgetExhausted) {
+			res.Executed = true
+			res.Passed = false
+			g.ExecutionLog = append(g.ExecutionLog, RunRecord{
+				Timestamp:       time.Now().UTC().Format(time.RFC3339),
+				TouchedFiles:    sel.TouchedFiles,
+				SelectedTests:   sel.SelectedTests,
+				Command:         sel.Command,
+				DurationMs:      durMs,
+				TimedOut:        true,
+				Completed:       false,
+				TimeoutDecision: boundedTimeoutDecision(decision),
+			})
+			wrapped := fmt.Errorf("execute selective tests: %w", execErr)
+			gp, saveErr := Save(g)
+			if saveErr != nil {
+				return res, errors.Join(wrapped, fmt.Errorf("save timed-out selective test record: %w", saveErr))
+			}
+			res.GraphPath = gp
+			return res, wrapped
+		}
 		return nil, fmt.Errorf("execute selective tests: %w", execErr)
 	}
 	exitCode := execResult.ExitCode
@@ -1570,12 +1684,26 @@ func RunSelectiveSinceContext(ctx context.Context, workspace, shipmentID, baseRe
 		DurationMs:         durMs,
 		Completed:          true,
 		PackageDurationsMs: packageDurations,
+		TimeoutDecision:    boundedTimeoutDecision(decision),
 	})
 
 	if gp, sErr := Save(g); sErr == nil {
 		res.GraphPath = gp
 	}
 	return res, nil
+}
+
+func boundedTimeoutDecision(decision *TimeoutDecision) *TimeoutDecision {
+	if decision == nil {
+		return nil
+	}
+	clone := *decision
+	clone.BudgetsMs = append([]int64(nil), decision.BudgetsMs...)
+	if len(clone.BudgetsMs) > 8 {
+		clone.BudgetsMs = clone.BudgetsMs[:8]
+	}
+	clone.Attempts = min(max(clone.Attempts, 0), 8)
+	return &clone
 }
 
 func resolveSelectiveRunner(argv []string) ([]string, []string, error) {
