@@ -64,6 +64,11 @@ The operator chose the strict rule on 2026-12-25 (`2026-12-25T17:57:01Z`): a sec
 findings. The harvest skill still says to put notes in prose below the list; changing it needs a
 regeneration method the operator has not yet approved.
 
+Copilot's review of `c181a7f` raised one thread, that same harvest wording, and no code findings. All
+earlier threads are resolved. The pull request went back to draft. The operator approved the
+one-sentence fix by hand edit on 2026-12-25 (`2026-12-25T18:49:20Z`): template, installed harvest
+skill and one manifest checksum, verified with `render-self --no-bundle --check`.
+
 ## Other state
 
 * Deferred finding already captured: stash `C19C3E2E` (admission does not run at Ship intake or
