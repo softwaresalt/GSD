@@ -3,9 +3,39 @@ package gates
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/softwaresalt/GSD/internal/filebudget"
 )
+
+// The worktree gate must see exactly what Ship will own for an admitted budget.
+func TestShipmentOwnedPathsMatchAdmission(t *testing.T) {
+	const body = "```gsd stage verify``` must pass.\n\n## File Budget  \n- `b/two file.go`  \n- `a/[one].go`\n" +
+		"<!-- note -->\n\n## Notes\n- `x/y.go`\n"
+	owned, err := filebudget.Admit(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	queue := filepath.Join(root, ".backlogit", "queue")
+	if err := os.MkdirAll(queue, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, content := range map[string]string{
+		"9-S":     "---\nid: 9-S\nartifact_type: shipment\ncustom_fields:\n  items: [9.001-T]\n---\n",
+		"9.001-T": "---\nid: 9.001-T\nartifact_type: task\n---\n\n" + body,
+	} {
+		if err := os.WriteFile(filepath.Join(queue, name+".md"), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := ShipmentOwnedPaths(root, "9-S")
+	if err != nil || !slices.Equal(got, owned) {
+		t.Fatalf("ShipmentOwnedPaths = %v, %v; Admit = %v", got, err, owned)
+	}
+}
 
 func TestCheckShipmentFileBudgets(t *testing.T) {
 	const good = "## File Budget\n\n- `value.go`\n"

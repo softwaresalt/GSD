@@ -46,6 +46,24 @@ Recorded after the PR was opened at `fee0d52`.
 * Finding 2, not reproduced: a symlinked `queue` or `archive` directory could be read by the
   `file_budgets` check. The operator chose to decline it under the workspace threat model.
 
+## Copilot review on PR 150, second round
+
+Review of `d52752ed`: five unresolved threads, all checked against the code. The one approved extra
+cycle is used, so no code changed. The PR is a draft, awaiting operator disposition.
+
+* Protected-frontmatter and native-disposition fingerprints of an already-stamped record change after
+  upgrade (two threads). No tracked or local record carries a stamp.
+* A mixed code-span line hides a comment opener (reproduced).
+* Admission accepts an indented heading or backslash path that `gates.ShipmentOwnedPaths` ignores, and
+  a tab bullet that `art02ItemBudgetPaths` ignores. Both readers predate this branch.
+* A closed section rule (unindented one-path bullets, blank lines, one-line comments) was measured: it
+  passes 7 of 7 queued and 264 of 273 archived records that pass admission today.
+
+The operator chose the strict rule on 2026-12-25 (`2026-12-25T17:57:01Z`): a second `GRANT_EXTENSION`
+(+1) to replace the admission rules with that closed rule, and to decline the two fingerprint
+findings. The harvest skill still says to put notes in prose below the list; changing it needs a
+regeneration method the operator has not yet approved.
+
 ## Other state
 
 * Deferred finding already captured: stash `C19C3E2E` (admission does not run at Ship intake or

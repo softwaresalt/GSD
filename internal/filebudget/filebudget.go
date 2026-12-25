@@ -16,10 +16,10 @@ import (
 var (
 	headingRe = regexp.MustCompile(`(?i)^#{1,6}\s*file budget\b`)
 	fenceRe   = regexp.MustCompile("^(`{3,}|~{3,})")
-	// A path may hold spaces and brackets, but not a list separator or glob.
-	bulletRe     = regexp.MustCompile("^-[ \t]+`[^`,;*?]+`$")
-	listRe       = regexp.MustCompile(`^(?:>\s*)*(?:[-*+]|\d+[.)])(?:\s|$)`)
-	tableRe      = regexp.MustCompile(`^\||^:?-{3,}:?\s*\|`)
+	// One path per unindented bullet. A path may hold spaces and brackets, but
+	// not padding, a backslash, a list separator or a glob.
+	bulletRe     = regexp.MustCompile("^- +`[^`,;*?\\\\\\s](?:[^`,;*?\\\\]*[^`,;*?\\\\\\s])?`[ \t]*$")
+	commentRe    = regexp.MustCompile(`^<!--[^<>]*-->$`)
 	codeSpanRe   = regexp.MustCompile("`[^`]*`")
 	shipsHeading = "## File Budget"
 )
@@ -72,9 +72,10 @@ func Parse(body string) ([]string, error) {
 }
 
 // Admit is the gate for declaring a task ready. It is stricter than Parse and
-// returns Parse's result only when the section cannot be misread: every line
-// Ship owns is a visible "- `path`" bullet, and nothing else in the section is
-// laid out as a list, table or sub-section.
+// returns Parse's result only for the one layout that cannot be misread: an
+// unindented "## File Budget" heading followed, up to the next "#" or "##"
+// heading, by nothing but unindented "- `path`" bullets, blank lines and
+// one-line comments.
 func Admit(body string) ([]string, error) {
 	owned, err := Parse(body)
 	if err != nil {
@@ -93,6 +94,9 @@ func Admit(body string) ([]string, error) {
 			if fenced[i] || commented[i] {
 				report("%q first appears inside a code fence or comment", line)
 			}
+			if !strings.HasPrefix(raw, "#") {
+				report("the %q heading must be unindented", line)
+			}
 		}
 		// Parse keeps reading at a second exact heading, even a hidden one.
 		if strings.EqualFold(line, shipsHeading) || !fenced[i] && !commented[i] && headingRe.MatchString(line) {
@@ -102,28 +106,15 @@ func Admit(body string) ([]string, error) {
 	if headings > 1 {
 		report("there is more than one %s heading, counting any \"## File Budget\" line in a code fence or comment", "File Budget")
 	}
-	shipReading := true
-	for i := start + 1; i < len(lines); i++ {
-		line := strings.TrimSpace(lines[i])
-		hidden := fenced[i] || commented[i]
-		if !hidden && (strings.HasPrefix(line, "# ") || strings.HasPrefix(line, "## ")) {
+	// No line allowed here can open a fence or a multi-line comment.
+	for _, line := range lines[start+1:] {
+		if strings.HasPrefix(line, "# ") || strings.HasPrefix(line, "## ") {
 			break
 		}
-		switch {
-		case strings.HasPrefix(line, "#"):
-			shipReading = false
-			if !hidden {
-				report("Ship stops reading at the sub-heading %q", line)
-			}
-		case shipReading && strings.HasPrefix(line, "-"):
-			if hidden {
-				report("Ship owns %q although it is hidden in a code fence or comment", line)
-			} else if !bulletRe.MatchString(line) {
-				report("write one path per bullet, - `path`, not %q", line)
-			}
-		case !hidden && (listRe.MatchString(line) || tableRe.MatchString(line)):
-			report("Ship ignores %q; list each file as - `path` before any heading", line)
+		if text := strings.TrimSpace(line); text == "" || commentRe.MatchString(text) || bulletRe.MatchString(line) {
+			continue
 		}
+		report("write one path per bullet, - `path`, with only blank lines and one-line comments besides; found %q", line)
 	}
 	if len(problems) > 0 {
 		return nil, fmt.Errorf("the File Budget does not match what Ship will own: %s", strings.Join(problems, "; "))

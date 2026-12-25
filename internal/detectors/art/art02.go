@@ -621,6 +621,10 @@ func art02BacktickedPath(text string) (string, bool) {
 }
 
 func art02ItemBudgetPaths(it art02Item) []string {
+	// An admitted budget has one reading: the one Ship will own.
+	if owned, err := filebudget.Admit(it.Body); err == nil {
+		return owned
+	}
 	lines, _ := art02Section(it.Body, "File Budget")
 	var paths []string
 	for _, line := range lines {
