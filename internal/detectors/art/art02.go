@@ -501,10 +501,12 @@ func validateART02Task(root string, it art02Item, known map[string]bool, maxFile
 		budgetPaths = append(budgetPaths, normalized)
 	}
 	if len(out) == 0 {
-		if _, err := filebudget.Admit(it.Body); err != nil {
+		if owned, err := filebudget.Admit(it.Body); err != nil {
 			out = append(out, art02Finding("high",
 				fmt.Sprintf("File Budget in %s cannot be admitted: %v", it.ID, err),
 				"List each file as exactly one bullet, - `path`, under a single ## File Budget heading.", 1.0, it.Rel))
+		} else {
+			budgetPaths = owned // Width is measured on what Ship will own.
 		}
 	}
 	effMaxFiles := maxFiles

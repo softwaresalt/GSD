@@ -172,21 +172,7 @@ func workflowTaskOwnedPathsContext(
 }
 
 func workflowMarkdownBody(raw []byte) (string, error) {
-	frontmatter, err := workflowMarkdownFrontmatter(raw)
-	if err != nil {
-		return "", err
-	}
-	if frontmatter == nil {
-		text := strings.ReplaceAll(string(raw), "\r\n", "\n")
-		if !utf8.Valid(raw) {
-			return "", errors.New("task file is not valid UTF-8")
-		}
-		return text, nil
-	}
-	text := strings.ReplaceAll(string(raw), "\r\n", "\n")
-	rest := strings.TrimPrefix(text, "---\n")
-	end := strings.Index(rest, "\n---\n")
-	return rest[end+5:], nil
+	return filebudget.Body(raw)
 }
 
 func workflowMarkdownFrontmatter(raw []byte) ([]byte, error) {

@@ -36,6 +36,19 @@ func TestAdmit(t *testing.T) {
 		{name: "bare numbered item", body: clean + "1. b_test.go\n", want: "b_test.go"},
 		{name: "inline triple backticks", body: "```gsd stage verify``` must pass.\n\n" + clean},
 		{name: "fence with info string inside a fence", body: "```md\n```go\n## File Budget\n```\n\n" + clean, want: "code fence"},
+		{name: "backlogit section marker", body: "<!-- BEGIN:description -->\n" + clean + "<!-- END:description -->\n"},
+		{name: "extensionless file under sub-heading", body: clean + "### Build\n- `Makefile`\n", want: "Makefile"},
+		{name: "fenced bullet", body: clean + "\n```md\n- `internal/other/x.go`\n```\n", want: "hidden"},
+		{name: "commented bullet", body: clean + "<!--\n- `.github/workflows/release.yml`\n-->\n", want: "hidden"},
+		{name: "bare bullet", body: clean + "- internal/a/b.go\n", want: "one path per bullet"},
+		{name: "comma joined", body: "## File Budget\n- `a.go,b.go`\n", want: "one path per bullet"},
+		{name: "markdown link", body: "## File Budget\n- [a.go](a.go)\n", want: "one path per bullet"},
+		{name: "glob", body: "## File Budget\n- `internal/a/*.go`\n", want: "one path per bullet"},
+		{name: "thematic break", body: clean + "\n---\n", want: "one path per bullet"},
+		{name: "pipe-less table", body: clean + "\nFile | Role\n:--- | ---\n`internal/a/b.go` | source\n", want: "ignores"},
+		{name: "tabbed star bullet", body: clean + "*\t`internal/a/b.go`\n", want: "ignores"},
+		{name: "quoted bullet", body: clean + "> - `internal/a/b.go`\n", want: "ignores"},
+		{name: "comment opener in code", body: "Strip the `<!--` marker:\n\n```html\n<!--\n```\n\n" + clean},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

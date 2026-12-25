@@ -10,14 +10,17 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf8"
 )
 
 var (
-	headingRe    = regexp.MustCompile(`(?i)^#{1,6}\s*file budget\b`)
-	fenceRe      = regexp.MustCompile("^(`{3,}|~{3,})")
-	numberedRe   = regexp.MustCompile(`^\d+[.)]\s`)
-	backtickRe   = regexp.MustCompile("`([^`]+)`")
-	extensionRe  = regexp.MustCompile(`\.[A-Za-z0-9]+$`)
+	headingRe = regexp.MustCompile(`(?i)^#{1,6}\s*file budget\b`)
+	fenceRe   = regexp.MustCompile("^(`{3,}|~{3,})")
+	// A path may hold spaces and brackets, but not a list separator or glob.
+	bulletRe     = regexp.MustCompile("^-[ \t]+`[^`,;*?]+`$")
+	listRe       = regexp.MustCompile(`^(?:>\s*)*(?:[-*+]|\d+[.)])(?:\s|$)`)
+	tableRe      = regexp.MustCompile(`^\||^:?-{3,}:?\s*\|`)
+	codeSpanRe   = regexp.MustCompile("`[^`]*`")
 	shipsHeading = "## File Budget"
 )
 
@@ -68,60 +71,81 @@ func Parse(body string) ([]string, error) {
 	return owned, nil
 }
 
-// Admit is the gate for declaring a task ready. It returns Parse's result only
-// when the budget lists nothing that Ship would misread or silently leave out.
-// It is stricter than Parse and never owns a path that Parse does not.
+// Admit is the gate for declaring a task ready. It is stricter than Parse and
+// returns Parse's result only when the section cannot be misread: every line
+// Ship owns is a visible "- `path`" bullet, and nothing else in the section is
+// laid out as a list, table or sub-section.
 func Admit(body string) ([]string, error) {
 	owned, err := Parse(body)
 	if err != nil {
 		return nil, err
 	}
 	var problems []string
+	report := func(format, line string) { problems = append(problems, fmt.Sprintf(format, line)) }
 	lines := splitLines(body)
 	fenced := fencedLines(lines)
+	commented := commentedLines(lines, fenced)
 	start, headings := -1, 0
 	for i, raw := range lines {
 		line := strings.TrimSpace(raw)
 		if start < 0 && strings.EqualFold(line, shipsHeading) {
 			start = i
-			if fenced[i] {
-				problems = append(problems, "the first ## File Budget heading is inside a code fence")
+			if fenced[i] || commented[i] {
+				report("%q first appears inside a code fence or comment", line)
 			}
 		}
-		if !fenced[i] && headingRe.MatchString(line) {
+		if !fenced[i] && !commented[i] && headingRe.MatchString(line) {
 			headings++
 		}
 	}
 	if headings > 1 {
-		problems = append(problems, "there is more than one File Budget heading")
+		report("there is more than one %s heading", "File Budget")
 	}
 	shipReading := true
 	for i := start + 1; i < len(lines); i++ {
 		line := strings.TrimSpace(lines[i])
-		if !fenced[i] && (strings.HasPrefix(line, "# ") || strings.HasPrefix(line, "## ")) {
+		hidden := fenced[i] || commented[i]
+		if !hidden && (strings.HasPrefix(line, "# ") || strings.HasPrefix(line, "## ")) {
 			break
 		}
 		switch {
 		case strings.HasPrefix(line, "#"):
 			shipReading = false
+			if !hidden {
+				report("Ship stops reading at the sub-heading %q", line)
+			}
 		case shipReading && strings.HasPrefix(line, "-"):
-			if entry := strings.TrimSpace(line[1:]); entry != "" && !exactEntry(entry) {
-				problems = append(problems, fmt.Sprintf("write one path per bullet, not %q", entry))
+			if hidden {
+				report("Ship owns %q although it is hidden in a code fence or comment", line)
+			} else if !bulletRe.MatchString(line) {
+				report("write one path per bullet, - `path`, not %q", line)
 			}
-		case strings.HasPrefix(line, "* ") || strings.HasPrefix(line, "+ "):
-			problems = append(problems, fmt.Sprintf("Ship ignores %q; use a - bullet", line))
-		case strings.HasPrefix(line, "|") || strings.HasPrefix(line, "- ") || numberedRe.MatchString(line):
-			for _, name := range namedPaths(line) {
-				if !slices.Contains(owned, strings.ReplaceAll(name, `\`, "/")) {
-					problems = append(problems, fmt.Sprintf("%q is listed but Ship will not own it", name))
-				}
-			}
+		case !hidden && (listRe.MatchString(line) || tableRe.MatchString(line)):
+			report("Ship ignores %q; list each file as - `path` before any heading", line)
 		}
 	}
 	if len(problems) > 0 {
 		return nil, fmt.Errorf("the File Budget does not match what Ship will own: %s", strings.Join(problems, "; "))
 	}
 	return owned, nil
+}
+
+// Body returns a task record's Markdown body, split from its frontmatter the
+// way Ship does it: only an exact "---" line opens or closes frontmatter.
+func Body(raw []byte) (string, error) {
+	if !utf8.Valid(raw) {
+		return "", errors.New("file is not valid UTF-8")
+	}
+	text := strings.ReplaceAll(string(raw), "\r\n", "\n")
+	rest, found := strings.CutPrefix(text, "---\n")
+	if !found {
+		return text, nil
+	}
+	_, body, closed := strings.Cut(rest, "\n---\n")
+	if !closed {
+		return "", errors.New("unterminated frontmatter")
+	}
+	return body, nil
 }
 
 func splitLines(body string) []string {
@@ -150,37 +174,27 @@ func fencedLines(lines []string) []bool {
 	return fenced
 }
 
-// namedPaths returns the file names a list item or table row puts forward:
-// every backticked path, and the leading word of the item or of each cell.
-func namedPaths(line string) []string {
-	var names []string
-	for _, span := range backtickRe.FindAllStringSubmatch(line, -1) {
-		names = append(names, span[1])
-	}
-	var parts []string
-	if strings.HasPrefix(line, "|") {
-		parts = strings.Split(line, "|")
-	} else if _, item, found := strings.Cut(line, " "); found {
-		parts = []string{item}
-	}
-	for _, part := range parts {
-		if words := strings.Fields(part); len(words) > 0 && !strings.Contains(words[0], "`") {
-			names = append(names, strings.TrimRight(words[0], ",:;."))
+// commentedLines reports which lines begin inside an HTML comment. A "<!--"
+// written as code does not open one.
+func commentedLines(lines []string, fenced []bool) []bool {
+	commented := make([]bool, len(lines))
+	open := false
+	for i, line := range lines {
+		commented[i] = open
+		for {
+			marker := "-->"
+			if !open {
+				if fenced[i] {
+					break
+				}
+				marker, line = "<!--", codeSpanRe.ReplaceAllString(line, "")
+			}
+			_, rest, found := strings.Cut(line, marker)
+			if !found {
+				break
+			}
+			line, open = rest, !open
 		}
 	}
-	names = slices.DeleteFunc(names, func(name string) bool { return !looksLikePath(name) })
-	slices.Sort(names)
-	return slices.Compact(names)
-}
-
-// exactEntry reports whether a bullet holds one path and nothing else.
-func exactEntry(entry string) bool {
-	if len(entry) > 2 && strings.HasPrefix(entry, "`") && strings.HasSuffix(entry, "`") {
-		return !strings.Contains(entry[1:len(entry)-1], "`")
-	}
-	return !strings.ContainsAny(entry, "` \t")
-}
-
-func looksLikePath(value string) bool {
-	return !strings.ContainsAny(value, " \t") && (strings.Contains(value, "/") || extensionRe.MatchString(value))
+	return commented
 }
