@@ -16,6 +16,9 @@ import (
 var (
 	headingRe = regexp.MustCompile(`(?i)^#{1,6}\s*file budget\b`)
 	fenceRe   = regexp.MustCompile("^(`{3,}|~{3,})")
+	// A raw HTML block starts a line (comments are judged separately, and links
+	// like <https://...> are not tags). <details> collapses wherever it is.
+	htmlRe = regexp.MustCompile(`(?i)^<(![^-]|\?|/?[a-z][a-z0-9-]*(\s|/|>|$))|<details\b`)
 	// One path per unindented bullet. A path may hold spaces and brackets, but
 	// not padding, a backslash, a list separator or a glob.
 	bulletRe     = regexp.MustCompile("^- +`[^`,;*?\\\\\\s](?:[^`,;*?\\\\]*[^`,;*?\\\\\\s])?`[ \t]*$")
@@ -119,15 +122,15 @@ func Admit(body string) ([]string, error) {
 	return owned, nil
 }
 
-// couldHide reports whether a trimmed line can swallow a heading below it: it
-// opens a code fence or a raw HTML block, or leaves a comment open.
+// couldHide reports whether a trimmed line can swallow or collapse a heading
+// below it: it opens a code fence or a raw HTML block, holds a <details> tag,
+// or leaves a comment open.
 func couldHide(line string) bool {
 	marker := fenceRe.FindString(line)
 	// A backtick run followed by another backtick is inline code, not a fence.
 	fence := marker != "" && (marker[0] != '`' || !strings.Contains(line[len(marker):], "`"))
-	html := strings.HasPrefix(line, "<") && !strings.HasPrefix(line, "<!--")
 	opened := strings.LastIndex(line, "<!--")
-	return fence || html || opened >= 0 && !strings.Contains(line[opened+len("<!--"):], "-->")
+	return fence || htmlRe.MatchString(line) || opened >= 0 && !strings.Contains(line[opened+len("<!--"):], "-->")
 }
 
 // Body returns a task record's Markdown body, split from its frontmatter the
