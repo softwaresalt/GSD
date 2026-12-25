@@ -13,6 +13,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/softwaresalt/GSD/internal/backlogroot"
+	"github.com/softwaresalt/GSD/internal/filebudget"
 	"github.com/softwaresalt/GSD/internal/gates"
 	"github.com/softwaresalt/GSD/internal/procexec"
 	"github.com/softwaresalt/GSD/internal/safefs"
@@ -261,46 +262,11 @@ func changedOutsideOwned(changed, owned []string) []string {
 }
 
 func parseWorkflowFileBudget(body string) ([]string, error) {
-	lines := strings.Split(strings.ReplaceAll(body, "\r\n", "\n"), "\n")
-	found := false
-	var owned []string
-	for i := 0; i < len(lines); i++ {
-		line := strings.TrimSpace(lines[i])
-		if strings.EqualFold(line, "## File Budget") {
-			found = true
-			continue
-		}
-		if found && strings.HasPrefix(line, "#") {
-			break
-		}
-		if !found || !strings.HasPrefix(line, "-") {
-			continue
-		}
-		item := strings.TrimSpace(strings.TrimPrefix(line, "-"))
-		item = strings.Trim(item, "`")
-		if item == "" {
-			continue
-		}
-		normalized, err := NormalizeOwnedPath(item)
-		if err != nil {
-			return nil, err
-		}
-		owned = append(owned, normalized)
-	}
-	owned = UniqueStrings(owned)
-	if !found || len(owned) == 0 {
-		return nil, errors.New("task has no readable ## File Budget")
-	}
-	return owned, nil
+	return filebudget.Parse(body)
 }
 
 func NormalizeOwnedPath(value string) (string, error) {
-	value = strings.ReplaceAll(strings.TrimSpace(value), `\`, "/")
-	if value == "" || path.IsAbs(value) || filepath.IsAbs(value) || value != path.Clean(value) ||
-		value == "." || value == ".." || strings.HasPrefix(value, "../") || strings.Contains(value, ":") {
-		return "", fmt.Errorf("invalid owned path %q", value)
-	}
-	return value, nil
+	return filebudget.NormalizePath(value)
 }
 
 func ComputeOwnedPathsDigest(workspace, commitOrHEAD string, manifestOwnedPaths []string) (string, error) {
