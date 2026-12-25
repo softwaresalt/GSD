@@ -4,14 +4,14 @@ date: "2026-12-25"
 created_at: "2026-12-25T02:34:52Z"
 branch: "feat/stage-ship-file-budget-parity"
 source_stash: "33FF1749"
-status: "awaiting-operator-disposition"
+status: "resolved-accept-residual"
 ---
 
 # Review-fix limit reached: File Budget admission
 
 Both review-fix cycles are used (`MaxReviewFixCycles = 2`). A delta review of commit `99b2887`
-reported four P1 findings. All four reproduce. No pull request was opened, because only the operator
-can disposition them.
+reported four P1 findings. All four reproduce. The pull request was held until the operator
+dispositioned them.
 
 ## Findings
 
@@ -32,6 +32,11 @@ The extra ownership in 1 and 2 comes from Ship's parser, which this change leave
 * `ACCEPT_RESIDUAL`: record the four cases as residual risk and open the pull request.
 * `GRANT_EXTENSION`: one more fix cycle for 1, 2 and 4.
 * `DEFER_C2`: capture them as a deferred stash entry, if judged a different contract surface.
+
+## Disposition
+
+The operator chose `ACCEPT_RESIDUAL` on 2026-12-25 (`2026-12-25T08:34:49Z`). No code changed. The four
+cases are recorded as residual risk in stash `8BE5BC51` and in the pull request body.
 
 ## Other state
 
