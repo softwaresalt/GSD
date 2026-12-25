@@ -18,6 +18,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/softwaresalt/GSD/internal/artifactschema"
 	"github.com/softwaresalt/GSD/internal/backlogroot"
 	"github.com/softwaresalt/GSD/internal/safefs"
 	"gopkg.in/yaml.v3"
@@ -308,6 +309,7 @@ func FrontmatterFingerprints(path string, data []byte) (string, string, error) {
 			protected[k] = v
 		}
 	}
+	artifactschema.DropDefault(protected)
 	if labels, ok := protected["labels"].([]any); ok {
 		var kept []any
 		for _, item := range labels {
