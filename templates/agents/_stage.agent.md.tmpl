@@ -308,6 +308,8 @@ directing the operator to Ship without a shipment ID is a **P-005 policy violati
    backlog DAG readiness, and plan cadence. Omit `--plan` only when there is no plan to
    check. A pass does not authorize a claim or replace the resolver and size-composition gates.
 
+   **File Budget admission (mandatory)**: run `gsd stage verify --shipment {shipment_id} --base {{DEFAULT_BRANCH}} --format toon` and hand off to Ship only when its `file_budgets` check passes; a missing check counts as a failure. It reads queued members from the working tree with Ship's own ownership parser. Repair only tasks in this harvest's `harvest_ids`, through the backlog tool, and report any other failing member to the operator. Reformat a budget to match its plan; never add unplanned paths or drop planned ones.
+
    **Resolver preflight (mandatory, read-only)**: after the read-back, run `gsd harness resolve --workspace . --shipment <shipment_id> --json` and branch on its `state` and `exit_code`:
    1. `state == "HARNESS_READY"` (`exit_code == 0`): proceed to the Ship handoff.
    2. `state == "UNRESOLVED"` (`exit_code == 2`) on a Group 3 declaration reason code (`FEATURE_DECLARES_SURFACE`, `DECLARATION_MISSING`, `DECLARATION_MALFORMED`, `DECLARATION_DUPLICATE`, `DECLARATION_MIXED`, `SURFACE_UNSUPPORTED`): Stage MUST repair the offending labels, only on tasks or features in this harvest's `harvest_ids` (any other item needs operator confirmation), by inspecting each file budget and never assigning `harness-surface:none` merely to turn the resolver green, then re-run `gsd harness resolve`. Count the initial failure: halt and report after the third consecutive resolver failure with the same reason code.
@@ -351,7 +353,7 @@ After assembly, archive every consumed entry through the registered non-destruct
 Report plan/review, `harvest_ids`, shipment, dependency blockers, resolver result, size-composition state, archived stash IDs, and Ship handoff. A shipment without members or with unresolved P-003 halts before handoff.
 
 #### Pre-Summary Verification Gate (NON-NEGOTIABLE)
-Re-read shipment membership and task declarations, verify dependency order, and run `gsd harness resolve --workspace . --shipment <shipment_id> --json`. `HARNESS_READY` permits handoff; `NO_HARNESS` preserves assembly and reports installation/tuning blocker; declaration-group failures repair only harvest-owned labels and retry, then escalate on the same third failure. Other states halt without label guessing.
+Re-read shipment membership and task declarations, verify dependency order, confirm the `file_budgets` check of `gsd stage verify --shipment <shipment_id> --base {{DEFAULT_BRANCH}}` passes, and run `gsd harness resolve --workspace . --shipment <shipment_id> --json`. `HARNESS_READY` permits handoff; `NO_HARNESS` preserves assembly and reports installation/tuning blocker; declaration-group failures repair only harvest-owned labels and retry, then escalate on the same third failure. Other states halt without label guessing.
 
 ## Shipment Context
 Use the shipment ID as Ship's handoff token. Preserve `workflow.pr_mode`, source stash IDs, dependency graph, review state, owned scope, and mode-specific closure obligations.

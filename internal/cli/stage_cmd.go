@@ -71,6 +71,11 @@ func runStage(args []string, stdout, stderr io.Writer) int {
 	}
 	stageRenderCheck(ctx, workspace, &report)
 	stageDAGCheck(workspace, shipment, &report)
+	if shipment != "" {
+		report.check("file_budgets", nil, gates.CheckShipmentFileBudgets(workspace, shipment))
+	} else {
+		report.skip("file_budgets", "no shipment requested")
+	}
 	if plan := flags.values["--plan"]; plan != "" {
 		report.check("plan_cadence", nil, stageCheckPlan(workspace, plan))
 	} else {

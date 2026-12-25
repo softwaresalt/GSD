@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/softwaresalt/GSD/internal/artifactschema"
 	"github.com/softwaresalt/GSD/internal/backlogexec"
 	"github.com/softwaresalt/GSD/internal/backlogroot"
 	"github.com/softwaresalt/GSD/internal/procexec"
@@ -1896,6 +1897,7 @@ func dispositionStableFields(fields map[string]any) map[string]any {
 			out[k] = v
 		}
 	}
+	artifactschema.DropDefault(out)
 	return out
 }
 

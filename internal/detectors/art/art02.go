@@ -14,6 +14,7 @@ import (
 
 	"github.com/softwaresalt/GSD/internal/backlogroot"
 	"github.com/softwaresalt/GSD/internal/detectors"
+	"github.com/softwaresalt/GSD/internal/filebudget"
 	"github.com/softwaresalt/GSD/internal/gates"
 	"github.com/softwaresalt/GSD/internal/safefs"
 )
@@ -25,7 +26,7 @@ const (
 	VersionART02    = "1.0.0"
 	CategoryART02   = "artifact_hygiene"
 	// DescriptionART02 documents what ART-02 verifies.
-	DescriptionART02 = "Plan and work-item soundness linter: validates queued/active backlog task items for passenger/luggage task width, companion completeness, backticked File Budget paths, harness-surface labels, acceptance criteria, resolvable parent/dependency/reference links, dependency cycles, and duplicate sibling titles."
+	DescriptionART02 = "Plan and work-item soundness linter: validates queued/active backlog task items for passenger/luggage task width, companion completeness, backticked File Budget paths that Ship's ownership parser reads the same way, harness-surface labels, acceptance criteria, resolvable parent/dependency/reference links, dependency cycles, and duplicate sibling titles."
 
 	// defaultMaxFilesPerTask is the default task-width budget (files per task).
 	defaultMaxFilesPerTask = 3
@@ -499,6 +500,15 @@ func validateART02Task(root string, it art02Item, known map[string]bool, maxFile
 		}
 		budgetPaths = append(budgetPaths, normalized)
 	}
+	if len(out) == 0 {
+		if owned, err := filebudget.Admit(it.Body); err != nil {
+			out = append(out, art02Finding("high",
+				fmt.Sprintf("File Budget in %s cannot be admitted: %v", it.ID, err),
+				"List each file as exactly one bullet, - `path`, under a single ## File Budget heading.", 1.0, it.Rel))
+		} else {
+			budgetPaths = owned // Width is measured on what Ship will own.
+		}
+	}
 	effMaxFiles := maxFiles
 	isMech := strings.EqualFold(it.BatchHomogeneity, "mechanical")
 	if !isMech {
@@ -611,6 +621,10 @@ func art02BacktickedPath(text string) (string, bool) {
 }
 
 func art02ItemBudgetPaths(it art02Item) []string {
+	// An admitted budget has one reading: the one Ship will own.
+	if owned, err := filebudget.Admit(it.Body); err == nil {
+		return owned
+	}
 	lines, _ := art02Section(it.Body, "File Budget")
 	var paths []string
 	for _, line := range lines {
