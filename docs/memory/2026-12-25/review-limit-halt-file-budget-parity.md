@@ -1,0 +1,42 @@
+---
+type: session-checkpoint
+date: "2026-12-25"
+created_at: "2026-12-25T02:34:52Z"
+branch: "feat/stage-ship-file-budget-parity"
+source_stash: "33FF1749"
+status: "awaiting-operator-disposition"
+---
+
+# Review-fix limit reached: File Budget admission
+
+Both review-fix cycles are used (`MaxReviewFixCycles = 2`). A delta review of commit `99b2887`
+reported four P1 findings. All four reproduce. No pull request was opened, because only the operator
+can disposition them.
+
+## Findings
+
+Each body below was run through `filebudget.Parse` and `filebudget.Admit`.
+
+| # | Input | Observed | Assessment |
+|---|---|---|---|
+| 1 | `## File Budget`, ``- `a.go` ``, then a heading underlined with `===`, then ``- `tests/b.go` `` | Admit passes; Ship owns both | Unusual layout for these records |
+| 2 | A bullet indented four spaces after a blank line, ``- `examples/not-owned.go` ``, then ``- `src/actual.go` `` | Admit passes; Ship owns both | Unusual; a fix must still allow nested bullets |
+| 3 | ``- `a.go` `` then the sentence ``Additional files: `b.go`, `c.go` `` | Admit passes; Ship owns only `a.go` | No reliable fix; Ship gets less access, not more |
+| 4 | ``- `data/37.7749,-122.4194.json` `` | Parse owns it; Admit rejects it | Fails closed; suggested P3 |
+
+None of these patterns appears in the 280 queued or archived task records that pass admission.
+The extra ownership in 1 and 2 comes from Ship's parser, which this change leaves as it was.
+
+## Operator options
+
+* `ACCEPT_RESIDUAL`: record the four cases as residual risk and open the pull request.
+* `GRANT_EXTENSION`: one more fix cycle for 1, 2 and 4.
+* `DEFER_C2`: capture them as a deferred stash entry, if judged a different contract surface.
+
+## Other state
+
+* Deferred finding already captured: stash `C19C3E2E` (admission does not run at Ship intake or
+  standalone harvest). The stash file is not committed.
+* Still open for the pull request: the self-install Stage and harvest template wording is looser than
+  the target-workspace template. Changing it needs `render-self` in write mode, which last tripped the
+  circuit breaker.
