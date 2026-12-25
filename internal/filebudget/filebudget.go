@@ -94,12 +94,13 @@ func Admit(body string) ([]string, error) {
 				report("%q first appears inside a code fence or comment", line)
 			}
 		}
-		if !fenced[i] && !commented[i] && headingRe.MatchString(line) {
+		// Parse keeps reading at a second exact heading, even a hidden one.
+		if strings.EqualFold(line, shipsHeading) || !fenced[i] && !commented[i] && headingRe.MatchString(line) {
 			headings++
 		}
 	}
 	if headings > 1 {
-		report("there is more than one %s heading", "File Budget")
+		report("there is more than one %s heading, counting any \"## File Budget\" line in a code fence or comment", "File Budget")
 	}
 	shipReading := true
 	for i := start + 1; i < len(lines); i++ {

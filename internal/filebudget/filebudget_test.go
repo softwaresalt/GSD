@@ -49,6 +49,8 @@ func TestAdmit(t *testing.T) {
 		{name: "tabbed star bullet", body: clean + "*\t`internal/a/b.go`\n", want: "ignores"},
 		{name: "quoted bullet", body: clean + "> - `internal/a/b.go`\n", want: "ignores"},
 		{name: "comment opener in code", body: "Strip the `<!--` marker:\n\n```html\n<!--\n```\n\n" + clean},
+		{name: "fenced second heading", body: clean + "\n```md\n## File Budget\n- `hidden.go`\n```\n", want: "more than one"},
+		{name: "commented second heading", body: clean + "\n<!--\n## File Budget\n- `hidden.go`\n-->\n", want: "more than one"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

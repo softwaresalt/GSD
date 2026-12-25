@@ -36,7 +36,15 @@ The extra ownership in 1 and 2 comes from Ship's parser, which this change leave
 ## Disposition
 
 The operator chose `ACCEPT_RESIDUAL` on 2026-12-25 (`2026-12-25T08:34:49Z`). No code changed. The four
-cases are recorded as residual risk in stash `8BE5BC51` and in the pull request body.
+cases are recorded as residual risk in stash `8BE5BC51` and in the pull request body.## Copilot review on PR 150
+
+Recorded after the PR was opened at `fee0d52`.
+
+* Finding 1, reproduced: a second `## File Budget` inside a fence or comment passed admission while
+  Ship owned the bullets under it. Not one of the four accepted cases. The operator chose
+  `GRANT_EXTENSION` (+1, this finding only) on 2026-12-25 (`2026-12-25T08:53:09Z`).
+* Finding 2, not reproduced: a symlinked `queue` or `archive` directory could be read by the
+  `file_budgets` check. The operator chose to decline it under the workspace threat model.
 
 ## Other state
 
