@@ -24,7 +24,6 @@ func TestART02BudgetPathsMatchAdmission(t *testing.T) {
 	for name, body := range map[string]string{
 		"plain":                   budget,
 		"inline triple backticks": "```gsd stage verify``` must pass.\n\n" + budget,
-		"mismatched fences":       "```md\n```go\n```\n\n" + budget,
 	} {
 		t.Run(name, func(t *testing.T) {
 			owned, err := filebudget.Admit(body)

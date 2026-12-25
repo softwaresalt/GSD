@@ -69,6 +69,15 @@ earlier threads are resolved. The pull request went back to draft. The operator 
 one-sentence fix by hand edit on 2026-12-25 (`2026-12-25T18:49:20Z`): template, installed harvest
 skill and one manifest checksum, verified with `render-self --no-bundle --check`.
 
+Copilot's review of `0414a5c` raised two threads, both reproduced; awaiting operator decision. A
+fence marker inside an HTML comment lets a budget rendered as code pass admission. ART-02's older
+scan reads past a `# Notes` heading and flags its bullets. No admitted record (7 queued, 264
+archived) has a code fence or multi-line comment above its budget.
+
+The operator decided on 2026-12-25 (`2026-12-25T19:37:36Z`): fix finding A by rejecting anything
+above the budget heading that can hide it, and reject a single-`#` heading after the budget, because
+notes are never a top-level section. Only a `##` heading or the end of the task ends the section.
+
 ## Other state
 
 * Deferred finding already captured: stash `C19C3E2E` (admission does not run at Ship intake or

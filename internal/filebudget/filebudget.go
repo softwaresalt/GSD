@@ -20,7 +20,6 @@ var (
 	// not padding, a backslash, a list separator or a glob.
 	bulletRe     = regexp.MustCompile("^- +`[^`,;*?\\\\\\s](?:[^`,;*?\\\\]*[^`,;*?\\\\\\s])?`[ \t]*$")
 	commentRe    = regexp.MustCompile(`^<!--[^<>]*-->$`)
-	codeSpanRe   = regexp.MustCompile("`[^`]*`")
 	shipsHeading = "## File Budget"
 )
 
@@ -72,10 +71,10 @@ func Parse(body string) ([]string, error) {
 }
 
 // Admit is the gate for declaring a task ready. It is stricter than Parse and
-// returns Parse's result only for the one layout that cannot be misread: an
-// unindented "## File Budget" heading followed, up to the next "#" or "##"
-// heading, by nothing but unindented "- `path`" bullets, blank lines and
-// one-line comments.
+// returns Parse's result only for the one layout that cannot be misread:
+// nothing above the "## File Budget" heading that could hide it, the heading
+// unindented, and then, up to the next "##" heading, nothing but unindented
+// "- `path`" bullets, blank lines and one-line comments.
 func Admit(body string) ([]string, error) {
 	owned, err := Parse(body)
 	if err != nil {
@@ -84,42 +83,51 @@ func Admit(body string) ([]string, error) {
 	var problems []string
 	report := func(format, line string) { problems = append(problems, fmt.Sprintf(format, line)) }
 	lines := splitLines(body)
-	fenced := fencedLines(lines)
-	commented := commentedLines(lines, fenced)
 	start, headings := -1, 0
 	for i, raw := range lines {
 		line := strings.TrimSpace(raw)
-		if start < 0 && strings.EqualFold(line, shipsHeading) {
+		switch {
+		case start >= 0:
+		case strings.EqualFold(line, shipsHeading):
 			start = i
-			if fenced[i] || commented[i] {
-				report("%q first appears inside a code fence or comment", line)
-			}
 			if !strings.HasPrefix(raw, "#") {
 				report("the %q heading must be unindented", line)
 			}
+		case couldHide(line):
+			report("no code fence, HTML tag or unclosed comment may come before the budget heading; found %q", line)
 		}
-		// Parse keeps reading at a second exact heading, even a hidden one.
-		if strings.EqualFold(line, shipsHeading) || !fenced[i] && !commented[i] && headingRe.MatchString(line) {
+		// Counted even inside a code example: Parse and the worktree gate read them there.
+		if headingRe.MatchString(line) {
 			headings++
 		}
 	}
 	if headings > 1 {
-		report("there is more than one %s heading, counting any \"## File Budget\" line in a code fence or comment", "File Budget")
+		report("there is more than one %s heading, counting those in code examples and comments", "File Budget")
 	}
-	// No line allowed here can open a fence or a multi-line comment.
 	for _, line := range lines[start+1:] {
-		if strings.HasPrefix(line, "# ") || strings.HasPrefix(line, "## ") {
+		if strings.HasPrefix(line, "## ") {
 			break
 		}
 		if text := strings.TrimSpace(line); text == "" || commentRe.MatchString(text) || bulletRe.MatchString(line) {
 			continue
 		}
-		report("write one path per bullet, - `path`, with only blank lines and one-line comments besides; found %q", line)
+		report("write one path per bullet, - `path`, with only blank lines and one-line comments besides (notes go under a ## heading); found %q", line)
 	}
 	if len(problems) > 0 {
 		return nil, fmt.Errorf("the File Budget does not match what Ship will own: %s", strings.Join(problems, "; "))
 	}
 	return owned, nil
+}
+
+// couldHide reports whether a trimmed line can swallow a heading below it: it
+// opens a code fence or a raw HTML block, or leaves a comment open.
+func couldHide(line string) bool {
+	marker := fenceRe.FindString(line)
+	// A backtick run followed by another backtick is inline code, not a fence.
+	fence := marker != "" && (marker[0] != '`' || !strings.Contains(line[len(marker):], "`"))
+	html := strings.HasPrefix(line, "<") && !strings.HasPrefix(line, "<!--")
+	opened := strings.LastIndex(line, "<!--")
+	return fence || html || opened >= 0 && !strings.Contains(line[opened+len("<!--"):], "-->")
 }
 
 // Body returns a task record's Markdown body, split from its frontmatter the
@@ -142,51 +150,4 @@ func Body(raw []byte) (string, error) {
 
 func splitLines(body string) []string {
 	return strings.Split(strings.ReplaceAll(body, "\r\n", "\n"), "\n")
-}
-
-// fencedLines reports which lines sit inside a Markdown code fence.
-func fencedLines(lines []string) []bool {
-	fenced := make([]bool, len(lines))
-	open := ""
-	for i, raw := range lines {
-		line := strings.TrimSpace(raw)
-		marker := fenceRe.FindString(line)
-		rest := line[len(marker):]
-		switch {
-		// A backtick run followed by another backtick is inline code, not a fence.
-		case open == "" && marker != "" && (marker[0] != '`' || !strings.Contains(rest, "`")):
-			open = marker
-		// Only a bare run closes a fence.
-		case open != "" && marker != "" && rest == "" && marker[0] == open[0] && len(marker) >= len(open):
-			open = ""
-		default:
-			fenced[i] = open != ""
-		}
-	}
-	return fenced
-}
-
-// commentedLines reports which lines begin inside an HTML comment. A "<!--"
-// written as code does not open one.
-func commentedLines(lines []string, fenced []bool) []bool {
-	commented := make([]bool, len(lines))
-	open := false
-	for i, line := range lines {
-		commented[i] = open
-		for {
-			marker := "-->"
-			if !open {
-				if fenced[i] {
-					break
-				}
-				marker, line = "<!--", codeSpanRe.ReplaceAllString(line, "")
-			}
-			_, rest, found := strings.Cut(line, marker)
-			if !found {
-				break
-			}
-			line, open = rest, !open
-		}
-	}
-	return commented
 }
