@@ -103,6 +103,10 @@ Before creating anything, apply backlog shaping rules:
    same task, an active sibling, or an archive-resident `done` sibling in the
    shipment-union File Budget; incomplete passenger/test pairing must halt
    harvest rather than allow the test to disappear outside the budget.
+   Write each File Budget entry as exactly one bullet, ``- `path/to/file` ``,
+   with nothing else on the line: no tables, `*` bullets, annotations or
+   sub-headings (put notes in prose below the list). `gsd stage verify`
+   rejects any budget Ship would misread or partly ignore.
 2. Keep each task within a single skill domain.
 3. Require a verifiable exit state for every task and subtask.
 4. Preserve plan references so downstream execution can trace work

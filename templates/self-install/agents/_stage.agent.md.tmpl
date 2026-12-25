@@ -247,10 +247,10 @@ operator to Ship without a shipment ID is a **P-005 policy violation**.
 5. **Verify the manifest** by reading the shipment back with `backlogit_get_shipment`
    and confirming the item count matches the harvested hierarchy. Report discrepancies.
 
-   Prefer `gsd stage verify --shipment {shipment_id} --plan {plan_path} --format toon`
-   for frontmatter and Markdown, self-install render drift, DAG readiness, and plan cadence.
-   Omit `--plan` only when there is no plan to check. A pass does not authorize a claim
-   or replace the resolver and size-composition gates.
+   Run `gsd stage verify --shipment {shipment_id} --plan {plan_path} --format toon`
+   for frontmatter and Markdown, render drift, DAG readiness, plan cadence and `file_budgets`
+   (a failure blocks handoff; never widen a budget to pass). Omit `--plan` only when there is
+   no plan. A pass does not authorize a claim or replace the resolver and size-composition gates.
 
    **Resolver preflight (mandatory, read-only)**: after the read-back, run `gsd harness resolve --workspace . --shipment <shipment_id> --json` and branch on its `state` and `exit_code`:
    1. `state == "HARNESS_READY"` (`exit_code == 0`): proceed to the Ship handoff.
