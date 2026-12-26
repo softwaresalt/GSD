@@ -650,13 +650,59 @@ printf 'AGENT=%s\nTEMP=%s\nTMP=%s\nTMPDIR=%s\nCEIL=%s\n' "$AGENT_TEMP_DIR" "$TEM
 	return true
 }
 
+// The launcher runs for as long as the agent does, so whatever it holds open
+// must not stop the agent from publishing files by rename (render-self, state
+// writes). It must still stop the pinned directories from being swapped away.
+func TestStartupLauncherAllowsPublicationWhileAgentRuns(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows directory share modes")
+	}
+	root := repoRootForPrePushTest(t)
+	pwsh := findPowerShellForTest(t)
+	probeText := `$ws = $env:GSD_STARTUP_PROBE_ROOT
+$directories = @((Split-Path -Parent $ws), $ws)
+$directories += @('.gsd', '.gsd\runtime', '.gsd\runtime\tmp', '.bin', '.bin\bun-cache') | ForEach-Object { Join-Path $ws $_ }
+$results = @(foreach ($directory in $directories) {
+    $destination = Join-Path $directory 'published'
+    Set-Content -LiteralPath $destination -Value 'old'
+    Set-Content -LiteralPath "$destination.tmp" -Value 'new'
+    try { [IO.File]::Move("$destination.tmp", $destination, $true); "published $directory" }
+    catch { "blocked $directory : $($_.Exception.Message)" }
+})
+foreach ($name in '.gsd', '.bin') {
+    try { [IO.Directory]::Move((Join-Path $ws $name), (Join-Path $ws "$name-swapped")); $results += "swapped $name" }
+    catch { $results += "pinned $name" }
+}
+$results | Set-Content -LiteralPath $env:GSD_STARTUP_PROBE_LOG -Encoding utf8
+exit 0
+`
+	for _, path := range []string{"start.ps1", filepath.FromSlash("templates/scripts/start.ps1.tmpl")} {
+		t.Run(path, func(t *testing.T) {
+			raw, err := os.ReadFile(filepath.Join(root, path))
+			if err != nil {
+				t.Fatal(err)
+			}
+			ws := initTempGitRepoForHook(t)
+			script := string(raw)
+			if path == "start.ps1" {
+				installDogfoodStartupFixtures(t, ws)
+			} else {
+				script = renderStartupScript(script, true)
+			}
+			extra := map[string]string{"GSD_STARTUP_PROBE_ROOT": ws}
+			if !runPowerShellStartupAgent(t, pwsh, script, ws, probeText, extra) {
+				t.Fatal("PowerShell startup failed")
+			}
+			log := readStartupProbeLog(t, ws)
+			if strings.Count(log, "published ") != 7 || strings.Count(log, "pinned ") != 2 {
+				t.Fatalf("want 7 published directories and 2 pinned ones, got:\n%s", log)
+			}
+		})
+	}
+}
+
 func runPowerShellStartupProbe(t *testing.T, pwsh, script, ws, envLocal string, extra map[string]string) bool {
 	t.Helper()
-	start := filepath.Join(ws, "start.ps1")
-	if err := os.WriteFile(start, []byte(script), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	probe := filepath.Join(ws, "copilot-probe.ps1")
 	probeText := `$child = Join-Path $env:AGENT_TEMP_DIR 'probe-child'
 New-Item -ItemType Directory -Path $child -Force | Out-Null
 $git = Get-Command git -ErrorAction SilentlyContinue
@@ -673,6 +719,18 @@ if ($git) {
 ) | Set-Content -LiteralPath $env:GSD_STARTUP_PROBE_LOG -Encoding utf8
 exit 0
 `
+	return runPowerShellStartupAgent(t, pwsh, script, ws, probeText, extra)
+}
+
+// runPowerShellStartupAgent launches script with probeText standing in for the
+// agent CLI, so the probe runs while the launcher is still active.
+func runPowerShellStartupAgent(t *testing.T, pwsh, script, ws, probeText string, extra map[string]string) bool {
+	t.Helper()
+	start := filepath.Join(ws, "start.ps1")
+	if err := os.WriteFile(start, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	probe := filepath.Join(ws, "copilot-probe.ps1")
 	if err := os.WriteFile(probe, []byte(probeText), 0o700); err != nil {
 		t.Fatal(err)
 	}

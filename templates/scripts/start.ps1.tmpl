@@ -272,7 +272,15 @@ namespace GsdStartupDirectoryPin
 '@
     }
     $pinnedHandles = [System.Collections.Generic.List[Microsoft.Win32.SafeHandles.SafeFileHandle]]::new()
+    $writeGuardHandles = [System.Collections.Generic.List[Microsoft.Win32.SafeHandles.SafeFileHandle]]::new()
+    function Close-GsdWriteGuards {
+        for ($i = $writeGuardHandles.Count - 1; $i -ge 0; $i--) {
+            $writeGuardHandles[$i].Dispose()
+        }
+        $writeGuardHandles.Clear()
+    }
     function Close-GsdPinnedHandles {
+        Close-GsdWriteGuards
         for ($i = $pinnedHandles.Count - 1; $i -ge 0; $i--) {
             $pinnedHandles[$i].Dispose()
         }
@@ -306,7 +314,7 @@ namespace GsdStartupDirectoryPin
             throw [System.ComponentModel.Win32Exception]::new([Runtime.InteropServices.Marshal]::GetLastWin32Error())
         }
         $guardHandle = [Microsoft.Win32.SafeHandles.SafeFileHandle]::new($guardRawHandle, $true)
-        $null = $pinnedHandles.Add($guardHandle)
+        $null = $writeGuardHandles.Add($guardHandle)
         return Test-GsdPinnedDirectoryAttributes $guardRawHandle $Path
     }
     try {
@@ -433,6 +441,11 @@ foreach ($seg in $relTempSegments) {
         exit 1
     }
 }
+
+# The write guards cover directory creation and verification only. Held longer,
+# they fail every rename into these directories (manifest, bundle and state
+# writes). The delete-denying pins stay open through the Copilot process.
+if ($directorySeparator -eq '\') { Close-GsdWriteGuards }
 
 if ($env:AGENT_TEMP_DIR -eq $DefaultAgentTempDir) {
     $cutoff = [DateTime]::UtcNow.AddDays(-7)
