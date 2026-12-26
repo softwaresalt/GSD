@@ -230,6 +230,14 @@ func TestStartupScriptsAndTemplatesEnforceAgentTempDirAndGitCeilingContainment(t
 				}
 			}
 			copilotLaunch := strings.Index(text, "& $copilotExe @copilotArguments")
+			// Hosted CI runs on Linux, where the behavioral publication test skips,
+			// so check the write-guard lifetime structurally too.
+			tempVerified := strings.Index(text, "Refusing symlink or reparse point in AGENT_TEMP_DIR: $createdTempPath")
+			guardClose := strings.Index(text, `if ($directorySeparator -eq '\') { Close-GsdWriteGuards }`)
+			if !strings.Contains(windowsBlock, "$writeGuardHandles.Add($guardHandle)") ||
+				tempVerified < 0 || guardClose <= tempVerified || copilotLaunch <= guardClose {
+				t.Fatalf("%s: %s must close the write guards after temp verification and before Copilot starts", startupTempMarker, item.path)
+			}
 			pinClose := strings.Index(text, "Close-GsdPinnedHandles")
 			pinDisposeAfterLaunch := -1
 			if copilotLaunch >= 0 {
@@ -663,10 +671,10 @@ func TestStartupLauncherAllowsPublicationWhileAgentRuns(t *testing.T) {
 $directories = @((Split-Path -Parent $ws), $ws)
 $directories += @('.gsd', '.gsd\runtime', '.gsd\runtime\tmp', '.bin', '.bin\bun-cache') | ForEach-Object { Join-Path $ws $_ }
 $results = @(foreach ($directory in $directories) {
+    # Windows PowerShell 5.1 has no overwriting File.Move, so rename to a new name.
     $destination = Join-Path $directory 'published'
-    Set-Content -LiteralPath $destination -Value 'old'
     Set-Content -LiteralPath "$destination.tmp" -Value 'new'
-    try { [IO.File]::Move("$destination.tmp", $destination, $true); "published $directory" }
+    try { [IO.File]::Move("$destination.tmp", $destination); "published $directory" }
     catch { "blocked $directory : $($_.Exception.Message)" }
 })
 foreach ($name in '.gsd', '.bin') {
