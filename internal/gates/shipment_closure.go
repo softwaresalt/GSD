@@ -367,7 +367,10 @@ func ParseMarkdownFrontmatter(path string) (map[string]any, string, error) {
 	if err != nil {
 		return map[string]any{}, "", nil
 	}
-	text := string(raw)
+	return parseMarkdownFrontmatterText(string(raw))
+}
+
+func parseMarkdownFrontmatterText(text string) (map[string]any, string, error) {
 	m := duplicateFrontmatterSplitterRe.FindStringSubmatch(text)
 	if m == nil {
 		return map[string]any{}, text, nil

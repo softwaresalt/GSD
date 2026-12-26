@@ -51,14 +51,18 @@ the same long-lived local owner. A dead owner still requires checkpoint recovery
 `gsd gate file-budgets` is a read-only admission surface shared by Stage, Ship,
 Orchestrator routing, and standalone harvest. Select exactly one source:
 
-* `--stdin` reads a proposed Markdown task body (or complete task record) from
-  standard input, at most 1 MiB; an optional `--task ID` labels diagnostics when
-  an actual ID is already known. No shipment ID or predicted task ID is needed.
+* `--stdin` reads a proposed Markdown task body from standard input, at most
+  1 MiB; it does not strip frontmatter or leading thematic rules. Add `--record`
+  when the input is a complete task record with frontmatter. An optional
+  `--task ID` labels diagnostics when an actual ID is already known. No shipment
+  ID or predicted task ID is needed.
 * `--task ID` reads the live backlog record in the working tree; use the actual
   ID returned by the backlog tool for harvest read-back.
 * `--shipment ID` checks all live executable task members, including uncommitted
   records. Archived and completed task members are skipped; unavailable or
   unreadable live records and invalid budgets fail closed and name the task.
+  Add `--revision REF` to read committed records at a selected branch or commit
+  without switching the working tree (for example, Orchestrator routing).
 
 Use `--workspace PATH` when running from another directory, and `--json` or
 `--format toon|json|text` for the result. The validator is not a mutation surface

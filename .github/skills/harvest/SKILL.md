@@ -108,7 +108,8 @@ Before creating anything, apply backlog shaping rules:
    section holds only those bullets, blank lines and one-line comments: put
    notes under a separate `## Notes` heading. Validate each proposed task body
    before writing it: pipe the Markdown to `gsd gate file-budgets --stdin`
-   (no shipment ID is required or predicted). The command uses Ship's canonical
+   (no shipment ID is required or predicted). Use `--stdin --record` only when
+   piping a complete task record with frontmatter. The command uses Ship's canonical
    admission; halt on failure, never treat an unavailable validator as a pass.
 2. Keep each task within a single skill domain.
 3. Require a verifiable exit state for every task and subtask.

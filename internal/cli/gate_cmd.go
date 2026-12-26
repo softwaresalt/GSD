@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/softwaresalt/GSD/internal/backlogroot"
 	"github.com/softwaresalt/GSD/internal/detectors"
@@ -36,7 +37,7 @@ const GateUsage = `gsd gate — deterministic lifecycle gates
 
 Subcommands:
   check              Run deterministic validation gates on modified files (pre_task_completion).
-  file-budgets       Read-only File Budget admission: --shipment ID | --task ID | --stdin.
+  file-budgets       Read-only admission: --shipment ID [--revision REF] | --task ID | --stdin [--record].
   pre-review         Run detector-based pre-review analysis on the current diff.
   size               Estimate a task's T-shirt size and write it back (pre_execution).
   copilot-review     Fail-closed pre-merge gate: Copilot review complete for HEAD + threads resolved.
@@ -116,12 +117,13 @@ func runGate(args []string, stdout, stderr io.Writer) int {
 }
 
 func runGateFileBudgets(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
-	const usage = "Usage: gsd gate file-budgets [--workspace PATH] (--shipment ID | --task ID | --stdin [--task ID]) [--json|--format toon|json|text]\n"
-	if fileBudgetHelp(args) {
+	const usage = "Usage: gsd gate file-budgets [--workspace PATH] (--shipment ID [--revision REF] | --task ID | --stdin [--task ID] [--record]) [--json|--format toon|json|text]\n"
+	_, normalized, formatErr := parseExtendedOutputFormat(args)
+	if formatErr == nil && fileBudgetHelp(normalized) {
 		write(stdout, usage)
 		return 0
 	}
-	flags, err := parseCommandFlags(args, map[string]bool{"--workspace": true, "--shipment": true, "--task": true}, map[string]bool{"--stdin": true}, FormatText)
+	flags, err := parseCommandFlags(args, map[string]bool{"--workspace": true, "--shipment": true, "--task": true, "--revision": true}, map[string]bool{"--stdin": true, "--record": true}, FormatText)
 	if err == nil {
 		err = allowCommandFormats(flags, FormatText, FormatJSON, FormatTOON)
 	}
@@ -130,6 +132,10 @@ func runGateFileBudgets(args []string, stdin io.Reader, stdout, stderr io.Writer
 		switch {
 		case shipment != "" && (task != "" || proposed):
 			err = errors.New("--shipment cannot be combined with --task or --stdin")
+		case flags.bools["--record"] && !proposed:
+			err = errors.New("--record requires --stdin")
+		case flags.values["--revision"] != "" && shipment == "":
+			err = errors.New("--revision requires --shipment")
 		case shipment == "" && task == "" && !proposed:
 			err = errors.New("specify --shipment ID, --task ID, or --stdin")
 		}
@@ -160,8 +166,12 @@ func runGateFileBudgets(args []string, stdin io.Reader, stdout, stderr io.Writer
 		} else if len(raw) > 1<<20 {
 			err = errors.New("proposed task body exceeds 1 MiB")
 		} else {
-			var body string
-			body, err = filebudget.Body(raw)
+			body := string(raw)
+			if !utf8.Valid(raw) {
+				err = errors.New("file is not valid UTF-8")
+			} else if flags.bools["--record"] {
+				body, err = filebudget.Body(raw)
+			}
 			if err == nil {
 				paths, admitErr := filebudget.Admit(body)
 				entry := gates.TaskFileBudget{ID: task, Status: "pass", Paths: paths}
@@ -183,7 +193,11 @@ func runGateFileBudgets(args []string, stdin io.Reader, stdout, stderr io.Writer
 		}
 		report.Tasks = append(report.Tasks, entry)
 	default:
-		report.Tasks, err = gates.ShipmentFileBudgets(workspace, report.Shipment)
+		if revision := flags.values["--revision"]; revision != "" {
+			report.Tasks, err = gates.ShipmentFileBudgetsAtRevision(workspace, report.Shipment, revision)
+		} else {
+			report.Tasks, err = gates.ShipmentFileBudgets(workspace, report.Shipment)
+		}
 	}
 	if err != nil {
 		report.Status, report.Message = "fail", err.Error()

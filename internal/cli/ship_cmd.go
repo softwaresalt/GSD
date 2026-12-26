@@ -336,7 +336,7 @@ func shipVerifyTask(ctx context.Context, workspace, shipment, sessionID, base, t
 	} else {
 		owned, err = workflow.TaskOwnedPaths(workspace, task, "HEAD")
 	}
-	if err == nil && live.Status == "pass" && !slices.Equal(live.Paths, owned) {
+	if err == nil && len(live.Paths) > 0 && !slices.Equal(live.Paths, owned) {
 		err = fmt.Errorf("task %s File Budget differs between working tree (%s) and HEAD (%s); commit the intended budget before selective verification",
 			task, strings.Join(live.Paths, ", "), strings.Join(owned, ", "))
 	}

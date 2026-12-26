@@ -154,7 +154,7 @@ For `split`, execute this Plan-PR handoff before Step 2:
 4. Verify `gh pr view <plan_pr> --json state,mergedAt,mergeCommit` reports `MERGED`; sync `{{DEFAULT_BRANCH}}` with `gsd op git sync-main`, then continue to Step 2 for admission before invoking Ship on a fresh implementation branch. Do not route Ship on an open, unapproved, or unmerged Plan PR.
 
 ### Step 2: Route to Ship (when a queued shipment is ready)
-1. Re-check every `blocks` predecessor is `shipped`, then repeat the pre-claim gate. Before dispatch, run `gsd gate file-budgets --shipment {shipment_id} --format toon` read-only on the queued shipment; halt on a missing or failed check, report task IDs, and never claim or repair its records yourself.
+1. Re-check every `blocks` predecessor is `shipped`, then repeat the pre-claim gate. Resolve `{selected_branch}` from the shipment/branch binding; before dispatch, run `gsd gate file-budgets --shipment {shipment_id} --revision {selected_branch} --format toon` read-only on that committed revision, not the default-branch working tree. Halt on a missing or failed check, report task IDs, and never claim or repair its records yourself.
 2. Resolve Stage with `gsd routing resolve --workspace . --site stage --json`, using only a declared degraded fallback when unavailable. Never bake `--model` into a CLI command.
 3. Resolve Ship the same way. Emit `ROUTING_DEGRADED` if overrides cannot be honored.
 4. Give Ship one eligible ID and preserved scope. Ship owns `gsd session`, task receipts, `gsd review escape-prompt`, pre-PR, PR, closure, and release. Orchestrator never supplies `--allow-cascade` or `--skip-rubber-duck-check`.

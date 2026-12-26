@@ -156,9 +156,10 @@ Ship owns only `agent: ship` checkpoints. There is no automatic resume under any
 2. Resolve feature/task membership, dependencies, open closure conditions, owned paths, and file budgets. Reject `BRANCH_CONTAINS_BACKLOG_ID`; use semantic slugs. Ship start's native `file_budgets` check is the same as `gsd gate file-budgets --shipment {shipment_id}`; it runs before a new lease or claim and never bypasses invalid live tasks.
 3. Resolve and consume the shipment's `selected_branch` verbatim. Compare the current branch with `selected_branch`; never fall back to a derived name.
 4. Create only with `gsd op git ensure-branch --shipment {shipment_id}`, then confirm the current branch equals `selected_branch` verbatim.
-5. Require `gsd ship start {shipment_id} --session-id {session_id} --format toon`
+5. Require `gsd ship start {shipment_id} --session-id {session_id} --owner-pid {durable_owner_pid} --format toon`
    for topology, the lease, the pre-claim baseline, a queued-only claim, and the test graph.
    Halt if intake fails; do not invoke gsd session acquire separately.
+   Resolve and verify a long-lived owner PID before short-lived tool shells; never use a disposable shell PID.
    Resolve harness mode separately and fail closed on unresolved `harness-surface` or topology.
    Prefer `gsd ship verify --shipment {shipment_id} --task {task_id} --session-id {session_id} --format toon`
    for task-scoped selective checks; still record task-finish and rubber-duck receipts.
