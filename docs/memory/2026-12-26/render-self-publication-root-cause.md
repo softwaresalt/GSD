@@ -3,7 +3,7 @@ type: session-checkpoint
 date: "2026-12-26"
 created_at: "2026-12-26T01:29:42Z"
 branch: "fix/launcher-directory-write-guards"
-status: "fixed-in-fixtures-awaiting-live-recovery"
+status: "live-recovered-awaiting-review"
 ---
 
 # Render-self publication failure: root cause and fix
@@ -63,28 +63,16 @@ covers the workspace root and its ancestors.
 * A template edit in the copy made `--check` report the Markdown, ZIP and
   manifest.
 
-## Live recovery (not done)
+## Live recovery
 
-A running old launcher still holds its guards, so the live workspace shows two
-pending paths: `.bin/gsd-assets.zip` and the `start.ps1` checksum in
-`.gsd/harness-manifest.yaml`. No live write was attempted.
+The recovery render ran outside the agent session. Its own output was not
+captured. Checked afterwards on the fix branch:
 
-1. Close every terminal that ran the old `start.ps1`.
-2. In a plain PowerShell at the workspace root, on the fix branch:
-
-   ```powershell
-   $g = '.gsd\runtime\tmp\candidate\gsd.exe'
-   go build -o $g .\cmd\gsd
-   & $g render-self --workspace .          # expect the two paths above
-   & $g render-self --workspace .          # expect 0 changed paths
-   & $g render-self --workspace . --check  # expect exit 0
-   & $g verify-workspace --workspace .
-   ```
-
-3. Commit the manifest change.
-
-A candidate path is used because running `gsd mcp` processes prevent replacing
-`.bin\gsd.exe`.
+* `.bin\gsd.exe render-self --workspace . --check`: PASS, 0 changed paths.
+* `.bin\gsd.exe verify-workspace`: PASS, 0 blockers, 0 warnings.
+* `.bin\gsd-assets.zip` was rewritten at `2026-12-26T03:46:52Z`.
+* The only manifest change is the `start.ps1` checksum, which matches the file.
+* A rename inside `.gsd` succeeded, so no old launcher was holding its guards.
 
 ## Rollback
 
