@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Fixed
+
+- **`start.ps1` no longer blocks file publication for the whole session
+  (Windows):** its write-denying directory guards now close after startup
+  creates and checks the runtime directories. While they stayed open, every
+  rename into the workspace root, `.gsd`, `.gsd\runtime`, the temp directory and
+  `.bin` failed with "being used by another process", which broke
+  `gsd render-self` publication of the manifest and asset bundle. The
+  delete-denying pins still last for the Copilot process. Restart the launcher to
+  pick up the fix.
+
 ### Changed
 
 - **Operation-substrate compatibility facades removed (Phase 2, Milestone 3):**

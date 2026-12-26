@@ -65,3 +65,8 @@ The operator approved editing the two checksum lines by hand (2026-12-25 UTC).
 `render-self --workspace . --no-bundle --check` then passed with 0 changed paths, and
 `verify-workspace` reported no blockers or warnings. The cause of the rename failure is still unknown,
 and `.bin\gsd-assets.zip` has not been rebuilt.
+
+## Later finding
+
+The cause was identified on 2026-12-26: `start.ps1` held write-denying handles on these directories.
+See `docs/memory/2026-12-26/render-self-publication-root-cause.md`.
