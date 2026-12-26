@@ -244,7 +244,11 @@ func evaluatePRModeStagingAdmission(workspace, shipmentID, phase, prModeOverride
 	curBranch, brc := runGit("symbolic-ref", "--short", "-q", "HEAD")
 	if phase == "pre_claim" && brc == 0 && slices.Contains(defs, curBranch) {
 		branchExists := false
-		for _, cand := range expectedBranches {
+		candidates := expectedBranches
+		if dispatch && selectedBranch != "" {
+			candidates = []string{selectedBranch}
+		}
+		for _, cand := range candidates {
 			if _, rc := runGit("rev-parse", "--verify", "--quiet", "refs/heads/"+cand); rc == 0 {
 				branchExists = true
 				if _, mrc := runGit("cat-file", "-e", cand+":"+manifestRel); mrc == 0 {

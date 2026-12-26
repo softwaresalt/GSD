@@ -203,21 +203,24 @@ func workflowTaskBudgetPathsContext(
 	if err != nil {
 		return nil, err
 	}
-	lookups := paths
 	if admit {
-		lookups = append(append([]string(nil), paths...), path.Dir(paths[0]), path.Dir(paths[1]))
+		parents := []string{path.Dir(paths[0]), path.Dir(paths[1])}
+		parentTree, err := workflowReadGitPathsAtRevision(ctx, workspace, commit, parents, false)
+		if err != nil {
+			return nil, fmt.Errorf("read task %s parents at %s: %w", taskID, commit, err)
+		}
+		for _, rel := range parents {
+			if entry, exists := parentTree.Entries[rel]; exists && (entry.Type != "tree" || entry.Mode != "040000") {
+				return nil, fmt.Errorf("task %s parent %s at %s is not a directory", taskID, rel, commit)
+			}
+		}
 	}
-	tree, err := workflowReadGitPathsAtRevision(ctx, workspace, commit, lookups, true)
+	tree, err := workflowReadGitPathsAtRevision(ctx, workspace, commit, paths, true)
 	if err != nil {
 		return nil, fmt.Errorf("read task %s at %s: %w", taskID, commit, err)
 	}
 	var raw []byte
 	if admit {
-		for _, rel := range []string{path.Dir(paths[0]), path.Dir(paths[1])} {
-			if entry, exists := tree.Entries[rel]; exists && (entry.Type != "tree" || entry.Mode != "040000") {
-				return nil, fmt.Errorf("task %s parent %s at %s is not a directory", taskID, rel, commit)
-			}
-		}
 		for _, rel := range paths {
 			if entry, exists := tree.Entries[rel]; exists && (entry.Type != "blob" || (entry.Mode != "100644" && entry.Mode != "100755")) {
 				return nil, fmt.Errorf("task %s record %s at %s is not a regular file", taskID, rel, commit)

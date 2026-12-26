@@ -73,7 +73,7 @@ and `docs/memory/` artifacts.
      `head: active (resume)` in `preflight` and let Ship's lifecycle gates
      govern the in-flight shipment.
    * When the scope head is `queued`, run the read-only preflight probe:
-     `gsd gate pipeline-topology --mode agent --shipment {head_id} --phase pre_claim --json`
+     `gsd gate pipeline-topology --mode agent --shipment {head_id} --phase pre_claim --json --pre-dispatch`
    * If the `queued` scope head is blocked (for example `HOLD`,
      `UNSEQUENCED_SHIPMENT`, or an unfinished external predecessor), halt
      immediately with `DARK_MODE_PREFLIGHT_BLOCKED` and record no activation.

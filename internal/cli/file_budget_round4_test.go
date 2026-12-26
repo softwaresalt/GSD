@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/softwaresalt/GSD/internal/session"
 )
 
 func TestShipHelpIsNotAFlagValue(t *testing.T) {
@@ -50,11 +52,86 @@ func TestShipVerifyCurrentCompletedTaskRequiresStrictBudget(t *testing.T) {
 	budgetShipTask(t, root, "queued", "## File Budget\n- `value.go`\n")
 	mustReviewWorkflowGit(t, root, "add", ".backlogit/queue/9.001-T.md")
 	mustReviewWorkflowGit(t, root, "commit", "-qm", "admitted task")
+	budgetShipLease(t, root, "main")
 	budgetShipTask(t, root, "done", "## File Budget\n```\n- `value.go`\n```\n")
 	var out, diagnostics bytes.Buffer
 	rc := Run([]string{"ship", "verify", "--shipment", "9-S", "--task", "9.001-T", "--workspace", root, "--json"}, &out, &diagnostics)
 	if rc != 1 || !strings.Contains(out.String(), "file_budget_admission") || strings.Contains(out.String(), `"name": "selective_tests"`) {
 		t.Fatalf("completed current task used legacy admission: %d: %s %s", rc, &out, &diagnostics)
+	}
+}
+
+func TestShipStartRefusesDirtyCarryForwardBeforeLease(t *testing.T) {
+	root := budgetShipFixture(t)
+	budgetShipTask(t, root, "queued", "## File Budget\n- `value.go`\n")
+	mustReviewWorkflowGit(t, root, "add", ".backlogit/queue/9.001-T.md")
+	budgetShipTask(t, root, "queued", "## File Budget\n- `other.go`\n")
+	var out, diagnostics bytes.Buffer
+	rc := Run([]string{"ship", "start", "9-S", "--workspace", root, "--json"}, &out, &diagnostics)
+	if rc != 1 || !strings.Contains(out.String(), "WORKTREE_DIRTY") || strings.Contains(out.String(), `"name": "session_lease"`) {
+		t.Fatalf("dirty carry-forward reached lease: %d: %s %s", rc, &out, &diagnostics)
+	}
+}
+
+func TestShipVerifyCompletedTaskUsesRecordedBaseNotSelectiveBase(t *testing.T) {
+	root := budgetShipFixture(t)
+	budgetShipTask(t, root, "queued", "## File Budget\n- `value.go`\n")
+	mustReviewWorkflowGit(t, root, "add", ".backlogit/queue/9.001-T.md")
+	mustReviewWorkflowGit(t, root, "commit", "-qm", "admitted task")
+	budgetShipLease(t, root, "main")
+	budgetShipTask(t, root, "done", "## File Budget\n```\n- `value.go`\n```\n")
+	mustReviewWorkflowGit(t, root, "add", ".backlogit/queue/9.001-T.md")
+	mustReviewWorkflowGit(t, root, "commit", "-qm", "completed current task")
+	var out, diagnostics bytes.Buffer
+	rc := Run([]string{"ship", "verify", "--shipment", "9-S", "--task", "9.001-T", "--base", "HEAD", "--workspace", root, "--json"}, &out, &diagnostics)
+	if rc != 1 || !strings.Contains(out.String(), "file_budget_admission") || strings.Contains(out.String(), `"name": "selective_tests"`) {
+		t.Fatalf("selective base overrode recorded intake base: %d: %s %s", rc, &out, &diagnostics)
+	}
+}
+
+func TestShipVerifyCompletedTaskFailsClosedWithoutRecordedBase(t *testing.T) {
+	for _, lease := range []bool{false, true} {
+		root := budgetShipFixture(t)
+		budgetShipTask(t, root, "done", "## File Budget\n- value.go\n")
+		mustReviewWorkflowGit(t, root, "add", ".backlogit/queue/9.001-T.md")
+		mustReviewWorkflowGit(t, root, "commit", "-qm", "completed task")
+		if lease {
+			budgetShipLease(t, root, "")
+		}
+		var out, diagnostics bytes.Buffer
+		rc := Run([]string{"ship", "verify", "--shipment", "9-S", "--task", "9.001-T", "--workspace", root, "--json"}, &out, &diagnostics)
+		if rc != 1 || !strings.Contains(out.String(), "recorded intake base") {
+			t.Fatalf("missing lease base accepted (lease %t): %d: %s %s", lease, rc, &out, &diagnostics)
+		}
+	}
+}
+
+func TestShipVerifyCommittedTaskDoesNotReadSiblingBlobs(t *testing.T) {
+	root := budgetShipFixture(t)
+	budgetShipTask(t, root, "queued", "## File Budget\n- `value.go`\n")
+	holdWriteFile(t, root, ".backlogit/queue/9.002-T.md", strings.Repeat("x", (4<<20)+1))
+	mustReviewWorkflowGit(t, root, "add", ".backlogit/queue/9.001-T.md", ".backlogit/queue/9.002-T.md")
+	mustReviewWorkflowGit(t, root, "commit", "-qm", "task and oversized sibling")
+	var out, diagnostics bytes.Buffer
+	rc := Run([]string{"ship", "verify", "--shipment", "9-S", "--task", "9.001-T", "--workspace", root, "--json"}, &out, &diagnostics)
+	if rc != 0 || !strings.Contains(out.String(), `"name": "selective_tests"`) {
+		t.Fatalf("task verification read sibling: %d: %s %s", rc, &out, &diagnostics)
+	}
+}
+
+func budgetShipLease(t *testing.T, root, base string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Join(root, ".gsd"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sha := ""
+	if base != "" {
+		sha = mustReviewWorkflowGit(t, root, "rev-parse", "--verify", base+"^{commit}")
+	}
+	if _, err := session.Acquire(t.Context(), root, session.AcquireOptions{
+		ShipmentID: "9-S", SessionID: "ship:9-S", Role: session.RoleShip, PRMode: "combined", BaseSHA: sha, PID: os.Getpid(),
+	}); err != nil {
+		t.Fatal(err)
 	}
 }
 

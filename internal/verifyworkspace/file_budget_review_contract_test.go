@@ -40,6 +40,8 @@ func TestFileBudgetSelectedRevisionAndDurableOwnerGuidance(t *testing.T) {
 			"synchronized default-branch tip",
 			"route the handoff back to Stage",
 			"--pre-dispatch",
+			"compare live task IDs and budgets",
+			"unpublished changes to Stage",
 		} {
 			if rel != "templates/agents/_orchestrator.agent.md.tmpl" && clause == "refs/heads/{{DEFAULT_BRANCH}}" {
 				clause = "refs/heads/main"
@@ -71,6 +73,30 @@ func TestFileBudgetSelectedRevisionAndDurableOwnerGuidance(t *testing.T) {
 		intake := strings.Index(text, "Require `gsd ship start")
 		if commit < 0 || intake <= commit {
 			t.Errorf("%s must publish verified P-011 carry-forward paths before intake", rel)
+		}
+	}
+}
+
+func TestDarkModeQueuedPreflightUsesDispatchAdmission(t *testing.T) {
+	root := harnessArchitectRepoRoot(t)
+	for _, rel := range []string{
+		"templates/agents/_orchestrator.agent.md.tmpl", "templates/self-install/agents/_orchestrator.agent.md.tmpl", ".github/agents/_orchestrator.agent.md",
+		"templates/skills/gsd-dark-mode/SKILL.md.tmpl", ".github/skills/gsd-dark-mode/SKILL.md",
+	} {
+		raw, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := string(raw)
+		queuedLine := ""
+		for _, line := range strings.Split(text, "\n") {
+			if strings.Contains(line, "scope_head_shipment_id") || strings.Contains(line, "{head_id}") {
+				queuedLine = line
+				break
+			}
+		}
+		if !strings.Contains(queuedLine, "--phase pre_claim --json --pre-dispatch") {
+			t.Errorf("%s queued dark-mode preflight must use dispatch admission", rel)
 		}
 	}
 }

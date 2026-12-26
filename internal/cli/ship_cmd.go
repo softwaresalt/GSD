@@ -187,6 +187,10 @@ func shipStart(ctx context.Context, workspace, shipment, sessionID, base string,
 	if status == "queued" {
 		prefix := backlogPrefixOf(workspace)
 		check := gates.WorktreeCleanlinessCheck(workspace, &gates.FilesystemTopologyReaders{Workspace: workspace, ShipmentID: shipment, BacklogPrefix: prefix})
+		if check.Status != "passed" && check.Status != "pass" {
+			report.check("worktree_cleanliness", check, topologyCheckError(check))
+			return
+		}
 		if paths, ok := check.Details["carry_forward_paths"].([]string); check.Token == gates.TokenCarryForwardEligible && ok && len(paths) != 0 {
 			report.check("carry_forward", nil, fmt.Errorf("commit exactly the verified P-011 carry-forward paths before Ship intake: %s", strings.Join(paths, ", ")))
 			return
@@ -352,13 +356,20 @@ func shipVerifyTask(ctx context.Context, workspace, shipment, sessionID, base, t
 	}
 	live, err := gates.CheckTaskFileBudget(workspace, task)
 	if err == nil && live.Status == "skipped" {
-		historical, historyErr := workflow.TaskHistoricalAtBase(workspace, task, base)
-		if historyErr != nil {
-			err = historyErr
-		} else if !historical {
-			live, err = gates.AdmitTaskFileBudget(workspace, task)
-			if err != nil {
-				err = fmt.Errorf("task %s working tree File Budget: %w", task, err)
+		lease, leaseErr := session.Verify(ctx, workspace, session.VerifyOptions{ShipmentID: shipment, SessionID: sessionID})
+		if leaseErr != nil {
+			err = fmt.Errorf("recorded intake base unavailable for task %s: %w", task, leaseErr)
+		} else if lease.BaseSHA == "" {
+			err = fmt.Errorf("recorded intake base unavailable for task %s: Ship lease has no base SHA", task)
+		} else {
+			historical, historyErr := workflow.TaskHistoricalAtBase(workspace, task, lease.BaseSHA)
+			if historyErr != nil {
+				err = historyErr
+			} else if !historical {
+				live, err = gates.AdmitTaskFileBudget(workspace, task)
+				if err != nil {
+					err = fmt.Errorf("task %s working tree File Budget: %w", task, err)
+				}
 			}
 		}
 	}

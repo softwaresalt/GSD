@@ -566,6 +566,28 @@ func TestWorkflowPRModePreDispatchUsesVerifiedCreationSource(t *testing.T) {
 	}
 }
 
+func TestWorkflowPRModePreDispatchIgnoresUnselectedAlias(t *testing.T) {
+	if !gitAvailable() {
+		t.Skip("git unavailable")
+	}
+	ws := t.TempDir()
+	hermeticGit(t, ws, "init", "-b", "main")
+	writeShipment(t, ws, "250-S", "Queued dispatch", "")
+	hermeticGit(t, ws, "add", ".backlogit/queue/250-S.md")
+	hermeticGit(t, ws, "commit", "-m", "publish verified default source")
+	hermeticGit(t, ws, "switch", "-c", "chore/queued-dispatch")
+	if err := os.Remove(filepath.Join(ws, ".backlogit", "queue", "250-S.md")); err != nil {
+		t.Fatal(err)
+	}
+	hermeticGit(t, ws, "add", "-A")
+	hermeticGit(t, ws, "commit", "-m", "unselected alias has no manifest")
+	hermeticGit(t, ws, "switch", "main")
+	got := EvaluatePRModeStagingAdmissionForDispatch(ws, "250-S", "pre_claim", "combined")
+	if got.Status != "pass" || got.Details["creation_source"] != "refs/heads/main" {
+		t.Fatalf("unselected alias blocked dispatch: %+v", got)
+	}
+}
+
 func TestMechanicalHomogeneousBatchSizing(t *testing.T) {
 	// 18 mechanical files in 1 subsystem at low complexity -> Size M (SplitRequired=false).
 	est, err := EstimateTaskSizeWithHomogeneity(18, 600, 1, 1, "L", "low", "mechanical")
