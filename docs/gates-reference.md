@@ -62,10 +62,10 @@ Orchestrator routing, and standalone harvest. Select exactly one source:
 
 Use `--workspace PATH` when running from another directory, and `--json` or
 `--format toon|json|text` for the result. The validator is not a mutation surface
-and does not change receipts, claims, or historical tasks. It uses the same
-canonical layout as Ship's ownership parser: an unindented bullet containing one
-backticked, forward-slash path, with only blank lines and one-line comments in
-the section; put notes under a separate `##` heading.
+and does not change receipts, claims, or historical tasks. Admission uses
+`filebudget.Admit`, stricter than Ship's historical `filebudget.Parse`: an
+unindented bullet containing one backticked, forward-slash path, with only blank
+lines and one-line comments in the section; put notes under a separate `##` heading.
 
 Task-finish, rubber-duck, and pre-PR receipts record an additive
 `code_tree_oid` in `.gsd/runtime/receipts/`. The digest covers committed Git

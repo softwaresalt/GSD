@@ -26,6 +26,7 @@ func TestFileBudgetHandoffAndStandaloneHarvestContract(t *testing.T) {
 		"templates/agents/_ship.agent.md.tmpl", "templates/self-install/agents/_ship.agent.md.tmpl",
 		"templates/agents/_orchestrator.agent.md.tmpl", "templates/self-install/agents/_orchestrator.agent.md.tmpl",
 		"templates/skills/harvest/SKILL.md.tmpl",
+		".github/agents/_ship.agent.md", ".github/agents/_orchestrator.agent.md", ".github/skills/harvest/SKILL.md",
 	} {
 		raw, err := os.ReadFile(filepath.Join(repo, filepath.FromSlash(rel)))
 		if err != nil {
@@ -34,19 +35,27 @@ func TestFileBudgetHandoffAndStandaloneHarvestContract(t *testing.T) {
 		text := string(raw)
 		switch {
 		case strings.Contains(rel, "harvest"):
-			for _, clause := range []string{"gsd gate file-budgets --stdin", "gsd gate file-budgets --task", "before writing", "Re-read", "do not declare", "shipment ID"} {
+			for _, clause := range []string{"gsd gate file-budgets --stdin", "gsd gate file-budgets --task", "before writing", "Re-read", "do not declare", "shipment ID", "every task created by this harvest (CLI or MCP)", "require `pass` for every new task"} {
 				if !strings.Contains(text, clause) {
 					t.Errorf("%s missing %q", rel, clause)
 				}
 			}
 			before := strings.Index(text, "gsd gate file-budgets --stdin")
 			after := strings.Index(text, "gsd gate file-budgets --task")
-			if before < 0 || after <= before || strings.Index(text, "Create one task") < before {
+			created := strings.Index(text, "Create one task")
+			if before < 0 || created <= before || after <= created {
 				t.Errorf("%s must validate before task writes and re-read afterwards", rel)
 			}
 		case strings.Contains(rel, "_orchestrator"):
-			if !strings.Contains(text, "gsd gate file-budgets --shipment") || strings.Index(text, "gsd gate file-budgets --shipment") > strings.Index(text, "Give Ship one eligible ID") {
+			if !strings.Contains(text, "gsd gate file-budgets --shipment") || strings.Index(text, "gsd gate file-budgets --shipment") > strings.Index(text, "Give Ship one eligible ID") ||
+				!strings.Contains(text, "then continue to Step 2") || strings.Contains(text, "then invoke Ship") {
 				t.Errorf("%s must invoke admission before routing Ship", rel)
+			}
+		case strings.Contains(rel, "_ship"):
+			for _, clause := range []string{"file_budgets", "gsd gate file-budgets", "before any lease acquire or claim", "Require `gsd ship start"} {
+				if !strings.Contains(text, clause) {
+					t.Errorf("%s missing %q", rel, clause)
+				}
 			}
 		default:
 			if !strings.Contains(text, "file_budgets") || !strings.Contains(text, "gsd gate file-budgets") {

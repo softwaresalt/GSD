@@ -283,10 +283,11 @@ If `${input:dry_run}` is `false`:
 
 ### Phase 5: Verify and report
 
-1. Confirm the created hierarchy through backlog read operations. Re-read every
-   CLI-produced task record and validate its actual body with
+1. Confirm the created hierarchy through backlog read operations. Re-read
+   every task created by this harvest (CLI or MCP) and validate its actual body with
    `gsd gate file-budgets --task {actual_task_id} --format toon`. Use the ID
-   returned by the backlog tool, never a predicted ID. If a read or validator
+   returned by the backlog tool, never a predicted ID; require `pass` for every new task.
+   `skipped` is only for pre-existing historical tasks, never a new ID. If a read or validator
    fails, do not declare that task or the harvest ready; report the actual ID
    and diagnostic and halt handoff, never report partial failure as success.
 2. Report the created IDs, counts, and dependency summary only after read-back

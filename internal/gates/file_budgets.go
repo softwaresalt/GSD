@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/softwaresalt/GSD/internal/backlogroot"
@@ -35,7 +36,10 @@ func ShipmentFileBudgets(workspace, shipmentID string) ([]TaskFileBudget, error)
 	if err != nil {
 		return nil, fmt.Errorf("resolve backlog root: %w", err)
 	}
-	location, _, shipment := LocateItemFile(storage, shipmentID)
+	location, _, shipment, err := locateBudgetItem(storage, shipmentID)
+	if err != nil {
+		return nil, err
+	}
 	if location != "queue" && location != "archive" {
 		reason, _ := shipment["_corruption_reason"].(string)
 		return nil, fmt.Errorf("shipment %s is %s %s", shipmentID, location, reason)
@@ -56,7 +60,14 @@ func ShipmentFileBudgets(workspace, shipmentID string) ([]TaskFileBudget, error)
 		if isTask {
 			tasks++
 		}
-		location, file, fm := LocateItemFile(storage, id)
+		location, file, fm, err := locateBudgetItem(storage, id)
+		if err != nil {
+			failures = append(failures, err)
+			if isTask {
+				results = append(results, TaskFileBudget{ID: id, Status: "fail", Message: err.Error()})
+			}
+			continue
+		}
 		if location == "archive" {
 			if isTask {
 				results = append(results, TaskFileBudget{ID: id, Status: "skipped", Message: "archived task"})
@@ -113,7 +124,10 @@ func CheckTaskFileBudget(workspace, taskID string) (TaskFileBudget, error) {
 	if err != nil {
 		return result, fmt.Errorf("resolve backlog root: %w", err)
 	}
-	location, file, fm := LocateItemFile(storage, taskID)
+	location, file, fm, err := locateBudgetItem(storage, taskID)
+	if err != nil {
+		return result, err
+	}
 	if location == "archive" {
 		result.Status, result.Message = "skipped", "archived task"
 		return result, nil
@@ -140,6 +154,35 @@ func CheckTaskFileBudget(workspace, taskID string) (TaskFileBudget, error) {
 
 func completedTaskStatus(status string) bool {
 	return status == "done" || status == "completed"
+}
+
+func locateBudgetItem(storage, id string) (string, string, map[string]any, error) {
+	for _, location := range []string{"queue", "archive"} {
+		dir := filepath.Join(storage, location)
+		info, err := os.Lstat(dir)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return "", "", nil, fmt.Errorf("item %s: %s is unreadable: %w", id, dir, err)
+		}
+		if !info.IsDir() {
+			return "", "", nil, fmt.Errorf("item %s: %s is unreadable: not a directory", id, dir)
+		}
+		candidate := filepath.Join(dir, id+".md")
+		info, err = os.Lstat(candidate)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return "", "", nil, fmt.Errorf("item %s: %s is unreadable: %w", id, candidate, err)
+		}
+		if !info.Mode().IsRegular() && !backlogroot.IsSymlinkOrReparsePoint(candidate) {
+			return "", "", nil, fmt.Errorf("item %s: %s is unreadable: not a regular file", id, candidate)
+		}
+	}
+	location, file, fm := LocateItemFile(storage, id)
+	return location, file, fm, nil
 }
 
 // admitTaskFile reads the record the way Ship does, so both see the same budget.

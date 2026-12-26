@@ -117,7 +117,7 @@ func runGate(args []string, stdout, stderr io.Writer) int {
 
 func runGateFileBudgets(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	const usage = "Usage: gsd gate file-budgets [--workspace PATH] (--shipment ID | --task ID | --stdin [--task ID]) [--json|--format toon|json|text]\n"
-	if hasHelpFlag(args) {
+	if fileBudgetHelp(args) {
 		write(stdout, usage)
 		return 0
 	}
@@ -207,6 +207,20 @@ func runGateFileBudgets(args []string, stdin io.Reader, stdout, stderr io.Writer
 		return 1
 	}
 	return 0
+}
+
+func fileBudgetHelp(args []string) bool {
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--workspace", "--shipment", "--task", "--format":
+			if i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
+				i++
+			}
+		case "help", "--help", "-h":
+			return true
+		}
+	}
+	return false
 }
 
 func runGateLeafDiff(args []string, stdout, stderr io.Writer) int {

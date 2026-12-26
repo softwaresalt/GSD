@@ -210,3 +210,50 @@ func TestShipVerifyTaskRefusesLiveInvalidBudget(t *testing.T) {
 		t.Fatalf("ship verify task: exit %d: %s %s", rc, &out, &diagnostics)
 	}
 }
+
+func TestShipVerifyTaskRefusesCommittedBudgetMismatch(t *testing.T) {
+	for _, tc := range []struct{ name, head, live, want string }{
+		{"invalid committed layout", "## File Budget\n- `value.go` (new)\n", "## File Budget\n- `value.go`\n", "HEAD"},
+		{"different canonical paths", "## File Budget\n- `other.go`\n", "## File Budget\n- `value.go`\n", "working tree"},
+		{"same owned paths", "## File Budget\n- `value.go`\n", "## File Budget\n- `value.go`\n", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := budgetShipFixture(t)
+			budgetShipTask(t, root, "queued", tc.head)
+			mustReviewWorkflowGit(t, root, "add", ".backlogit/queue/9.001-T.md")
+			mustReviewWorkflowGit(t, root, "commit", "-qm", "committed budget")
+			budgetShipTask(t, root, "queued", tc.live)
+			var out, diagnostics bytes.Buffer
+			rc := Run([]string{"ship", "verify", "--shipment", "9-S", "--task", "9.001-T", "--workspace", root, "--json"}, &out, &diagnostics)
+			if tc.want != "" {
+				if rc != 1 || !strings.Contains(out.String(), "file_budget") || !strings.Contains(out.String(), tc.want) ||
+					!strings.Contains(out.String(), "9.001-T") || strings.Contains(out.String(), `"name": "selective_tests"`) {
+					t.Fatalf("ship verify task: exit %d: %s %s", rc, &out, &diagnostics)
+				}
+			} else if strings.Contains(out.String(), "differs between") {
+				t.Fatalf("matching committed/live paths were rejected: %s", &out)
+			}
+		})
+	}
+}
+
+func TestGateFileBudgetsHelpOnlyAsOption(t *testing.T) {
+	const invalid = "## File Budget\n| File |\n| --- |\n| `value.go` |\n"
+	for _, tc := range []struct {
+		name string
+		args []string
+		want int
+	}{
+		{"workspace flag value", []string{"--workspace", "help", "--stdin", "--json"}, 2},
+		{"explicit help", []string{"--help"}, 0},
+		{"help after missing flag value", []string{"--workspace", "--help"}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out, diagnostics bytes.Buffer
+			rc := RunWith(append([]string{"gate", "file-budgets"}, tc.args...), strings.NewReader(invalid), &out, &diagnostics, nil)
+			if rc != tc.want || tc.want == 2 && strings.Contains(out.String(), "Usage:") {
+				t.Fatalf("gate: exit %d: %s %s; want %d", rc, &out, &diagnostics, tc.want)
+			}
+		})
+	}
+}

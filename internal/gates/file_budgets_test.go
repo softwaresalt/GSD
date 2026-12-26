@@ -89,3 +89,39 @@ func TestCheckShipmentFileBudgets(t *testing.T) {
 		})
 	}
 }
+
+func TestBudgetAdmissionRefusesUnreadableQueueBeforeArchive(t *testing.T) {
+	for _, name := range []string{"queue parent is file", "queue task is directory"} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			t.Setenv("BACKLOGIT_WORKSPACE_DIR", ".backlogit")
+			storage := filepath.Join(root, ".backlogit")
+			archive := filepath.Join(storage, "archive")
+			if err := os.MkdirAll(archive, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			for id, raw := range map[string]string{
+				"9-S":     "---\nid: 9-S\nartifact_type: shipment\nstatus: queued\ncustom_fields:\n  items: [9.001-T]\n---\n",
+				"9.001-T": "---\nid: 9.001-T\nartifact_type: task\nstatus: done\n---\n",
+			} {
+				if err := os.WriteFile(filepath.Join(archive, id+".md"), []byte(raw), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			queue := filepath.Join(storage, "queue")
+			if name == "queue parent is file" {
+				if err := os.WriteFile(queue, []byte("unreadable"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := os.MkdirAll(filepath.Join(queue, "9.001-T.md"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := CheckTaskFileBudget(root, "9.001-T"); err == nil || !strings.Contains(err.Error(), "unreadable") {
+				t.Fatalf("task admission: %v", err)
+			}
+			if err := CheckShipmentFileBudgets(root, "9-S"); err == nil || !strings.Contains(err.Error(), "unreadable") {
+				t.Fatalf("shipment admission: %v", err)
+			}
+		})
+	}
+}

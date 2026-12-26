@@ -94,7 +94,7 @@ Route the full pipeline in order:
 
 ### `74AF1E14` Route & Active Composite Contract
 
-For `combined`, one fresh Ship session owns **`1 Shipment == 1 Branch == 1 PR == 1 Merge`**. Ship starts with `gsd session acquire` (or checkpoint-attested `gsd session resume` only for recovery) and then verifies the lease, uses `gsd workflow task-finish` / `rubber-duck-receipt` / `pre-pr`, creates `gh pr create --draft`, performs in-branch `close-bundle` only after green Phase 1 CI on `last_code_affecting_head`, runs `gh pr ready`, and releases the session immediately after the sole merge. Route all large output through `gsd shape --format toon` (or `gsd format toon`), use `gsd tokenize --format toon` for budgets, and record `gsd tokenomics --format toon` evidence. The Orchestrator routes; it never supplies `--allow-cascade` or `--skip-rubber-duck-check` on Ship's behalf. `split` retains its existing Plan PR, Ship PR, and post-merge closure PR.
+For `combined`, one fresh Ship session owns **`1 Shipment == 1 Branch == 1 PR == 1 Merge`**. Ship starts with `gsd ship start` (or checkpoint-attested `gsd session resume` only for recovery) and then verifies the lease, uses `gsd workflow task-finish` / `rubber-duck-receipt` / `pre-pr`, creates `gh pr create --draft`, performs in-branch `close-bundle` only after green Phase 1 CI on `last_code_affecting_head`, runs `gh pr ready`, and releases the session immediately after the sole merge. Route all large output through `gsd shape --format toon` (or `gsd format toon`), use `gsd tokenize --format toon` for budgets, and record `gsd tokenomics --format toon` evidence. The Orchestrator routes; it never supplies `--allow-cascade` or `--skip-rubber-duck-check` on Ship's behalf. `split` retains its existing Plan PR, Ship PR, and post-merge closure PR.
 
 ### Planning-Overlap Mode (when P-001 and P-016 permit)
 
@@ -132,7 +132,7 @@ For `split`, execute this Plan-PR handoff before Step 2:
 1. Require Stage's `plan/{capability_slug}` branch, reviewed plan, shipment ID, owned-path list, and candidate HEAD. Create the Plan PR to `main` with Stage-owned paths only: `gh pr create --base main --head plan/{capability_slug}`.
 2. Verify current-HEAD Plan PR local readiness and the applicable Copilot-review gate. Present the exact PR for explicit operator merge approval; dark mode may substitute only an already recorded `merge_approval_pre_authorized: true`.
 3. After approval, perform only the Plan PR merge (`gh pr merge <plan_pr> --merge`), never squash/rebase. Record the merged Plan PR number and merge SHA as the approved handoff.
-4. Verify `gh pr view <plan_pr> --json state,mergedAt,mergeCommit` reports `MERGED`; sync `main` with `gsd op git sync-main`, then invoke Ship on a fresh implementation branch. Do not route Ship on an open, unapproved, or unmerged Plan PR.
+4. Verify `gh pr view <plan_pr> --json state,mergedAt,mergeCommit` reports `MERGED`; sync `main` with `gsd op git sync-main`, then continue to Step 2 for admission before invoking Ship on a fresh implementation branch. Do not route Ship on an open, unapproved, or unmerged Plan PR.
 
 ### Step 2: Route to Ship (when a queued shipment is ready)
 1. Re-check every `blocks` predecessor is `shipped`, then repeat the pre-claim gate. Before dispatch, run `gsd gate file-budgets --shipment {shipment_id} --format toon` read-only on the queued shipment; halt on a missing or failed check, report task IDs, and never claim or repair its records yourself.
