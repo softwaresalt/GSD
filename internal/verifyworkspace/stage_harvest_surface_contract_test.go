@@ -78,6 +78,9 @@ func TestShipStartLeaseGuidanceContract(t *testing.T) {
 		"templates/skills/gsd-dark-mode/SKILL.md.tmpl", ".github/skills/gsd-dark-mode/SKILL.md",
 		"templates/prompts/gsd-dark-mode.prompt.md.tmpl", ".github/prompts/gsd-dark-mode.prompt.md",
 		"templates/policies/workflow-policies.md.tmpl", ".github/policies/workflow-policies.md",
+		"templates/skills/shipment-reconcile/SKILL.md.tmpl", ".github/skills/shipment-reconcile/SKILL.md",
+		"templates/skills/operational-closure/SKILL.md.tmpl", ".github/skills/operational-closure/SKILL.md",
+		"templates/skills/compact-context/SKILL.md.tmpl", ".github/skills/compact-context/SKILL.md",
 	} {
 		raw, err := os.ReadFile(filepath.Join(repo, filepath.FromSlash(rel)))
 		if err != nil {
@@ -88,6 +91,15 @@ func TestShipStartLeaseGuidanceContract(t *testing.T) {
 			if !strings.Contains(text, clause) {
 				t.Errorf("%s missing %q", rel, clause)
 			}
+		}
+		if strings.Contains(rel, "pr-lifecycle") && !strings.Contains(text, "verify and reuse ship's intake lease") {
+			t.Errorf("%s must reuse Ship's intake lease rather than rerun intake", rel)
+		}
+		if strings.Contains(rel, "build-feature") && !strings.Contains(text, "verify and reuse that lease") {
+			t.Errorf("%s must verify the lease supplied by Ship", rel)
+		}
+		if strings.Contains(rel, "gsd-dark-mode.prompt") && !strings.Contains(text, "route ship to start") {
+			t.Errorf("%s must route Ship rather than acquire a lease itself", rel)
 		}
 	}
 }

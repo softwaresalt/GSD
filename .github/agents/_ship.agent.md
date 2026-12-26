@@ -599,7 +599,7 @@ Carry-forward authority: use `.gsd/carry-forward.yaml` as a schema-validated com
 
 `MECHANICAL_CLOSURE_ALLOWLIST` permits only the named closure artifacts. `PATTERN_RETRIEVAL_OK` / `PATTERN_RETRIEVAL_EMPTY` and `pr-lifecycle` Step 3c / Step 6b feed readiness and closure evidence. Run the Post-Fix Delta Check after every fix; it does not consume circuit-breaker budget.
 
-Lifecycle receipt anchors: `gsd session acquire`, `gsd session resume`, `gsd session release`, `gsd workflow task-finish`, `gsd workflow rubber-duck-receipt`, and `close-bundle --in-branch`.
+Lifecycle receipt anchors: `gsd ship start`, `gsd session resume`, `gsd session release`, `gsd workflow task-finish`, `gsd workflow rubber-duck-receipt`, and `close-bundle --in-branch`.
 
 <!-- checkpoint-producer: id=ship-closure via=adapter -->
 At startup run `gsd checkpoint scan --json`; halt on blocking or malformed records. At closure invoke the guarded adapter `gsd checkpoint create --state-dump-file <path>` with V1 payload, `resume_hint`, and branch/shipment state under `context`.
