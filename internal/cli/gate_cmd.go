@@ -226,7 +226,7 @@ func runGateFileBudgets(args []string, stdin io.Reader, stdout, stderr io.Writer
 func fileBudgetHelp(args []string) bool {
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
-		case "--workspace", "--shipment", "--task", "--format":
+		case "--workspace", "--shipment", "--task", "--revision", "--format":
 			if i+1 < len(args) && !strings.HasPrefix(args[i+1], "--") {
 				i++
 			}

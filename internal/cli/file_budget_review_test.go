@@ -88,11 +88,13 @@ func TestGateFileBudgetsReadsSelectedRevision(t *testing.T) {
 	mustReviewWorkflowGit(t, root, "add", ".backlogit/queue/9.001-T.md")
 	mustReviewWorkflowGit(t, root, "commit", "-qm", "correct selected branch budget")
 	mustReviewWorkflowGit(t, root, "switch", "feat/nine")
+	mustReviewWorkflowGit(t, root, "tag", "feat/budget-correction", "feat/nine")
 	for _, tc := range []struct {
 		revision string
 		exit     int
 	}{
-		{"feat/budget-correction", 0},
+		{"refs/heads/feat/budget-correction", 0},
+		{"refs/tags/feat/budget-correction", 1},
 		{"feat/nine", 1},
 	} {
 		var out, diagnostics bytes.Buffer

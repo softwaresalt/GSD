@@ -74,6 +74,12 @@ func ShipmentFileBudgetsAtRevision(workspace, shipmentID, revision string) ([]Ta
 	if err != nil {
 		return nil, fmt.Errorf("resolve File Budget revision %q: %w", revision, err)
 	}
+	for _, dir := range []string{"queue", "archive"} {
+		relDir := filepath.ToSlash(filepath.Join(rel, dir))
+		if _, _, err := budgetGitEntry(ctx, workspace, commit, relDir, true); err != nil {
+			return nil, fmt.Errorf("revision %s: %s is unreadable: %w", revision, relDir, err)
+		}
+	}
 	return shipmentFileBudgets(shipmentID, func(id string) (budgetItem, error) {
 		return revisionBudgetItem(ctx, workspace, filepath.ToSlash(rel), commit, id)
 	})
@@ -174,7 +180,7 @@ func revisionBudgetItem(ctx context.Context, workspace, prefix, commit, id strin
 	var selected budgetItem
 	for _, location := range []string{"queue", "archive"} {
 		rel := filepath.ToSlash(filepath.Join(prefix, location, id+".md"))
-		oid, exists, err := budgetGitEntry(ctx, workspace, commit, rel)
+		oid, exists, err := budgetGitEntry(ctx, workspace, commit, rel, false)
 		if err != nil {
 			return budgetItem{}, fmt.Errorf("item %s at %s is unreadable: %w", id, commit, err)
 		}
@@ -203,7 +209,7 @@ func revisionBudgetItem(ctx context.Context, workspace, prefix, commit, id strin
 	return selected, nil
 }
 
-func budgetGitEntry(ctx context.Context, workspace, commit, rel string) (string, bool, error) {
+func budgetGitEntry(ctx context.Context, workspace, commit, rel string, directory bool) (string, bool, error) {
 	result, err := procexec.ExecFixedArgv(ctx, procexec.ExecSpec{
 		Allowlist: []string{"git"}, Argv: []string{"git", "--no-optional-locks", "--literal-pathspecs", "ls-tree", "-z", "--full-tree", commit, "--", rel},
 		Dir: workspace, Env: SanitizedGitEnv(), WorkspaceRoot: workspace, MaxOutputBytes: 64 << 10,
@@ -226,7 +232,10 @@ func budgetGitEntry(ctx context.Context, workspace, commit, rel string) (string,
 	if !ok || string(name) != rel || len(fields) != 3 {
 		return "", false, errors.New("unexpected git ls-tree entry")
 	}
-	if fields[1] != "blob" || (fields[0] != "100644" && fields[0] != "100755") {
+	if directory && (fields[1] != "tree" || fields[0] != "040000") {
+		return "", false, fmt.Errorf("%s is not a directory (%s %s)", rel, fields[0], fields[1])
+	}
+	if !directory && (fields[1] != "blob" || (fields[0] != "100644" && fields[0] != "100755")) {
 		return "", false, fmt.Errorf("%s is not a regular file (%s %s)", rel, fields[0], fields[1])
 	}
 	return fields[2], true, nil

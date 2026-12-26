@@ -17,8 +17,12 @@ func TestFileBudgetSelectedRevisionAndDurableOwnerGuidance(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(string(raw), "--revision {selected_branch}") {
+		if !strings.Contains(string(raw), "--revision refs/heads/{selected_branch}") {
 			t.Errorf("%s must validate the selected revision before dispatch", rel)
+		}
+		text := string(raw)
+		if !strings.Contains(text, "refs/heads/{selected_branch}") || !strings.Contains(text, "verified Plan PR merge commit") {
+			t.Errorf("%s must use the verified Plan merge until the explicit branch ref exists", rel)
 		}
 	}
 	for _, rel := range []string{
