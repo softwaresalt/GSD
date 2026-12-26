@@ -113,6 +113,16 @@ func ResolveWorkflowPRMode(workspace, override string) (string, error) {
 // when present, else <default>), whereas "combined" admits a shipment manifest cleanly committed on
 // the active branch HEAD for single-PR Stage+Ship execution.
 func EvaluatePRModeStagingAdmission(workspace, shipmentID, phase, prModeOverride string) TopologyCheck {
+	return evaluatePRModeStagingAdmission(workspace, shipmentID, phase, prModeOverride, false)
+}
+
+// EvaluatePRModeStagingAdmissionForDispatch also admits a verified creation source when a queued
+// combined shipment's selected branch does not exist. Ship's full pre-claim check stays strict.
+func EvaluatePRModeStagingAdmissionForDispatch(workspace, shipmentID, phase, prModeOverride string) TopologyCheck {
+	return evaluatePRModeStagingAdmission(workspace, shipmentID, phase, prModeOverride, true)
+}
+
+func evaluatePRModeStagingAdmission(workspace, shipmentID, phase, prModeOverride string, dispatch bool) TopologyCheck {
 	mode, err := ResolveWorkflowPRMode(workspace, prModeOverride)
 	check := TopologyCheck{
 		Name:    "pr_mode_staging_admission",
@@ -233,13 +243,24 @@ func EvaluatePRModeStagingAdmission(workspace, shipmentID, phase, prModeOverride
 
 	curBranch, brc := runGit("symbolic-ref", "--short", "-q", "HEAD")
 	if phase == "pre_claim" && brc == 0 && slices.Contains(defs, curBranch) {
+		branchExists := false
 		for _, cand := range expectedBranches {
 			if _, rc := runGit("rev-parse", "--verify", "--quiet", "refs/heads/"+cand); rc == 0 {
+				branchExists = true
 				if _, mrc := runGit("cat-file", "-e", cand+":"+manifestRel); mrc == 0 {
 					check.Details["probed_branch"] = cand
 					check.Message = fmt.Sprintf("combined PR mode verified committed %s on branch %s from default-branch probe", manifestRel, cand)
 					return check
 				}
+			}
+		}
+		if dispatch && !branchExists && selectedBranch != "" {
+			source := "refs/heads/" + curBranch
+			sha, src := runGit("rev-parse", "--verify", "--quiet", source+"^{commit}")
+			if _, rc := runGit("cat-file", "-e", source+":"+manifestRel); src == 0 && sha != "" && rc == 0 {
+				check.Details["creation_source"], check.Details["creation_source_sha"] = source, sha
+				check.Message = fmt.Sprintf("combined PR mode verified %s at creation source %s for dispatch", manifestRel, source)
+				return check
 			}
 		}
 		check.Status = "blocked"

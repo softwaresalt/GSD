@@ -34,7 +34,7 @@ These commands accept `--workspace PATH` and either `--json` or
 | Command | What it does |
 | --- | --- |
 | `gsd stage verify [--shipment ID] [--plan PATH]` | Checks frontmatter and Markdown on the committed diff and pending documents, self-install render drift, backlog DAG readiness, plan cadence when supplied, and live task File Budgets when a shipment is supplied. Does not authorize a claim. |
-| `gsd ship start SHIPMENT [--session-id ID]` | Validates branch, topology, and live task File Budgets before a new Ship lease or queued claim; verifies or acquires the lease, claims a queued shipment, and refreshes the test graph. An already-active target is not claimed again. Checkpoint recovery still requires its existing approval path. |
+| `gsd ship start SHIPMENT [--session-id ID]` | Validates branch, topology, and live task File Budgets before a new Ship lease or queued claim; queued P-011 carry-forward paths must already be published. Verifies or acquires the lease, claims a queued shipment, and refreshes the test graph. An already-active target is not claimed again. Checkpoint recovery still requires its existing approval path. |
 | `gsd ship verify --shipment ID [--task ID \| --linux-ci]` | Runs selective checks over a task's File Budget, or the pre-PR lanes plus workspace hygiene and pre-review detectors for the entire shipment. Detector findings are reported as review signals. |
 | `gsd ship close SHIPMENT [--feature ID] [--dry-run]` | Selects the normal SAFE_CLOSE path and reports compaction thresholds without running compaction. Supply `--anchor-sha` for in-branch closure or `--merge-sha` for post-merge closure when the lease does not already record the proof. `--dry-run` previews without closing. Cascade approval and reanchor remain on `gsd shipment close-bundle`. |
 
@@ -65,9 +65,11 @@ Orchestrator routing, and standalone harvest. Select exactly one source:
   without switching the working tree (for example, Orchestrator routing). An
   already-queued shipment may not have its implementation branch yet: use the
   verified branch-creation source in that case (the explicit default branch ref
-  in `combined`; the verified merged Plan PR commit in `split`, recovered from
-  prior Plan evidence when needed). Do not fall back when a selected ref exists
-  but fails admission; never use unqualified `HEAD` as a substitute.
+  in `combined`; in `split`, verify the Plan PR merge is an ancestor of the
+  synchronized default-branch tip, then use that tip as the source, not the
+  older Plan commit). Recover prior Plan evidence when needed and route missing
+  committed task records back to Stage for publication. Do not fall back when
+  a selected ref exists but fails admission; never use unqualified `HEAD`.
 
 Use `--workspace PATH` when running from another directory, and `--json` or
 `--format toon|json|text` for the result. The validator is not a mutation surface

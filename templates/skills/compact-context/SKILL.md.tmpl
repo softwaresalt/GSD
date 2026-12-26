@@ -36,9 +36,9 @@ without an LLM compaction pass; `candidates_found: true` requires the skill phas
 `combined` mode this check/skill work is committed in-branch with
 `{{DOCS_CLOSURE}}/{shipment_id}-{feature_id}-closure.md` before the PR is promoted. `split` mode
 retains the post-merge artifact and closure PR. Shape reports with `gsd shape --format toon`,
-budget-check them with `gsd tokenize --format toon`, and keep the skill bound to the verified
+budget-check them with `gsd tokenize --format toon`. For shipment closure only, use the verified
 `gsd session` started by Ship through `gsd ship start` or restored by checkpoint-attested
-`gsd session resume`; do not invoke gsd session acquire separately. This skill never authorizes `--allow-cascade` or `--skip-rubber-duck-check`.
+`gsd session resume`; do not invoke gsd session acquire separately. Stage and manual compaction do not require a Ship lease. This skill never authorizes `--allow-cascade` or `--skip-rubber-duck-check`.
 
 ## Inputs
 

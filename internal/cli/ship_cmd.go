@@ -39,7 +39,8 @@ Start and verify also accept --base REF (default main).
 `
 
 func runShip(args []string, stdout, stderr io.Writer) int {
-	if len(args) == 0 || hasHelpFlag(args) {
+	_, normalized, formatErr := parseExtendedOutputFormat(args)
+	if len(args) == 0 || (formatErr == nil && shipHelp(normalized)) {
 		write(stdout, shipUsage)
 		return 0
 	}
@@ -118,6 +119,21 @@ func runShip(args []string, stdout, stderr io.Writer) int {
 	return report.emit(flags.format, stdout, stderr)
 }
 
+func shipHelp(args []string) bool {
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--workspace", "--session-id", "--base", "--owner-pid", "--feature", "--merge-sha", "--anchor-sha",
+			"--operator-reason", "--timeout", "--message", "--author", "--shipment", "--task":
+			if i+1 < len(args) && !strings.HasPrefix(args[i+1], "--") {
+				i++
+			}
+		case "help", "--help", "-h":
+			return true
+		}
+	}
+	return false
+}
+
 func shipSessionID(shipment, supplied string) string {
 	if supplied != "" {
 		return supplied
@@ -167,6 +183,14 @@ func shipStart(ctx context.Context, workspace, shipment, sessionID, base string,
 	}
 	if !report.check("file_budgets", nil, gates.CheckShipmentFileBudgets(workspace, shipment)) {
 		return
+	}
+	if status == "queued" {
+		prefix := backlogPrefixOf(workspace)
+		check := gates.WorktreeCleanlinessCheck(workspace, &gates.FilesystemTopologyReaders{Workspace: workspace, ShipmentID: shipment, BacklogPrefix: prefix})
+		if paths, ok := check.Details["carry_forward_paths"].([]string); check.Token == gates.TokenCarryForwardEligible && ok && len(paths) != 0 {
+			report.check("carry_forward", nil, fmt.Errorf("commit exactly the verified P-011 carry-forward paths before Ship intake: %s", strings.Join(paths, ", ")))
+			return
+		}
 	}
 	mode, err := gates.ResolveWorkflowPRMode(workspace, "")
 	if !report.check("pr_mode", mode, err) {
@@ -327,6 +351,17 @@ func shipVerifyTask(ctx context.Context, workspace, shipment, sessionID, base, t
 		return
 	}
 	live, err := gates.CheckTaskFileBudget(workspace, task)
+	if err == nil && live.Status == "skipped" {
+		historical, historyErr := workflow.TaskHistoricalAtBase(workspace, task, base)
+		if historyErr != nil {
+			err = historyErr
+		} else if !historical {
+			live, err = gates.AdmitTaskFileBudget(workspace, task)
+			if err != nil {
+				err = fmt.Errorf("task %s working tree File Budget: %w", task, err)
+			}
+		}
+	}
 	if !report.check("file_budget_admission", nil, err) {
 		return
 	}

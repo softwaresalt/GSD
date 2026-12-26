@@ -68,9 +68,12 @@ func TestShipVerifyCompletedTaskBindsLiveBudget(t *testing.T) {
 
 func TestShipVerifyHistoricalCompletedTaskKeepsLegacyBudget(t *testing.T) {
 	root := budgetShipFixture(t)
+	mustReviewWorkflowGit(t, root, "switch", "main")
 	budgetShipTask(t, root, "done", "## File Budget\n- value.go\n")
 	mustReviewWorkflowGit(t, root, "add", ".backlogit/queue/9.001-T.md")
 	mustReviewWorkflowGit(t, root, "commit", "-qm", "historical legacy budget")
+	mustReviewWorkflowGit(t, root, "switch", "feat/nine")
+	mustReviewWorkflowGit(t, root, "merge", "--no-edit", "main")
 	var out, diagnostics bytes.Buffer
 	rc := Run([]string{"ship", "verify", "--shipment", "9-S", "--task", "9.001-T", "--workspace", root, "--json"}, &out, &diagnostics)
 	if rc != 0 || !strings.Contains(out.String(), `"name": "selective_tests"`) {

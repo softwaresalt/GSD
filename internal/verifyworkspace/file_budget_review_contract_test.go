@@ -36,6 +36,10 @@ func TestFileBudgetSelectedRevisionAndDurableOwnerGuidance(t *testing.T) {
 			"gh pr view",
 			"same shipment",
 			"before creating the branch",
+			"git merge-base --is-ancestor",
+			"synchronized default-branch tip",
+			"route the handoff back to Stage",
+			"--pre-dispatch",
 		} {
 			if rel != "templates/agents/_orchestrator.agent.md.tmpl" && clause == "refs/heads/{{DEFAULT_BRANCH}}" {
 				clause = "refs/heads/main"
@@ -62,6 +66,27 @@ func TestFileBudgetSelectedRevisionAndDurableOwnerGuidance(t *testing.T) {
 		}
 		if !strings.Contains(text, "verified branch-creation source commit") || !strings.Contains(text, "before `gsd op git ensure-branch") {
 			t.Errorf("%s must start from the verified source before creating a missing implementation branch", rel)
+		}
+		commit := strings.Index(text, "commit exactly the verified P-011 carry-forward paths")
+		intake := strings.Index(text, "Require `gsd ship start")
+		if commit < 0 || intake <= commit {
+			t.Errorf("%s must publish verified P-011 carry-forward paths before intake", rel)
+		}
+	}
+}
+
+func TestCompactContextLeaseIsScopedToShipmentClosure(t *testing.T) {
+	root := harnessArchitectRepoRoot(t)
+	for _, rel := range []string{"templates/skills/compact-context/SKILL.md.tmpl", ".github/skills/compact-context/SKILL.md"} {
+		raw, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := string(raw)
+		for _, clause := range []string{"Stage and manual compaction do not require a Ship lease", "shipment closure", "do not invoke gsd session acquire separately"} {
+			if !strings.Contains(text, clause) {
+				t.Errorf("%s missing %q", rel, clause)
+			}
 		}
 	}
 }

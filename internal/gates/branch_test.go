@@ -538,6 +538,34 @@ func TestWorkflowPRModeSplitAndCombined(t *testing.T) {
 	}
 }
 
+func TestWorkflowPRModePreDispatchUsesVerifiedCreationSource(t *testing.T) {
+	if !gitAvailable() {
+		t.Skip("git unavailable")
+	}
+	ws := t.TempDir()
+	hermeticGit(t, ws, "init", "-b", "main")
+	writeShipment(t, ws, "250-S", "Queued dispatch", "    implementation_branch: feat/queued-dispatch\n")
+	hermeticGit(t, ws, "add", ".backlogit/queue/250-S.md")
+	hermeticGit(t, ws, "commit", "-m", "publish verified creation source")
+	if got := EvaluatePRModeStagingAdmission(ws, "250-S", "pre_claim", "combined"); got.Status != "blocked" {
+		t.Fatalf("Ship full pre_claim must still require implementation branch: %+v", got)
+	}
+	got := EvaluatePRModeStagingAdmissionForDispatch(ws, "250-S", "pre_claim", "combined")
+	if got.Status != "pass" || got.Details["creation_source"] != "refs/heads/main" || got.Details["creation_source_sha"] == "" {
+		t.Fatalf("dispatch did not verify creation source: %+v", got)
+	}
+	hermeticGit(t, ws, "switch", "-c", "feat/queued-dispatch")
+	if err := os.Remove(filepath.Join(ws, ".backlogit", "queue", "250-S.md")); err != nil {
+		t.Fatal(err)
+	}
+	hermeticGit(t, ws, "add", "-A")
+	hermeticGit(t, ws, "commit", "-m", "remove manifest from selected branch")
+	hermeticGit(t, ws, "switch", "main")
+	if got := EvaluatePRModeStagingAdmissionForDispatch(ws, "250-S", "pre_claim", "combined"); got.Status != "blocked" {
+		t.Fatalf("dispatch fell back despite existing selected branch: %+v", got)
+	}
+}
+
 func TestMechanicalHomogeneousBatchSizing(t *testing.T) {
 	// 18 mechanical files in 1 subsystem at low complexity -> Size M (SplitRequired=false).
 	est, err := EstimateTaskSizeWithHomogeneity(18, 600, 1, 1, "L", "low", "mechanical")

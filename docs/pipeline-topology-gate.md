@@ -61,7 +61,7 @@ gsd gate pipeline-topology [--mode agent|manual|ci]
                         [--shipment <shipment_id>]
                         [--phase pre_claim|post_claim|lifecycle|ambient|audit_sequencing]
                         [--bootstrap-grant-invocation <label>]
-                        [--json] [--force]
+                        [--json] [--force] [--pre-dispatch]
 ```
 
 | Flag | Default | Description |
@@ -73,6 +73,7 @@ gsd gate pipeline-topology [--mode agent|manual|ci]
 | `--json` | off | Emit the topology gate result as a machine-readable JSON object. |
 | `--workspace <dir>` / `-w` | `.` | Workspace whose backlog and git state the gate reads. |
 | `--force` | off | Operator-only audited override of a **BLOCK** (exit `1`) verdict. Does **not** affect a `CLAIM_NOT_OBSERVED` (exit `3`) retry-required result. Semantics are unchanged by the bootstrap-grant feature. |
+| `--pre-dispatch` | off | Agent `pre_claim` only: allows a queued combined shipment with no implementation ref to use a verified default-branch creation source containing its committed manifest. It never waives other gates; Ship's full `pre_claim` still requires the implementation branch after creation. |
 
 ### Core evaluation vs. runtime writes
 

@@ -139,6 +139,54 @@ func TaskAdmittedPaths(workspace, taskID, commit string) ([]string, error) {
 	return workflowTaskBudgetPathsContext(context.Background(), workspace, taskID, commit, true)
 }
 
+// TaskHistoricalAtBase reports whether a task was already terminal at the supplied shipment base.
+func TaskHistoricalAtBase(workspace, taskID, base string) (bool, error) {
+	ctx := context.Background()
+	paths, err := workflowTaskGitPaths(workspace, taskID)
+	if err != nil {
+		return false, err
+	}
+	tree, err := workflowReadGitPathsAtRevision(ctx, workspace, base, paths, true)
+	if err != nil {
+		return false, fmt.Errorf("read task %s at base %s: %w", taskID, base, err)
+	}
+	var raw []byte
+	archived := false
+	for _, rel := range paths {
+		if entry, exists := tree.Entries[rel]; exists {
+			if raw != nil {
+				return false, fmt.Errorf("task %s is dual-homed at base %s", taskID, base)
+			}
+			if entry.Type != "blob" || (entry.Mode != "100644" && entry.Mode != "100755") {
+				return false, fmt.Errorf("task %s at base %s is not a regular file", taskID, base)
+			}
+			raw = tree.Blobs[rel]
+			archived = strings.Contains(rel, "/archive/")
+		}
+	}
+	if raw == nil {
+		return false, nil
+	}
+	frontmatter, err := workflowTaskFrontmatter(raw, taskID)
+	if err != nil {
+		return false, fmt.Errorf("task %s at base %s: %w", taskID, base, err)
+	}
+	return frontmatter.Status == "done" || frontmatter.Status == "completed" || (archived && (frontmatter.Status == "archived" || frontmatter.ArchivedStatus == "done" || frontmatter.ArchivedStatus == "completed")), nil
+}
+
+func workflowTaskGitPaths(workspace, taskID string) ([]string, error) {
+	backlog, err := backlogroot.Resolve(workspace, nil)
+	if err != nil {
+		return nil, fmt.Errorf("resolve backlog root: %w", err)
+	}
+	relBacklog, err := filepath.Rel(workspace, backlog)
+	if err != nil {
+		return nil, fmt.Errorf("resolve backlog root: %w", err)
+	}
+	relBacklog = filepath.ToSlash(relBacklog)
+	return []string{path.Join(relBacklog, "queue", taskID+".md"), path.Join(relBacklog, "archive", taskID+".md")}, nil
+}
+
 func workflowTaskOwnedPathsContext(
 	ctx context.Context,
 	workspace, taskID, commit string,
@@ -151,25 +199,25 @@ func workflowTaskBudgetPathsContext(
 	workspace, taskID, commit string,
 	admit bool,
 ) ([]string, error) {
-	backlog, err := backlogroot.Resolve(workspace, nil)
+	paths, err := workflowTaskGitPaths(workspace, taskID)
 	if err != nil {
-		return nil, fmt.Errorf("resolve backlog root: %w", err)
+		return nil, err
 	}
-	relBacklog, err := filepath.Rel(workspace, backlog)
-	if err != nil {
-		return nil, fmt.Errorf("resolve backlog root: %w", err)
+	lookups := paths
+	if admit {
+		lookups = append(append([]string(nil), paths...), path.Dir(paths[0]), path.Dir(paths[1]))
 	}
-	relBacklog = filepath.ToSlash(relBacklog)
-	paths := []string{
-		path.Join(relBacklog, "queue", taskID+".md"),
-		path.Join(relBacklog, "archive", taskID+".md"),
-	}
-	tree, err := workflowReadGitPathsAtRevision(ctx, workspace, commit, paths, true)
+	tree, err := workflowReadGitPathsAtRevision(ctx, workspace, commit, lookups, true)
 	if err != nil {
 		return nil, fmt.Errorf("read task %s at %s: %w", taskID, commit, err)
 	}
 	var raw []byte
 	if admit {
+		for _, rel := range []string{path.Dir(paths[0]), path.Dir(paths[1])} {
+			if entry, exists := tree.Entries[rel]; exists && (entry.Type != "tree" || entry.Mode != "040000") {
+				return nil, fmt.Errorf("task %s parent %s at %s is not a directory", taskID, rel, commit)
+			}
+		}
 		for _, rel := range paths {
 			if entry, exists := tree.Entries[rel]; exists && (entry.Type != "blob" || (entry.Mode != "100644" && entry.Mode != "100755")) {
 				return nil, fmt.Errorf("task %s record %s at %s is not a regular file", taskID, rel, commit)
@@ -190,6 +238,11 @@ func workflowTaskBudgetPathsContext(
 	if raw == nil {
 		return nil, fmt.Errorf("task %s file is not present at %s", taskID, commit)
 	}
+	if admit {
+		if _, err := workflowTaskFrontmatter(raw, taskID); err != nil {
+			return nil, fmt.Errorf("task %s at %s: %w", taskID, commit, err)
+		}
+	}
 	body, err := workflowMarkdownBody(raw)
 	if err != nil {
 		return nil, fmt.Errorf("parse task %s: %w", taskID, err)
@@ -202,6 +255,31 @@ func workflowTaskBudgetPathsContext(
 		return owned, nil
 	}
 	return parseWorkflowFileBudget(body)
+}
+
+type workflowTaskMetadata struct {
+	ID             string `yaml:"id"`
+	ArtifactType   string `yaml:"artifact_type"`
+	Status         string `yaml:"status"`
+	ArchivedStatus string `yaml:"archived_status"`
+}
+
+func workflowTaskFrontmatter(raw []byte, taskID string) (workflowTaskMetadata, error) {
+	frontmatter, err := workflowMarkdownFrontmatter(raw)
+	if err != nil {
+		return workflowTaskMetadata{}, err
+	}
+	if len(frontmatter) == 0 {
+		return workflowTaskMetadata{}, errors.New("missing task frontmatter")
+	}
+	var metadata workflowTaskMetadata
+	if err := yaml.Unmarshal(frontmatter, &metadata); err != nil {
+		return workflowTaskMetadata{}, fmt.Errorf("invalid task frontmatter: %w", err)
+	}
+	if metadata.ID != taskID || metadata.ArtifactType != "task" {
+		return workflowTaskMetadata{}, fmt.Errorf("task frontmatter identity mismatch (id %q, artifact_type %q)", metadata.ID, metadata.ArtifactType)
+	}
+	return metadata, nil
 }
 
 func workflowMarkdownBody(raw []byte) (string, error) {

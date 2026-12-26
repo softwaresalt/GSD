@@ -296,6 +296,31 @@ func CheckTaskFileBudget(workspace, taskID string) (TaskFileBudget, error) {
 	return result, nil
 }
 
+// AdmitTaskFileBudget strictly admits a live task even when its status is historical.
+func AdmitTaskFileBudget(workspace, taskID string) (TaskFileBudget, error) {
+	result := TaskFileBudget{ID: taskID}
+	if !safeBacklogID(taskID) || !strings.HasSuffix(taskID, "-T") {
+		return result, fmt.Errorf("task id %q is not a valid backlog task id", taskID)
+	}
+	storage, err := backlogroot.Resolve(workspace, nil)
+	if err != nil {
+		return result, fmt.Errorf("resolve backlog root: %w", err)
+	}
+	item, err := workingBudgetItem(storage, taskID)
+	if err != nil {
+		return result, err
+	}
+	if item.location == "missing" || item.fm["artifact_type"] != "task" {
+		return result, fmt.Errorf("task %s is missing or unreadable (%s)", taskID, item.location)
+	}
+	result.Paths, err = admitBudgetItem(item)
+	if err != nil {
+		return result, fmt.Errorf("%s: %w", taskID, err)
+	}
+	result.Status = "pass"
+	return result, nil
+}
+
 func historicalTaskBudgetPaths(file string) []string {
 	raw, err := os.ReadFile(file)
 	if err != nil {

@@ -1139,6 +1139,7 @@ func runGatePipelineTopology(args []string, stdout, stderr io.Writer) int {
 	emitJSON := false
 	force := false
 	captureBaseline := false
+	preDispatch := false
 	var ownedPaths []string
 
 	for i := 0; i < len(args); i++ {
@@ -1182,6 +1183,8 @@ func runGatePipelineTopology(args []string, stdout, stderr io.Writer) int {
 			emitJSON = true
 		case "--capture-baseline":
 			captureBaseline = true
+		case "--pre-dispatch":
+			preDispatch = true
 		case "--owned-path":
 			i++
 			if i >= len(args) {
@@ -1228,6 +1231,10 @@ func runGatePipelineTopology(args []string, stdout, stderr io.Writer) int {
 	}
 	if grantInvocation != "" && (mode != "agent" || phase != "pre_claim") {
 		writeln(stderr, "--bootstrap-grant-invocation requires --mode agent --phase pre_claim")
+		return 2
+	}
+	if preDispatch && (mode != "agent" || phase != "pre_claim") {
+		writeln(stderr, "--pre-dispatch requires --mode agent --phase pre_claim")
 		return 2
 	}
 	if phase == "" {
@@ -1313,7 +1320,11 @@ func runGatePipelineTopology(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	if prModeOverride != "" || gates.HasConfiguredWorkflowPRMode(workspace) {
-		appendCheck(gates.EvaluatePRModeStagingAdmission(workspace, shipment, phase, prModeOverride))
+		if preDispatch {
+			appendCheck(gates.EvaluatePRModeStagingAdmissionForDispatch(workspace, shipment, phase, prModeOverride))
+		} else {
+			appendCheck(gates.EvaluatePRModeStagingAdmission(workspace, shipment, phase, prModeOverride))
+		}
 	}
 	// Holds are evaluated independently of the branch verdict: a forced branch
 	// block must never skip hold detection.
