@@ -48,7 +48,7 @@ func TestShipVerifyCompletedTaskBindsLiveBudget(t *testing.T) {
 			budgetShipTask(t, root, "queued", "## File Budget\n- `old.go`\n")
 			mustReviewWorkflowGit(t, root, "add", ".backlogit/queue/9.001-T.md")
 			mustReviewWorkflowGit(t, root, "commit", "-qm", "admitted old budget")
-			budgetShipLease(t, root, "main")
+			budgetShipLease(t, root, "main", "9.001-T")
 			if location == "archive" {
 				if err := os.Remove(filepath.Join(root, ".backlogit", "queue", "9.001-T.md")); err != nil {
 					t.Fatal(err)

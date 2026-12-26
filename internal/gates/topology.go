@@ -249,9 +249,10 @@ func evaluatePRModeStagingAdmission(workspace, shipmentID, phase, prModeOverride
 			candidates = []string{selectedBranch}
 		}
 		for _, cand := range candidates {
-			if _, rc := runGit("rev-parse", "--verify", "--quiet", "refs/heads/"+cand); rc == 0 {
+			ref := "refs/heads/" + cand
+			if _, rc := runGit("rev-parse", "--verify", "--quiet", ref); rc == 0 {
 				branchExists = true
-				if _, mrc := runGit("cat-file", "-e", cand+":"+manifestRel); mrc == 0 {
+				if _, mrc := runGit("cat-file", "-e", ref+":"+manifestRel); mrc == 0 {
 					check.Details["probed_branch"] = cand
 					check.Message = fmt.Sprintf("combined PR mode verified committed %s on branch %s from default-branch probe", manifestRel, cand)
 					return check

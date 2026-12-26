@@ -181,8 +181,15 @@ func shipStart(ctx context.Context, workspace, shipment, sessionID, base string,
 	if !shipStartTopology(workspace, shipment, phase, report) {
 		return
 	}
-	if !report.check("file_budgets", nil, gates.CheckShipmentFileBudgets(workspace, shipment)) {
+	budgets, err := gates.ShipmentFileBudgets(workspace, shipment)
+	if !report.check("file_budgets", nil, err) {
 		return
+	}
+	admitted := make([]string, 0)
+	for _, budget := range budgets {
+		if budget.Status == "pass" {
+			admitted = append(admitted, budget.ID)
+		}
 	}
 	if status == "queued" {
 		prefix := backlogPrefixOf(workspace)
@@ -212,6 +219,7 @@ func shipStart(ctx context.Context, workspace, shipment, sessionID, base string,
 	}
 	lease, err := session.Acquire(ctx, workspace, session.AcquireOptions{
 		ShipmentID: shipment, SessionID: sessionID, Role: session.RoleShip, PRMode: mode, BaseSHA: baseSHA, PID: ownerPID,
+		AdmittedTaskIDs: admitted, RecordAdmittedTasksOnExisting: status == "queued",
 	})
 	if err == nil {
 		if lease.Role != session.RoleShip || lease.Phase != session.PhaseExecuting {
@@ -361,11 +369,10 @@ func shipVerifyTask(ctx context.Context, workspace, shipment, sessionID, base, t
 			err = fmt.Errorf("recorded intake base unavailable for task %s: %w", task, leaseErr)
 		} else if lease.BaseSHA == "" {
 			err = fmt.Errorf("recorded intake base unavailable for task %s: Ship lease has no base SHA", task)
+		} else if lease.AdmittedTaskIDs == nil {
+			err = fmt.Errorf("recorded intake admission unavailable for task %s: Ship lease has no admitted-task snapshot", task)
 		} else {
-			historical, historyErr := workflow.TaskHistoricalAtBase(workspace, task, lease.BaseSHA)
-			if historyErr != nil {
-				err = historyErr
-			} else if !historical {
+			if slices.Contains(lease.AdmittedTaskIDs, task) {
 				live, err = gates.AdmitTaskFileBudget(workspace, task)
 				if err != nil {
 					err = fmt.Errorf("task %s working tree File Budget: %w", task, err)

@@ -42,6 +42,7 @@ func TestFileBudgetSelectedRevisionAndDurableOwnerGuidance(t *testing.T) {
 			"--pre-dispatch",
 			"compare live task IDs and budgets",
 			"unpublished changes to Stage",
+			"Only when Git reports staged, unstaged, or untracked backlog changes",
 		} {
 			if rel != "templates/agents/_orchestrator.agent.md.tmpl" && clause == "refs/heads/{{DEFAULT_BRANCH}}" {
 				clause = "refs/heads/main"
@@ -73,6 +74,9 @@ func TestFileBudgetSelectedRevisionAndDurableOwnerGuidance(t *testing.T) {
 		intake := strings.Index(text, "Require `gsd ship start")
 		if commit < 0 || intake <= commit {
 			t.Errorf("%s must publish verified P-011 carry-forward paths before intake", rel)
+		}
+		if !strings.Contains(text, "For queued targets") || !strings.Contains(text, "--phase post_claim") || !strings.Contains(text, "skip carry-forward publication") {
+			t.Errorf("%s must use post_claim for active retries and skip queued publication", rel)
 		}
 	}
 }

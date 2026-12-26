@@ -78,8 +78,10 @@ and does not change receipts, claims, or historical tasks. Admission uses
 unindented bullet containing one backticked, forward-slash path, with only blank
 lines and one-line comments in the section; put notes under a separate `##` heading.
 Task verification applies `Admit` to the live record and to `HEAD` for live work,
-then compares normalized paths before selective checks; historical completed tasks
-retain the legacy ownership reader.
+then compares normalized paths before selective checks. Ship start records the
+admitted task IDs separately in its lease; tasks completed during that shipment
+still require strict admission, while tasks not admitted there retain the legacy
+ownership reader. A lease without the snapshot fails closed for completed tasks.
 
 Task-finish, rubber-duck, and pre-PR receipts record an additive
 `code_tree_oid` in `.gsd/runtime/receipts/`. The digest covers committed Git

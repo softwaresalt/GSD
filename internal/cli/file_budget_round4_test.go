@@ -52,7 +52,7 @@ func TestShipVerifyCurrentCompletedTaskRequiresStrictBudget(t *testing.T) {
 	budgetShipTask(t, root, "queued", "## File Budget\n- `value.go`\n")
 	mustReviewWorkflowGit(t, root, "add", ".backlogit/queue/9.001-T.md")
 	mustReviewWorkflowGit(t, root, "commit", "-qm", "admitted task")
-	budgetShipLease(t, root, "main")
+	budgetShipLease(t, root, "main", "9.001-T")
 	budgetShipTask(t, root, "done", "## File Budget\n```\n- `value.go`\n```\n")
 	var out, diagnostics bytes.Buffer
 	rc := Run([]string{"ship", "verify", "--shipment", "9-S", "--task", "9.001-T", "--workspace", root, "--json"}, &out, &diagnostics)
@@ -78,7 +78,7 @@ func TestShipVerifyCompletedTaskUsesRecordedBaseNotSelectiveBase(t *testing.T) {
 	budgetShipTask(t, root, "queued", "## File Budget\n- `value.go`\n")
 	mustReviewWorkflowGit(t, root, "add", ".backlogit/queue/9.001-T.md")
 	mustReviewWorkflowGit(t, root, "commit", "-qm", "admitted task")
-	budgetShipLease(t, root, "main")
+	budgetShipLease(t, root, "main", "9.001-T")
 	budgetShipTask(t, root, "done", "## File Budget\n```\n- `value.go`\n```\n")
 	mustReviewWorkflowGit(t, root, "add", ".backlogit/queue/9.001-T.md")
 	mustReviewWorkflowGit(t, root, "commit", "-qm", "completed current task")
@@ -119,7 +119,7 @@ func TestShipVerifyCommittedTaskDoesNotReadSiblingBlobs(t *testing.T) {
 	}
 }
 
-func budgetShipLease(t *testing.T, root, base string) {
+func budgetShipLease(t *testing.T, root, base string, admitted ...string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Join(root, ".gsd"), 0o755); err != nil {
 		t.Fatal(err)
@@ -128,8 +128,10 @@ func budgetShipLease(t *testing.T, root, base string) {
 	if base != "" {
 		sha = mustReviewWorkflowGit(t, root, "rev-parse", "--verify", base+"^{commit}")
 	}
+	ids := append([]string{}, admitted...)
 	if _, err := session.Acquire(t.Context(), root, session.AcquireOptions{
 		ShipmentID: "9-S", SessionID: "ship:9-S", Role: session.RoleShip, PRMode: "combined", BaseSHA: sha, PID: os.Getpid(),
+		AdmittedTaskIDs: ids,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -173,6 +175,38 @@ func TestShipVerifyCommittedTaskRequiresIdentityAndDirectoryParents(t *testing.T
 				t.Fatalf("committed task identity was not validated: %d: %s %s", rc, &out, &diagnostics)
 			}
 		})
+	}
+}
+
+func TestShipStartRecordsReopenedTaskAdmissionSeparateFromBase(t *testing.T) {
+	root := budgetShipFixture(t)
+	mustReviewWorkflowGit(t, root, "switch", "main")
+	budgetShipTask(t, root, "done", "## File Budget\n- `value.go`\n")
+	mustReviewWorkflowGit(t, root, "add", ".backlogit/queue/9.001-T.md")
+	mustReviewWorkflowGit(t, root, "commit", "-qm", "historical task at base")
+	mustReviewWorkflowGit(t, root, "switch", "feat/nine")
+	mustReviewWorkflowGit(t, root, "merge", "--no-edit", "main")
+	budgetShipTask(t, root, "queued", "## File Budget\n- `value.go`\n")
+	holdWriteFile(t, root, ".backlogit/queue/9-S.md", "---\nid: 9-S\nartifact_type: shipment\nstatus: active\ncustom_fields:\n  implementation_branch: feat/nine\n  items: [9.001-T]\n---\n")
+	mustReviewWorkflowGit(t, root, "add", ".backlogit/queue")
+	mustReviewWorkflowGit(t, root, "commit", "-qm", "reopen task on implementation branch")
+	var out, diagnostics bytes.Buffer
+	rc := Run([]string{"ship", "start", "9-S", "--workspace", root, "--json"}, &out, &diagnostics)
+	if rc != 0 {
+		t.Fatalf("ship intake: %d: %s %s", rc, &out, &diagnostics)
+	}
+	lease, err := session.Status(t.Context(), root, "9-S")
+	if err != nil || len(lease.AdmittedTaskIDs) != 1 || lease.AdmittedTaskIDs[0] != "9.001-T" {
+		t.Fatalf("intake snapshot: %+v %v", lease, err)
+	}
+	budgetShipTask(t, root, "done", "## File Budget\n```\n- `value.go`\n```\n")
+	mustReviewWorkflowGit(t, root, "add", ".backlogit/queue/9.001-T.md")
+	mustReviewWorkflowGit(t, root, "commit", "-qm", "complete reopened task with fenced budget")
+	out.Reset()
+	diagnostics.Reset()
+	rc = Run([]string{"ship", "verify", "--shipment", "9-S", "--task", "9.001-T", "--base", "HEAD", "--workspace", root, "--json"}, &out, &diagnostics)
+	if rc != 1 || !strings.Contains(out.String(), "file_budget_admission") || strings.Contains(out.String(), `"name": "selective_tests"`) {
+		t.Fatalf("reopened task was misclassified as historical: %d: %s %s", rc, &out, &diagnostics)
 	}
 }
 

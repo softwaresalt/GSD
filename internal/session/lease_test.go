@@ -81,6 +81,24 @@ func TestLeaseAcquireVerifyUsageAndRecovery(t *testing.T) {
 	}
 }
 
+func TestLeasePersistsAdmittedTaskSnapshot(t *testing.T) {
+	ws := sessionWorkspace(t)
+	opts := AcquireOptions{ShipmentID: "242-S", SessionID: "attempt-one", Role: RoleShip, PID: os.Getpid(), AdmittedTaskIDs: []string{"242.001-T"}}
+	lease, err := Acquire(context.Background(), ws, opts)
+	if err != nil || len(lease.AdmittedTaskIDs) != 1 || lease.AdmittedTaskIDs[0] != "242.001-T" {
+		t.Fatalf("initial admission: %+v %v", lease, err)
+	}
+	opts.AdmittedTaskIDs = []string{"242.002-T"}
+	lease, err = Acquire(context.Background(), ws, opts)
+	if err != nil || len(lease.AdmittedTaskIDs) != 1 || lease.AdmittedTaskIDs[0] != "242.001-T" {
+		t.Fatalf("reacquire overwrote intake: %+v %v", lease, err)
+	}
+	lease, err = Verify(context.Background(), ws, VerifyOptions{ShipmentID: "242-S", SessionID: "attempt-one"})
+	if err != nil || len(lease.AdmittedTaskIDs) != 1 || lease.AdmittedTaskIDs[0] != "242.001-T" {
+		t.Fatalf("persisted admission: %+v %v", lease, err)
+	}
+}
+
 func TestScanArchiveBlockingModesAndSessionAttestation(t *testing.T) {
 	const marker = "245.010-T:TestScanArchiveBlockingModesAndSessionAttestation"
 	newResumeWorkspace := func(t *testing.T) (string, *Lease) {

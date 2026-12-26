@@ -588,6 +588,26 @@ func TestWorkflowPRModePreDispatchIgnoresUnselectedAlias(t *testing.T) {
 	}
 }
 
+func TestWorkflowPRModeDispatchManifestUsesQualifiedBranchRef(t *testing.T) {
+	if !gitAvailable() {
+		t.Skip("git unavailable")
+	}
+	ws := t.TempDir()
+	hermeticGit(t, ws, "init", "-b", "main")
+	hermeticGit(t, ws, "commit", "--allow-empty", "-m", "initial")
+	hermeticGit(t, ws, "switch", "-c", "feat/queued-dispatch")
+	writeShipment(t, ws, "250-S", "Queued dispatch", "    implementation_branch: feat/queued-dispatch\n")
+	hermeticGit(t, ws, "add", ".backlogit/queue/250-S.md")
+	hermeticGit(t, ws, "commit", "-m", "publish selected branch")
+	hermeticGit(t, ws, "tag", "feat/queued-dispatch", "main")
+	hermeticGit(t, ws, "switch", "main")
+	writeShipment(t, ws, "250-S", "Queued dispatch", "    implementation_branch: feat/queued-dispatch\n")
+	got := EvaluatePRModeStagingAdmissionForDispatch(ws, "250-S", "pre_claim", "combined")
+	if got.Status != "pass" || got.Details["probed_branch"] != "feat/queued-dispatch" {
+		t.Fatalf("same-named tag shadowed selected branch manifest: %+v", got)
+	}
+}
+
 func TestMechanicalHomogeneousBatchSizing(t *testing.T) {
 	// 18 mechanical files in 1 subsystem at low complexity -> Size M (SplitRequired=false).
 	est, err := EstimateTaskSizeWithHomogeneity(18, 600, 1, 1, "L", "low", "mechanical")
