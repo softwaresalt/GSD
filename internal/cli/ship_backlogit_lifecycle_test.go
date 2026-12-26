@@ -170,7 +170,7 @@ func testShipRealBacklogitLifecycle(t *testing.T, closeBundle bool) {
 	feature := artifactResultID("stash", "harvest", stash.ID, "--type", "feature", "--title", "Lifecycle")
 	delib := backlogID("add", "--type", "deliberation", "--title", "Adopt lifecycle", "--section", "problem-frame=Settle the lifecycle decision")
 	task := backlogID("add", "--type", "task", "--parent", feature, "--title", "Implement lifecycle",
-		"--dependencies", delib, "--section", "description=Implement the lifecycle.\n\n## File Budget\n\n- value.go")
+		"--dependencies", delib, "--section", "description=Implement the lifecycle.\n\n## File Budget\n\n- `value.go`")
 	shipment := backlogID("shipment", "create", "--title", "Lifecycle", "--items", feature+","+task)
 	git("add", ".")
 	git("commit", "-qm", "stage native backlog")

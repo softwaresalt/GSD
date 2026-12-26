@@ -293,10 +293,16 @@ func runWithOutputFormat(_ string, args []string, stdout, stderr io.Writer, run 
 }
 
 func runGateWithFormat(args []string, stdout, stderr io.Writer) int {
+	return runGateWithFormatInput(args, os.Stdin, stdout, stderr)
+}
+
+func runGateWithFormatInput(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
 		return runGate(args, stdout, stderr)
 	}
 	switch args[0] {
+	case "file-budgets":
+		return runGateFileBudgets(args[1:], stdin, stdout, stderr)
 	case "dag-readiness", "pipeline-topology", "pre-review":
 		return runWithOutputFormat("", args[1:], stdout, stderr, func(rest []string, out, errOut io.Writer) int {
 			return runGate(append([]string{args[0]}, rest...), out, errOut)

@@ -131,7 +131,7 @@ Report shipment, branch, mode, route, checkpoints, gates, and degraded surfaces.
 
 ### Step 0.5: Shipment Intake (backlogit with shipments only)
 1. Confirm the target is queued or already the only active shipment, the implementation branch is semantic, and all `blocks` predecessors are shipped.
-2. Query shipment members, dependencies, task file budgets, harness declarations, and open predecessor closure conditions. Reject `BRANCH_CONTAINS_BACKLOG_ID`, P-003 hierarchy violations, unsupported subtasks, and unowned paths.
+2. Query shipment members, dependencies, task file budgets, harness declarations, and open predecessor closure conditions. Reject `BRANCH_CONTAINS_BACKLOG_ID`, P-003 hierarchy violations, unsupported subtasks, and unowned paths. The native `file_budgets` check in Ship start uses `gsd gate file-budgets --shipment {shipment_id}` before a new lease or claim; never bypass an invalid live task.
 3. Resolve and consume the shipment's `selected_branch` verbatim. Compare the current branch with `selected_branch`; never fall back to a derived name.
 4. Create only with `gsd op git ensure-branch --shipment {shipment_id}`, then confirm the current branch equals `selected_branch` verbatim.
 5. Prefer `gsd ship start {shipment_id} --session-id {session_id} --base {{DEFAULT_BRANCH}} --format toon`

@@ -248,9 +248,10 @@ operator to Ship without a shipment ID is a **P-005 policy violation**.
    and confirming the item count matches the harvested hierarchy. Report discrepancies.
 
    Run `gsd stage verify --shipment {shipment_id} --plan {plan_path} --format toon`
-   for frontmatter and Markdown, render drift, DAG readiness, plan cadence and `file_budgets`
-   (a failure blocks handoff; never widen a budget to pass). Omit `--plan` only when there is
-   no plan. A pass does not authorize a claim or replace the resolver and size-composition gates.
+   for frontmatter/Markdown, render, DAG, cadence and `file_budgets`.
+   Missing/failed blocks handoff; never widen budgets. The read-only
+   `gsd gate file-budgets --shipment {shipment_id}` runs the same check.
+   Omit `--plan` if absent. Passing never authorizes claims or replaces resolver/size gates.
 
    **Resolver preflight (mandatory, read-only)**: after the read-back, run `gsd harness resolve --workspace . --shipment <shipment_id> --json` and branch on its `state` and `exit_code`:
    1. `state == "HARNESS_READY"` (`exit_code == 0`): proceed to the Ship handoff.

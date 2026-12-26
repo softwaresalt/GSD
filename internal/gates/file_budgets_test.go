@@ -48,9 +48,13 @@ func TestCheckShipmentFileBudgets(t *testing.T) {
 	}{
 		{name: "admitted", items: "9.001-T", files: map[string]string{"queue/9.001-T": task("9.001-T", "task", good)}},
 		{name: "archived member skipped", items: "9.001-T", files: map[string]string{"archive/9.001-T": task("9.001-T", "task", "")}},
+		{name: "done queue member skipped", items: "9.001-T", files: map[string]string{"queue/9.001-T": strings.Replace(task("9.001-T", "task", ""), "queued", "done", 1)}},
+		{name: "completed queue member skipped", items: "9.001-T", files: map[string]string{"queue/9.001-T": strings.Replace(task("9.001-T", "task", ""), "queued", "completed", 1)}},
 		{name: "missing member", items: "9.001-T", want: "missing or unreadable"},
 		{name: "no task members", items: "9-F", want: "no task members", files: map[string]string{"queue/9-F": task("9-F", "feature", "")}},
 		{name: "task ID with another type", items: "9.001-T", want: "artifact_type", files: map[string]string{"queue/9.001-T": task("9.001-T", "Task", good)}},
+		{name: "active table", items: "9.001-T", want: "9.001-T", files: map[string]string{"queue/9.001-T": strings.Replace(task("9.001-T", "task", "## File Budget\n| File |\n| --- |\n| `value.go` |\n"), "queued", "active", 1)}},
+		{name: "hidden budget", items: "9.001-T", want: "code fence", files: map[string]string{"queue/9.001-T": task("9.001-T", "task", "```md\n## File Budget\n- `value.go`\n```\n")}},
 		{
 			name: "every failure reported", items: "9.001-T, 9.002-T", want: "9.002-T",
 			files: map[string]string{"queue/9.001-T": task("9.001-T", "task", ""), "queue/9.002-T": task("9.002-T", "task", "")},

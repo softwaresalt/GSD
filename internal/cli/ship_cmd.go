@@ -165,6 +165,9 @@ func shipStart(ctx context.Context, workspace, shipment, sessionID, base string,
 	if !shipStartTopology(workspace, shipment, phase, report) {
 		return
 	}
+	if !report.check("file_budgets", nil, gates.CheckShipmentFileBudgets(workspace, shipment)) {
+		return
+	}
 	mode, err := gates.ResolveWorkflowPRMode(workspace, "")
 	if !report.check("pr_mode", mode, err) {
 		return
@@ -321,6 +324,10 @@ func shipVerifyTask(ctx context.Context, workspace, shipment, sessionID, base, t
 		err = fmt.Errorf("task %s is not a member of shipment %s", task, shipment)
 	}
 	if !report.check("shipment_task", task, err) {
+		return
+	}
+	_, err = gates.CheckTaskFileBudget(workspace, task)
+	if !report.check("file_budget_admission", nil, err) {
 		return
 	}
 	owned, err := workflow.TaskOwnedPaths(workspace, task, "HEAD")

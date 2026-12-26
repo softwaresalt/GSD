@@ -112,7 +112,7 @@ func TestShipStartReusesActiveShipmentWithoutBacklogit(t *testing.T) {
 	holdWriteFile(t, root, ".gitignore", ".gsd/\n")
 	holdWriteFile(t, root, ".backlogit/queue/9-S.md", "---\nid: 9-S\nartifact_type: shipment\nstatus: active\n"+
 		"title: Nine\ncustom_fields:\n  implementation_branch: feat/nine\n  items: [9.001-T]\n---\n")
-	holdWriteFile(t, root, ".backlogit/queue/9.001-T.md", "---\nid: 9.001-T\nartifact_type: task\nstatus: active\n---\n\n## File Budget\n\n- value.go\n")
+	holdWriteFile(t, root, ".backlogit/queue/9.001-T.md", "---\nid: 9.001-T\nartifact_type: task\nstatus: active\n---\n\n## File Budget\n\n- `value.go`\n")
 	holdWriteFile(t, root, "go.mod", "module example.invalid/fixture\n\ngo 1.24\n")
 	holdWriteFile(t, root, "value.go", "package fixture\n")
 	mustReviewWorkflowGit(t, root, "-c", "user.name=test", "-c", "user.email=test@example.invalid", "add", ".")

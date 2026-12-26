@@ -19,6 +19,7 @@ import (
 	"github.com/softwaresalt/GSD/internal/detectors/doc"
 	"github.com/softwaresalt/GSD/internal/detectors/par"
 	"github.com/softwaresalt/GSD/internal/detectors/rc"
+	"github.com/softwaresalt/GSD/internal/filebudget"
 	"github.com/softwaresalt/GSD/internal/gates"
 	"github.com/softwaresalt/GSD/internal/gitops"
 	"github.com/softwaresalt/GSD/internal/ops"
@@ -35,6 +36,7 @@ const GateUsage = `gsd gate — deterministic lifecycle gates
 
 Subcommands:
   check              Run deterministic validation gates on modified files (pre_task_completion).
+  file-budgets       Read-only File Budget admission: --shipment ID | --task ID | --stdin.
   pre-review         Run detector-based pre-review analysis on the current diff.
   size               Estimate a task's T-shirt size and write it back (pre_execution).
   copilot-review     Fail-closed pre-merge gate: Copilot review complete for HEAD + threads resolved.
@@ -74,6 +76,8 @@ func runGate(args []string, stdout, stderr io.Writer) int {
 	switch sub {
 	case "check":
 		return runGateCheck(rest, stdout, stderr)
+	case "file-budgets":
+		return runGateFileBudgets(rest, os.Stdin, stdout, stderr)
 	case "pre-review":
 		return runGatePreReview(rest, stdout, stderr)
 	case "skillc-evidence":
@@ -109,6 +113,100 @@ func runGate(args []string, stdout, stderr io.Writer) int {
 		write(stderr, GateUsage)
 		return 2
 	}
+}
+
+func runGateFileBudgets(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	const usage = "Usage: gsd gate file-budgets [--workspace PATH] (--shipment ID | --task ID | --stdin [--task ID]) [--json|--format toon|json|text]\n"
+	if hasHelpFlag(args) {
+		write(stdout, usage)
+		return 0
+	}
+	flags, err := parseCommandFlags(args, map[string]bool{"--workspace": true, "--shipment": true, "--task": true}, map[string]bool{"--stdin": true}, FormatText)
+	if err == nil {
+		err = allowCommandFormats(flags, FormatText, FormatJSON, FormatTOON)
+	}
+	if err == nil {
+		shipment, task, proposed := flags.values["--shipment"], flags.values["--task"], flags.bools["--stdin"]
+		switch {
+		case shipment != "" && (task != "" || proposed):
+			err = errors.New("--shipment cannot be combined with --task or --stdin")
+		case shipment == "" && task == "" && !proposed:
+			err = errors.New("specify --shipment ID, --task ID, or --stdin")
+		}
+	}
+	if err != nil {
+		writeln(stderr, err)
+		write(stderr, usage)
+		return 2
+	}
+	workspace, err := lifecycleWorkspace(flags)
+	if err != nil {
+		writeln(stderr, err)
+		return 2
+	}
+	type result struct {
+		Status   string                 `json:"status"`
+		Shipment string                 `json:"shipment,omitempty"`
+		Tasks    []gates.TaskFileBudget `json:"tasks"`
+		Message  string                 `json:"message,omitempty"`
+	}
+	report := result{Status: "pass", Shipment: flags.values["--shipment"], Tasks: []gates.TaskFileBudget{}}
+	task := flags.values["--task"]
+	switch {
+	case flags.bools["--stdin"]:
+		raw, readErr := io.ReadAll(io.LimitReader(stdin, (1<<20)+1))
+		if readErr != nil {
+			err = fmt.Errorf("read proposed task body: %w", readErr)
+		} else if len(raw) > 1<<20 {
+			err = errors.New("proposed task body exceeds 1 MiB")
+		} else {
+			var body string
+			body, err = filebudget.Body(raw)
+			if err == nil {
+				paths, admitErr := filebudget.Admit(body)
+				entry := gates.TaskFileBudget{ID: task, Status: "pass", Paths: paths}
+				if admitErr != nil {
+					entry.Status, entry.Message = "fail", admitErr.Error()
+					err = admitErr
+				}
+				report.Tasks = append(report.Tasks, entry)
+			}
+		}
+		if err != nil && task != "" {
+			err = fmt.Errorf("%s: %w", task, err)
+		}
+	case task != "":
+		var entry gates.TaskFileBudget
+		entry, err = gates.CheckTaskFileBudget(workspace, task)
+		if err != nil {
+			entry.Status, entry.Message = "fail", err.Error()
+		}
+		report.Tasks = append(report.Tasks, entry)
+	default:
+		report.Tasks, err = gates.ShipmentFileBudgets(workspace, report.Shipment)
+	}
+	if err != nil {
+		report.Status, report.Message = "fail", err.Error()
+	}
+	if flags.format == FormatText {
+		writeln(stdout, "file-budgets: "+report.Status)
+		for _, entry := range report.Tasks {
+			writef(stdout, "  %s: %s", entry.ID, entry.Status)
+			if entry.Message != "" {
+				writef(stdout, " (%s)", entry.Message)
+			}
+			writeln(stdout)
+		}
+		if report.Message != "" {
+			writeln(stderr, report.Message)
+		}
+	} else if rc := workflow.EmitValue(report, outputFormatName(flags.format), stdout, stderr); rc != 0 {
+		return rc
+	}
+	if err != nil {
+		return 1
+	}
+	return 0
 }
 
 func runGateLeafDiff(args []string, stdout, stderr io.Writer) int {

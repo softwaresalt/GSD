@@ -106,8 +106,10 @@ Before creating anything, apply backlog shaping rules:
    Write each File Budget entry as exactly one unindented bullet,
    ``- `path/to/file` ``, with forward slashes and nothing else on the line. The
    section holds only those bullets, blank lines and one-line comments: put
-   notes under a separate `## Notes` heading. `gsd stage verify` rejects any
-   other layout.
+   notes under a separate `## Notes` heading. Validate each proposed task body
+   before writing it: pipe the Markdown to `gsd gate file-budgets --stdin`
+   (no shipment ID is required or predicted). The command uses Ship's canonical
+   admission; halt on failure, never treat an unavailable validator as a pass.
 2. Keep each task within a single skill domain.
 3. Require a verifiable exit state for every task and subtask.
 4. Preserve plan references so downstream execution can trace work
@@ -281,8 +283,14 @@ If `${input:dry_run}` is `false`:
 
 ### Phase 5: Verify and report
 
-1. Confirm the created hierarchy through backlog read operations.
-2. Report the created IDs, counts, and dependency summary.
+1. Confirm the created hierarchy through backlog read operations. Re-read every
+   CLI-produced task record and validate its actual body with
+   `gsd gate file-budgets --task {actual_task_id} --format toon`. Use the ID
+   returned by the backlog tool, never a predicted ID. If a read or validator
+   fails, do not declare that task or the harvest ready; report the actual ID
+   and diagnostic and halt handoff, never report partial failure as success.
+2. Report the created IDs, counts, and dependency summary only after read-back
+   succeeds for all tasks; archived/completed historical tasks are not re-admitted.
 3. Return the ready backlog as the output of the planning pipeline.
 4. Recommend handing the resulting backlog to the build-and-ship
    workflow for harness, build, review, CI, and pull request execution.

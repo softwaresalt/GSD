@@ -19,6 +19,43 @@ const (
 	stageInstalledPath   = ".github/agents/_stage.agent.md"
 )
 
+func TestFileBudgetHandoffAndStandaloneHarvestContract(t *testing.T) {
+	repo := harnessArchitectRepoRoot(t)
+	for _, rel := range []string{
+		"templates/agents/_stage.agent.md.tmpl", "templates/self-install/agents/_stage.agent.md.tmpl",
+		"templates/agents/_ship.agent.md.tmpl", "templates/self-install/agents/_ship.agent.md.tmpl",
+		"templates/agents/_orchestrator.agent.md.tmpl", "templates/self-install/agents/_orchestrator.agent.md.tmpl",
+		"templates/skills/harvest/SKILL.md.tmpl",
+	} {
+		raw, err := os.ReadFile(filepath.Join(repo, filepath.FromSlash(rel)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := string(raw)
+		switch {
+		case strings.Contains(rel, "harvest"):
+			for _, clause := range []string{"gsd gate file-budgets --stdin", "gsd gate file-budgets --task", "before writing", "Re-read", "do not declare", "shipment ID"} {
+				if !strings.Contains(text, clause) {
+					t.Errorf("%s missing %q", rel, clause)
+				}
+			}
+			before := strings.Index(text, "gsd gate file-budgets --stdin")
+			after := strings.Index(text, "gsd gate file-budgets --task")
+			if before < 0 || after <= before || strings.Index(text, "Create one task") < before {
+				t.Errorf("%s must validate before task writes and re-read afterwards", rel)
+			}
+		case strings.Contains(rel, "_orchestrator"):
+			if !strings.Contains(text, "gsd gate file-budgets --shipment") || strings.Index(text, "gsd gate file-budgets --shipment") > strings.Index(text, "Give Ship one eligible ID") {
+				t.Errorf("%s must invoke admission before routing Ship", rel)
+			}
+		default:
+			if !strings.Contains(text, "file_budgets") || !strings.Contains(text, "gsd gate file-budgets") {
+				t.Errorf("%s must name the native admission gate", rel)
+			}
+		}
+	}
+}
+
 // producerClauses are the declaration-contract tokens every Stage/harvest
 // producer file must carry (P-004 / T1 resolver contract).
 var producerClauses = []string{
