@@ -166,7 +166,15 @@ func TestGateFileBudgetsStandaloneAndReadback(t *testing.T) {
 
 func budgetShipFixture(t *testing.T) string {
 	t.Helper()
+	emptyGitConfig := filepath.Join(t.TempDir(), "empty-gitconfig")
+	if err := os.WriteFile(emptyGitConfig, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", emptyGitConfig)
+	t.Setenv("GIT_CONFIG_SYSTEM", emptyGitConfig)
 	root := topoFixture(t, "feat/nine", "    implementation_branch: feat/nine\n    items: [9.001-T]\n")
+	mustReviewWorkflowGit(t, root, "config", "user.name", "Budget Test")
+	mustReviewWorkflowGit(t, root, "config", "user.email", "budget-test@example.invalid")
 	holdWriteFile(t, root, ".gitignore", ".gsd/\n")
 	holdWriteFile(t, root, "go.mod", "module example.invalid/fixture\n\ngo 1.24\n")
 	holdWriteFile(t, root, "value.go", "package fixture\n")
