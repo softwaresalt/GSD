@@ -158,7 +158,7 @@ Ship owns only `agent: ship` checkpoints. There is no automatic resume under any
 4. Create only with `gsd op git ensure-branch --shipment {shipment_id}`, then confirm the current branch equals `selected_branch` verbatim.
 5. Require `gsd ship start {shipment_id} --session-id {session_id} --format toon`
    for topology, the lease, the pre-claim baseline, a queued-only claim, and the test graph.
-   If an alternate path is used, run `gsd gate file-budgets --shipment {shipment_id}` before any lease acquire or claim; halt if missing or failed.
+   Halt if intake fails; do not invoke gsd session acquire separately.
    Resolve harness mode separately and fail closed on unresolved `harness-surface` or topology.
    Prefer `gsd ship verify --shipment {shipment_id} --task {task_id} --session-id {session_id} --format toon`
    for task-scoped selective checks; still record task-finish and rubber-duck receipts.

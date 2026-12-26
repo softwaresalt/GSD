@@ -157,6 +157,7 @@ func completedTaskStatus(status string) bool {
 }
 
 func locateBudgetItem(storage, id string) (string, string, map[string]any, error) {
+	var selectedLocation, selectedFile string
 	for _, location := range []string{"queue", "archive"} {
 		dir := filepath.Join(storage, location)
 		info, err := os.Lstat(dir)
@@ -180,8 +181,15 @@ func locateBudgetItem(storage, id string) (string, string, map[string]any, error
 		if !info.Mode().IsRegular() && !backlogroot.IsSymlinkOrReparsePoint(candidate) {
 			return "", "", nil, fmt.Errorf("item %s: %s is unreadable: not a regular file", id, candidate)
 		}
+		if selectedLocation != "" {
+			return "", "", nil, fmt.Errorf("item %s exists in both queue/ and archive/ simultaneously (dual-homed state)", id)
+		}
+		selectedLocation, selectedFile = location, candidate
 	}
-	location, file, fm := LocateItemFile(storage, id)
+	if selectedLocation == "" {
+		return "missing", "", map[string]any{}, nil
+	}
+	location, file, fm := locateItemAt(selectedLocation, selectedFile, id)
 	return location, file, fm, nil
 }
 

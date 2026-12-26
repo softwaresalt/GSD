@@ -54,8 +54,8 @@ Copilot review resolution.
    --merge-sha {merged_sha} --format toon`, with zero post-merge git commits. If C1 code
    review work advances HEAD, use the full `--reanchor-in-branch --allow-reanchor --anchor-sha
    --delta-proof-passed --review-proof-passed --operator-reason` syntax. Preserve the `split` post-merge closure path.
-5. Start with `gsd session acquire` or recover only through checkpoint-attested
-   `gsd session resume`; then adopt `gsd workflow`, `gsd shape`, `gsd tokenize`, `--format toon` /
+5. Start with `gsd ship start` or recover only through checkpoint-attested
+   `gsd session resume`; do not invoke gsd session acquire separately. Then adopt `gsd workflow`, `gsd shape`, `gsd tokenize`, `--format toon` /
    `gsd format toon`, and `gsd tokenomics` for active bounded evidence. Never self-authorize
    `--allow-cascade` or `--skip-rubber-duck-check`.
 6. Exercise pre-authorized PR/MR creation and merge-commit approval (`P-009`,

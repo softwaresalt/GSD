@@ -133,9 +133,23 @@ func TaskOwnedPaths(workspace, taskID, commit string) ([]string, error) {
 	return workflowTaskOwnedPathsContext(context.Background(), workspace, taskID, commit)
 }
 
+// TaskAdmittedPaths reads the committed task record and applies strict File Budget
+// admission. Historical ownership readers retain TaskOwnedPaths' legacy Parse.
+func TaskAdmittedPaths(workspace, taskID, commit string) ([]string, error) {
+	return workflowTaskBudgetPathsContext(context.Background(), workspace, taskID, commit, true)
+}
+
 func workflowTaskOwnedPathsContext(
 	ctx context.Context,
 	workspace, taskID, commit string,
+) ([]string, error) {
+	return workflowTaskBudgetPathsContext(ctx, workspace, taskID, commit, false)
+}
+
+func workflowTaskBudgetPathsContext(
+	ctx context.Context,
+	workspace, taskID, commit string,
+	admit bool,
 ) ([]string, error) {
 	backlog, err := backlogroot.Resolve(workspace, nil)
 	if err != nil {
@@ -155,6 +169,18 @@ func workflowTaskOwnedPathsContext(
 		return nil, fmt.Errorf("read task %s at %s: %w", taskID, commit, err)
 	}
 	var raw []byte
+	if admit {
+		for _, rel := range paths {
+			if entry, exists := tree.Entries[rel]; exists && (entry.Type != "blob" || (entry.Mode != "100644" && entry.Mode != "100755")) {
+				return nil, fmt.Errorf("task %s record %s at %s is not a regular file", taskID, rel, commit)
+			}
+		}
+		_, queued := tree.Entries[paths[0]]
+		_, archived := tree.Entries[paths[1]]
+		if queued && archived {
+			return nil, fmt.Errorf("task %s is dual-homed in queue and archive at %s", taskID, commit)
+		}
+	}
 	for _, rel := range paths {
 		if blob, ok := tree.blob(rel); ok {
 			raw = blob
@@ -167,6 +193,13 @@ func workflowTaskOwnedPathsContext(
 	body, err := workflowMarkdownBody(raw)
 	if err != nil {
 		return nil, fmt.Errorf("parse task %s: %w", taskID, err)
+	}
+	if admit {
+		owned, err := filebudget.Admit(body)
+		if err != nil {
+			return nil, fmt.Errorf("task %s File Budget at %s: %w", taskID, commit, err)
+		}
+		return owned, nil
 	}
 	return parseWorkflowFileBudget(body)
 }

@@ -427,6 +427,10 @@ func LocateItemFile(storageRoot, itemID string) (string, string, map[string]any)
 		return "missing", "", map[string]any{}
 	}
 
+	return locateItemAt(location, candidate, itemID)
+}
+
+func locateItemAt(location, candidate, itemID string) (string, string, map[string]any) {
 	if backlogroot.IsSymlinkOrReparsePoint(candidate) {
 		return "corrupt", candidate, map[string]any{
 			"_corruption_reason": fmt.Sprintf("File '%s' is a symlink or reparse point, which is rejected.", candidate),

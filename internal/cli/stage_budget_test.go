@@ -216,6 +216,7 @@ func TestShipVerifyTaskRefusesCommittedBudgetMismatch(t *testing.T) {
 		{"invalid committed layout", "## File Budget\n- `value.go` (new)\n", "## File Budget\n- `value.go`\n", "HEAD"},
 		{"different canonical paths", "## File Budget\n- `other.go`\n", "## File Budget\n- `value.go`\n", "working tree"},
 		{"same owned paths", "## File Budget\n- `value.go`\n", "## File Budget\n- `value.go`\n", ""},
+		{"legacy committed layout with same paths", "## File Budget\n- value.go\n", "## File Budget\n- `value.go`\n", "HEAD"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := budgetShipFixture(t)
@@ -232,8 +233,41 @@ func TestShipVerifyTaskRefusesCommittedBudgetMismatch(t *testing.T) {
 				}
 			} else if strings.Contains(out.String(), "differs between") {
 				t.Fatalf("matching committed/live paths were rejected: %s", &out)
+			} else {
+				var report lifecycleReport
+				if err := json.Unmarshal(out.Bytes(), &report); err != nil {
+					t.Fatal(err)
+				}
+				checks := map[string]string{}
+				for _, check := range report.Checks {
+					checks[check.Name] = check.Status
+				}
+				if checks["file_budget_admission"] != "pass" || checks["file_budget"] != "pass" || checks["selective_tests"] != "pass" {
+					t.Fatalf("matching budgets did not reach selective verification: %+v", checks)
+				}
 			}
 		})
+	}
+}
+
+func TestShipVerifyTaskRefusesNonregularCommittedQueueRecord(t *testing.T) {
+	root := budgetShipFixture(t)
+	holdWriteFile(t, root, ".backlogit/archive/9.001-T.md", "---\nid: 9.001-T\nartifact_type: task\nstatus: done\n---\n\n## File Budget\n- `value.go`\n")
+	holdWriteFile(t, root, ".backlogit/queue/9.001-T.md/marker", "tree entry")
+	mustReviewWorkflowGit(t, root, "add", ".backlogit/archive/9.001-T.md", ".backlogit/queue/9.001-T.md")
+	mustReviewWorkflowGit(t, root, "commit", "-qm", "tree and archive task records")
+	if err := os.RemoveAll(filepath.Join(root, ".backlogit", "queue", "9.001-T.md")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(root, ".backlogit", "archive", "9.001-T.md")); err != nil {
+		t.Fatal(err)
+	}
+	budgetShipTask(t, root, "queued", "## File Budget\n- `value.go`\n")
+	var out, diagnostics bytes.Buffer
+	rc := Run([]string{"ship", "verify", "--shipment", "9-S", "--task", "9.001-T", "--workspace", root, "--json"}, &out, &diagnostics)
+	if rc != 1 || !strings.Contains(out.String(), "HEAD") || !strings.Contains(out.String(), "regular") ||
+		strings.Contains(out.String(), `"name": "selective_tests"`) {
+		t.Fatalf("ship verify task: exit %d: %s %s", rc, &out, &diagnostics)
 	}
 }
 
@@ -247,6 +281,7 @@ func TestGateFileBudgetsHelpOnlyAsOption(t *testing.T) {
 		{"workspace flag value", []string{"--workspace", "help", "--stdin", "--json"}, 2},
 		{"explicit help", []string{"--help"}, 0},
 		{"help after missing flag value", []string{"--workspace", "--help"}, 0},
+		{"single-dash help as workspace value", []string{"--workspace", "-h", "--stdin", "--json"}, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var out, diagnostics bytes.Buffer

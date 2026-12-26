@@ -213,7 +213,7 @@ func fileBudgetHelp(args []string) bool {
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
 		case "--workspace", "--shipment", "--task", "--format":
-			if i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
+			if i+1 < len(args) && !strings.HasPrefix(args[i+1], "--") {
 				i++
 			}
 		case "help", "--help", "-h":

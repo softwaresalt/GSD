@@ -35,7 +35,7 @@ func TestFileBudgetHandoffAndStandaloneHarvestContract(t *testing.T) {
 		text := string(raw)
 		switch {
 		case strings.Contains(rel, "harvest"):
-			for _, clause := range []string{"gsd gate file-budgets --stdin", "gsd gate file-budgets --task", "before writing", "Re-read", "do not declare", "shipment ID", "every task created by this harvest (CLI or MCP)", "require `pass` for every new task"} {
+			for _, clause := range []string{"gsd gate file-budgets --stdin", "gsd gate file-budgets --task", "before writing", "Re-read", "do not declare", "shipment ID", "every task created by this harvest (CLI or MCP)", "require `pass` for every new task", "row matching the actual returned ID", "missing row or `skipped`"} {
 				if !strings.Contains(text, clause) {
 					t.Errorf("%s missing %q", rel, clause)
 				}
@@ -43,23 +43,50 @@ func TestFileBudgetHandoffAndStandaloneHarvestContract(t *testing.T) {
 			before := strings.Index(text, "gsd gate file-budgets --stdin")
 			after := strings.Index(text, "gsd gate file-budgets --task")
 			created := strings.Index(text, "Create one task")
-			if before < 0 || created <= before || after <= created {
-				t.Errorf("%s must validate before task writes and re-read afterwards", rel)
+			ready := strings.Index(text, "Return the ready backlog")
+			if before < 0 || created <= before || after <= created || ready <= after {
+				t.Errorf("%s must validate before task writes and re-read before readiness", rel)
 			}
 		case strings.Contains(rel, "_orchestrator"):
 			if !strings.Contains(text, "gsd gate file-budgets --shipment") || strings.Index(text, "gsd gate file-budgets --shipment") > strings.Index(text, "Give Ship one eligible ID") ||
-				!strings.Contains(text, "then continue to Step 2") || strings.Contains(text, "then invoke Ship") {
+				!strings.Contains(text, "then continue to Step 2") || strings.Contains(text, "then invoke Ship") ||
+				!strings.Contains(text, "continue through Step 1.5 and Step 2 before invoking Ship") {
 				t.Errorf("%s must invoke admission before routing Ship", rel)
 			}
 		case strings.Contains(rel, "_ship"):
-			for _, clause := range []string{"file_budgets", "gsd gate file-budgets", "before any lease acquire or claim", "Require `gsd ship start"} {
+			for _, clause := range []string{"file_budgets", "gsd gate file-budgets", "Require `gsd ship start", "do not invoke gsd session acquire separately"} {
 				if !strings.Contains(text, clause) {
 					t.Errorf("%s missing %q", rel, clause)
 				}
 			}
+			if strings.Contains(text, "If an alternate path is used") {
+				t.Errorf("%s must not suggest an unspecified alternate intake path", rel)
+			}
 		default:
 			if !strings.Contains(text, "file_budgets") || !strings.Contains(text, "gsd gate file-budgets") {
 				t.Errorf("%s must name the native admission gate", rel)
+			}
+		}
+	}
+}
+
+func TestShipStartLeaseGuidanceContract(t *testing.T) {
+	repo := harnessArchitectRepoRoot(t)
+	for _, rel := range []string{
+		"templates/skills/build-feature/SKILL.md.tmpl", ".github/skills/build-feature/SKILL.md",
+		"templates/skills/pr-lifecycle/SKILL.md.tmpl", ".github/skills/pr-lifecycle/SKILL.md",
+		"templates/skills/gsd-dark-mode/SKILL.md.tmpl", ".github/skills/gsd-dark-mode/SKILL.md",
+		"templates/prompts/gsd-dark-mode.prompt.md.tmpl", ".github/prompts/gsd-dark-mode.prompt.md",
+		"templates/policies/workflow-policies.md.tmpl", ".github/policies/workflow-policies.md",
+	} {
+		raw, err := os.ReadFile(filepath.Join(repo, filepath.FromSlash(rel)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := strings.ToLower(string(raw))
+		for _, clause := range []string{"gsd ship start", "do not invoke gsd session acquire separately", "gsd session resume"} {
+			if !strings.Contains(text, clause) {
+				t.Errorf("%s missing %q", rel, clause)
 			}
 		}
 	}
