@@ -155,7 +155,7 @@ Ship owns only `agent: ship` checkpoints. There is no automatic resume under any
 1. Verify the shipment is queued or already the only active shipment and that the lease can be acquired or reused. Resolve checkpoint recovery separately before starting.
 2. Resolve feature/task membership, dependencies, open closure conditions, owned paths, and file budgets. Reject `BRANCH_CONTAINS_BACKLOG_ID`; use semantic slugs. Ship start's native `file_budgets` check is the same as `gsd gate file-budgets --shipment {shipment_id}`; it runs before a new lease or claim and never bypasses invalid live tasks.
 3. Resolve and consume the shipment's `selected_branch` verbatim. Compare the current branch with `selected_branch`; never fall back to a derived name.
-4. Create only with `gsd op git ensure-branch --shipment {shipment_id}`, then confirm the current branch equals `selected_branch` verbatim.
+4. If Orchestrator supplies a verified branch-creation source commit for a missing implementation ref, start from that commit before `gsd op git ensure-branch --shipment {shipment_id}`; never invent a source. Create only with that operation, then confirm the current branch equals `selected_branch` verbatim.
 5. Require `gsd ship start {shipment_id} --session-id {session_id} --owner-pid {durable_owner_pid} --format toon`
    for topology, the lease, the pre-claim baseline, a queued-only claim, and the test graph.
    Halt if intake fails; do not invoke gsd session acquire separately.

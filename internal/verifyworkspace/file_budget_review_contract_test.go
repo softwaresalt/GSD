@@ -24,6 +24,29 @@ func TestFileBudgetSelectedRevisionAndDurableOwnerGuidance(t *testing.T) {
 		if !strings.Contains(text, "refs/heads/{selected_branch}") || !strings.Contains(text, "verified Plan PR merge commit") {
 			t.Errorf("%s must use the verified Plan merge until the explicit branch ref exists", rel)
 		}
+		for _, clause := range []string{
+			"already-queued",
+			"ship next",
+			"verified branch-creation source",
+			"combined",
+			"refs/heads/{{DEFAULT_BRANCH}}",
+			"git rev-parse --verify",
+			"recover prior merged Plan PR evidence",
+			"gh pr list --state merged",
+			"gh pr view",
+			"same shipment",
+			"before creating the branch",
+		} {
+			if rel != "templates/agents/_orchestrator.agent.md.tmpl" && clause == "refs/heads/{{DEFAULT_BRANCH}}" {
+				clause = "refs/heads/main"
+			}
+			if !strings.Contains(text, clause) {
+				t.Errorf("%s missing queued branch-creation guidance %q", rel, clause)
+			}
+		}
+		if strings.Contains(text, "fresh `split` handoff") {
+			t.Errorf("%s must not limit split fallback to a fresh session", rel)
+		}
 	}
 	for _, rel := range []string{
 		"templates/agents/_ship.agent.md.tmpl", "templates/self-install/agents/_ship.agent.md.tmpl",
@@ -36,6 +59,9 @@ func TestFileBudgetSelectedRevisionAndDurableOwnerGuidance(t *testing.T) {
 		text := string(raw)
 		if !strings.Contains(text, "--owner-pid {durable_owner_pid}") || !strings.Contains(text, "long-lived") {
 			t.Errorf("%s must require a verified long-lived owner PID for short-lived tool shells", rel)
+		}
+		if !strings.Contains(text, "verified branch-creation source commit") || !strings.Contains(text, "before `gsd op git ensure-branch") {
+			t.Errorf("%s must start from the verified source before creating a missing implementation branch", rel)
 		}
 	}
 }
