@@ -188,11 +188,24 @@ func shipStart(ctx context.Context, workspace, shipment, sessionID, base string,
 	}
 	admitted := make([]string, 0)
 	historical := map[string]string{}
+	activeWithoutLease := false
+	if status == "active" {
+		_, leaseErr := session.Status(ctx, workspace, shipment)
+		activeWithoutLease = errors.Is(leaseErr, fs.ErrNotExist)
+	}
 	for _, budget := range budgets {
 		switch budget.Status {
 		case "pass":
 			admitted = append(admitted, budget.ID)
 		case "skipped":
+			if activeWithoutLease {
+				_, err := gates.AdmitTaskFileBudget(workspace, budget.ID)
+				if !report.check("file_budget_history", nil, err) {
+					return
+				}
+				admitted = append(admitted, budget.ID)
+				continue
+			}
 			digest, err := gates.TaskRecordDigest(workspace, budget.ID)
 			if !report.check("file_budget_history", nil, err) {
 				return

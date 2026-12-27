@@ -324,6 +324,19 @@ func TestTaskFinishRecordedIntakeEnforcesBudgetWithoutSessionConfig(t *testing.T
 	}
 }
 
+func TestShipStartActiveWithoutLeaseStrictlyAdmitsCompletedMembers(t *testing.T) {
+	root := budgetShipFixture(t)
+	budgetShipTask(t, root, "done", "## File Budget\n```\n- `value.go`\n```\n")
+	holdWriteFile(t, root, ".backlogit/queue/9-S.md", "---\nid: 9-S\nartifact_type: shipment\nstatus: active\ncustom_fields:\n  implementation_branch: feat/nine\n  items: [9.001-T]\n---\n")
+	mustReviewWorkflowGit(t, root, "add", ".backlogit/queue")
+	mustReviewWorkflowGit(t, root, "commit", "-qm", "active shipment without lease")
+	var out, diagnostics bytes.Buffer
+	rc := Run([]string{"ship", "start", "9-S", "--workspace", root, "--json"}, &out, &diagnostics)
+	if rc != 1 || !strings.Contains(out.String(), "file_budget") || strings.Contains(out.String(), `"name": "session_lease"`) {
+		t.Fatalf("active unverified history bypassed strict intake: %d %s %s", rc, &out, &diagnostics)
+	}
+}
+
 func TestPipelineTopologyPreDispatchFlagAdmitsOnlyVerifiedCreationSource(t *testing.T) {
 	root := topoFixture(t, "main", "    implementation_branch: feat/queued\n    items: []\n")
 	mustReviewWorkflowGit(t, root, "config", "user.name", "Budget Test")
