@@ -186,9 +186,17 @@ func shipStart(ctx context.Context, workspace, shipment, sessionID, base string,
 		return
 	}
 	admitted := make([]string, 0)
+	historical := map[string]string{}
 	for _, budget := range budgets {
-		if budget.Status == "pass" {
+		switch budget.Status {
+		case "pass":
 			admitted = append(admitted, budget.ID)
+		case "skipped":
+			digest, err := gates.TaskRecordDigest(workspace, budget.ID)
+			if !report.check("file_budget_history", nil, err) {
+				return
+			}
+			historical[budget.ID] = digest
 		}
 	}
 	if status == "queued" {
@@ -219,7 +227,6 @@ func shipStart(ctx context.Context, workspace, shipment, sessionID, base string,
 	}
 	lease, err := session.Acquire(ctx, workspace, session.AcquireOptions{
 		ShipmentID: shipment, SessionID: sessionID, Role: session.RoleShip, PRMode: mode, BaseSHA: baseSHA, PID: ownerPID,
-		AdmittedTaskIDs: admitted, RecordAdmittedTasksOnExisting: status == "queued",
 	})
 	if err == nil {
 		if lease.Role != session.RoleShip || lease.Phase != session.PhaseExecuting {
@@ -227,6 +234,9 @@ func shipStart(ctx context.Context, workspace, shipment, sessionID, base string,
 		}
 	}
 	if !report.check("session_lease", map[string]string{"session_id": sessionID}, err) {
+		return
+	}
+	if err := session.RecordTaskAdmission(ctx, workspace, shipment, sessionID, admitted, historical, status == "queued"); !report.check("file_budget_snapshot", nil, err) {
 		return
 	}
 	if status == "queued" {
@@ -369,13 +379,31 @@ func shipVerifyTask(ctx context.Context, workspace, shipment, sessionID, base, t
 			err = fmt.Errorf("recorded intake base unavailable for task %s: %w", task, leaseErr)
 		} else if lease.BaseSHA == "" {
 			err = fmt.Errorf("recorded intake base unavailable for task %s: Ship lease has no base SHA", task)
-		} else if lease.AdmittedTaskIDs == nil {
-			err = fmt.Errorf("recorded intake admission unavailable for task %s: Ship lease has no admitted-task snapshot", task)
 		} else {
-			if slices.Contains(lease.AdmittedTaskIDs, task) {
-				live, err = gates.AdmitTaskFileBudget(workspace, task)
-				if err != nil {
-					err = fmt.Errorf("task %s working tree File Budget: %w", task, err)
+			snapshot, snapshotErr := session.ReadTaskAdmission(ctx, workspace, shipment, sessionID)
+			if snapshotErr != nil || snapshot == nil {
+				if snapshotErr == nil {
+					snapshotErr = errors.New("snapshot missing")
+				}
+				err = fmt.Errorf("recorded intake admission unavailable for task %s: %w", task, snapshotErr)
+			} else {
+				strict := slices.Contains(snapshot.AdmittedTaskIDs, task)
+				if digest, exists := snapshot.HistoricalTaskDigests[task]; !strict && exists {
+					liveDigest, liveErr := gates.TaskRecordDigest(workspace, task)
+					headDigest, headErr := workflow.TaskRecordDigest(workspace, task, "HEAD")
+					if liveErr != nil || headErr != nil {
+						err = errors.Join(liveErr, headErr)
+					} else {
+						strict = liveDigest != digest || headDigest != digest
+					}
+				} else if !strict {
+					strict = true
+				}
+				if err == nil && strict {
+					live, err = gates.AdmitTaskFileBudget(workspace, task)
+					if err != nil {
+						err = fmt.Errorf("task %s working tree File Budget: %w", task, err)
+					}
 				}
 			}
 		}

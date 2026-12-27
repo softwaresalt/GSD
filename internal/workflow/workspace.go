@@ -139,6 +139,37 @@ func TaskAdmittedPaths(workspace, taskID, commit string) ([]string, error) {
 	return workflowTaskBudgetPathsContext(context.Background(), workspace, taskID, commit, true)
 }
 
+// TaskRecordDigest fingerprints a committed task record without reading sibling records.
+func TaskRecordDigest(workspace, taskID, commit string) (string, error) {
+	paths, err := workflowTaskGitPaths(workspace, taskID)
+	if err != nil {
+		return "", err
+	}
+	tree, err := workflowReadGitPathsAtRevision(context.Background(), workspace, commit, paths, true)
+	if err != nil {
+		return "", err
+	}
+	var raw []byte
+	for _, rel := range paths {
+		if entry, exists := tree.Entries[rel]; exists {
+			if raw != nil {
+				return "", fmt.Errorf("task %s is dual-homed at %s", taskID, commit)
+			}
+			if entry.Type != "blob" || (entry.Mode != "100644" && entry.Mode != "100755") {
+				return "", fmt.Errorf("task %s at %s is not a regular file", taskID, commit)
+			}
+			raw = tree.Blobs[rel]
+		}
+	}
+	if raw == nil {
+		return "", fmt.Errorf("task %s file is not present at %s", taskID, commit)
+	}
+	if _, err := workflowTaskFrontmatter(raw, taskID); err != nil {
+		return "", err
+	}
+	return filebudget.RecordDigest(raw), nil
+}
+
 func workflowTaskGitPaths(workspace, taskID string) ([]string, error) {
 	backlog, err := backlogroot.Resolve(workspace, nil)
 	if err != nil {

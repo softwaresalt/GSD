@@ -83,19 +83,21 @@ func TestLeaseAcquireVerifyUsageAndRecovery(t *testing.T) {
 
 func TestLeasePersistsAdmittedTaskSnapshot(t *testing.T) {
 	ws := sessionWorkspace(t)
-	opts := AcquireOptions{ShipmentID: "242-S", SessionID: "attempt-one", Role: RoleShip, PID: os.Getpid(), AdmittedTaskIDs: []string{"242.001-T"}}
+	opts := AcquireOptions{ShipmentID: "242-S", SessionID: "attempt-one", Role: RoleShip, PID: os.Getpid()}
 	lease, err := Acquire(context.Background(), ws, opts)
-	if err != nil || len(lease.AdmittedTaskIDs) != 1 || lease.AdmittedTaskIDs[0] != "242.001-T" {
+	if err != nil {
 		t.Fatalf("initial admission: %+v %v", lease, err)
 	}
-	opts.AdmittedTaskIDs = []string{"242.002-T"}
+	if err := RecordTaskAdmission(context.Background(), ws, "242-S", "attempt-one", []string{"242.001-T"}, nil, false); err != nil {
+		t.Fatal(err)
+	}
 	lease, err = Acquire(context.Background(), ws, opts)
-	if err != nil || len(lease.AdmittedTaskIDs) != 1 || lease.AdmittedTaskIDs[0] != "242.001-T" {
+	if err != nil {
 		t.Fatalf("reacquire overwrote intake: %+v %v", lease, err)
 	}
-	lease, err = Verify(context.Background(), ws, VerifyOptions{ShipmentID: "242-S", SessionID: "attempt-one"})
-	if err != nil || len(lease.AdmittedTaskIDs) != 1 || lease.AdmittedTaskIDs[0] != "242.001-T" {
-		t.Fatalf("persisted admission: %+v %v", lease, err)
+	snapshot, err := ReadTaskAdmission(context.Background(), ws, "242-S", "attempt-one")
+	if err != nil || snapshot == nil || len(snapshot.AdmittedTaskIDs) != 1 || snapshot.AdmittedTaskIDs[0] != "242.001-T" {
+		t.Fatalf("persisted admission: %+v %v", snapshot, err)
 	}
 }
 

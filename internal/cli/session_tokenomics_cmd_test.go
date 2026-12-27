@@ -38,7 +38,7 @@ func TestOneSessionPerShipmentLease(t *testing.T) {
 	mustReviewWorkflowGit(t, ws, "remote", "add", "origin", "https://example.invalid/repo.git")
 	mustReviewWorkflowGit(t, ws, "update-ref", "refs/remotes/origin/main", mergeSHA)
 
-	runSessionCLI(t, ws, "acquire", "--shipment", "249-S", "--session-id", "lease-one", "--pid", strconv.Itoa(os.Getpid()), "--pr-mode", "split", "--json")
+	runSessionCLI(t, ws, "acquire", "--shipment", "249-S", "--session-id", "lease-one", "--role", "stage", "--pid", strconv.Itoa(os.Getpid()), "--pr-mode", "split", "--json")
 	runSessionCLI(t, ws, "verify", "--shipment", "249-S", "--session-id", "lease-one", "--json")
 	runSessionCLI(t, ws, "record-usage", "--shipment", "249-S", "--session-id", "lease-one",
 		"--evidence-class", "exact", "--input-tokens", "19", "--output-tokens", "7", "--turns", "2", "--json")
@@ -49,11 +49,11 @@ func TestOneSessionPerShipmentLease(t *testing.T) {
 		t.Fatalf("brief exceeds 320 tokens")
 	}
 	if rc, _, stderr := invokeCLI("session", "acquire", "--shipment", "249-S", "--session-id", "other",
-		"--pid", strconv.Itoa(os.Getpid()), "--workspace", ws, "--json"); rc == 0 || !strings.Contains(stderr, string(session.SessionAlreadyActive)) {
+		"--role", "stage", "--pid", strconv.Itoa(os.Getpid()), "--workspace", ws, "--json"); rc == 0 || !strings.Contains(stderr, string(session.SessionAlreadyActive)) {
 		t.Fatalf("duplicate acquire rc=%d stderr=%q", rc, stderr)
 	}
 	if rc, _, stderr := invokeCLI("session", "acquire", "--shipment", "250-S", "--session-id", "lease-one",
-		"--pid", strconv.Itoa(os.Getpid()), "--workspace", ws, "--json"); rc == 0 || !strings.Contains(stderr, string(session.MultiShipmentSessionReuse)) {
+		"--role", "stage", "--pid", strconv.Itoa(os.Getpid()), "--workspace", ws, "--json"); rc == 0 || !strings.Contains(stderr, string(session.MultiShipmentSessionReuse)) {
 		t.Fatalf("cross-shipment acquire rc=%d stderr=%q", rc, stderr)
 	}
 
@@ -61,12 +61,12 @@ func TestOneSessionPerShipmentLease(t *testing.T) {
 	if err := os.MkdirAll(checkpointDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	checkpoint := `{"schema_version":1,"agent":"ship","session_id":"lease-one","phase":"active","status":"active","resume_hint":"resume 249-S","context":{"shipment_id":"249-S"}}` + "\n"
+	checkpoint := `{"schema_version":1,"agent":"stage","session_id":"lease-one","phase":"active","status":"active","resume_hint":"resume 249-S","context":{"shipment_id":"249-S"}}` + "\n"
 	if err := os.WriteFile(filepath.Join(checkpointDir, "resume.json"), []byte(checkpoint), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	runSessionCLI(t, ws, "resume", "--shipment", "249-S", "--session-id", "lease-two", "--checkpoint", "resume.json",
-		"--pid", strconv.Itoa(os.Getpid()), "--json")
+		"--role", "stage", "--pid", strconv.Itoa(os.Getpid()), "--json")
 	runSessionCLI(t, ws, "brief", "--shipment", "249-S", "--resume", "--format", "raw")
 	after := readCLIFile(t, briefPath)
 	if string(after) != string(brief) {

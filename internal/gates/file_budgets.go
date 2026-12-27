@@ -321,6 +321,32 @@ func AdmitTaskFileBudget(workspace, taskID string) (TaskFileBudget, error) {
 	return result, nil
 }
 
+// TaskRecordDigest fingerprints the live task record, including historical records.
+func TaskRecordDigest(workspace, taskID string) (string, error) {
+	if !safeBacklogID(taskID) || !strings.HasSuffix(taskID, "-T") {
+		return "", fmt.Errorf("task id %q is not a valid backlog task id", taskID)
+	}
+	storage, err := backlogroot.Resolve(workspace, nil)
+	if err != nil {
+		return "", fmt.Errorf("resolve backlog root: %w", err)
+	}
+	item, err := workingBudgetItem(storage, taskID)
+	if err != nil {
+		return "", err
+	}
+	if item.location == "missing" || item.fm["artifact_type"] != "task" {
+		return "", fmt.Errorf("task %s is missing or unreadable (%s)", taskID, item.location)
+	}
+	raw := item.raw
+	if !item.rawSet {
+		raw, err = os.ReadFile(item.file)
+		if err != nil {
+			return "", err
+		}
+	}
+	return filebudget.RecordDigest(raw), nil
+}
+
 func historicalTaskBudgetPaths(file string) []string {
 	raw, err := os.ReadFile(file)
 	if err != nil {

@@ -191,7 +191,6 @@ type Lease struct {
 	BriefSkippedOnResume bool            `json:"brief_skipped_on_resume,omitempty"`
 	History              []AttemptRecord `json:"history"`
 	Usage                SessionUsage    `json:"usage"`
-	AdmittedTaskIDs      []string        `json:"admitted_task_ids"`
 }
 
 // SessionLease is a compatibility name for Lease.
@@ -199,17 +198,15 @@ type SessionLease = Lease
 
 // AcquireOptions configures a first shipment lease acquisition.
 type AcquireOptions struct {
-	ShipmentID                    string
-	SessionID                     string
-	Role                          SessionRole
-	PID                           int
-	Host                          string
-	PRMode                        string
-	BaseSHA                       string
-	AnchorSHA                     string
-	Brief                         BriefOptions
-	AdmittedTaskIDs               []string
-	RecordAdmittedTasksOnExisting bool
+	ShipmentID string
+	SessionID  string
+	Role       SessionRole
+	PID        int
+	Host       string
+	PRMode     string
+	BaseSHA    string
+	AnchorSHA  string
+	Brief      BriefOptions
 }
 
 // ResumeOptions configures one checkpoint-attested takeover attempt.
@@ -277,9 +274,8 @@ type MarkInBranchClosedRequest = MarkInBranchClosedOptions
 type ReleaseRequest = ReleaseOptions
 
 var (
-	sessionIDPattern      = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`)
-	sha40Pattern          = regexp.MustCompile(`^[0-9a-fA-F]{40}$`)
-	admittedTaskIDPattern = regexp.MustCompile(`^[A-Za-z0-9]+(?:\.[A-Za-z0-9]+)*-T$`)
+	sessionIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`)
+	sha40Pattern     = regexp.MustCompile(`^[0-9a-fA-F]{40}$`)
 
 	testHookBeforeSessionAdmissionLock func()
 	testHookAfterSessionPathCheck      func()
@@ -293,9 +289,6 @@ func Acquire(ctx context.Context, workspaceRoot string, options AcquireOptions) 
 	}
 	if options.PRMode == "" {
 		options.PRMode = "combined"
-	}
-	if err := validateAdmittedTaskIDs(options.AdmittedTaskIDs); err != nil {
-		return nil, leaseInput(SessionInvalidInput, "invalid admitted task snapshot", err)
 	}
 	return withSessionRoot(ctx, workspaceRoot, func(root *os.Root, canonical string) (*Lease, error) {
 		if err := validateAcquireInput(options); err != nil {
@@ -327,13 +320,7 @@ func Acquire(ctx context.Context, workspaceRoot string, options AcquireOptions) 
 		}
 		existing, found := findLease(leases, options.ShipmentID)
 		if found {
-			lease, err := reacquireExisting(ctx, root, canonical, existing, options.SessionID, pid, host, options.Brief)
-			if err == nil && options.RecordAdmittedTasksOnExisting && lease.AdmittedTaskIDs == nil && options.AdmittedTaskIDs != nil {
-				lease.AdmittedTaskIDs = append([]string{}, options.AdmittedTaskIDs...)
-				lease.UpdatedAtUTC = utcNow()
-				err = writeLease(root, lease)
-			}
-			return lease, err
+			return reacquireExisting(ctx, root, canonical, existing, options.SessionID, pid, host, options.Brief)
 		}
 		now := utcNow()
 		lease := &Lease{
@@ -353,9 +340,6 @@ func Acquire(ctx context.Context, workspaceRoot string, options AcquireOptions) 
 			AnchorSHA:     options.AnchorSHA,
 			History:       []AttemptRecord{},
 			Usage:         SessionUsage{EvidenceClass: EvidenceUnavailable},
-		}
-		if options.AdmittedTaskIDs != nil {
-			lease.AdmittedTaskIDs = append([]string{}, options.AdmittedTaskIDs...)
 		}
 		brief, err := emitBriefLocked(ctx, canonical, root, lease, options.Brief)
 		if err != nil {
@@ -1210,9 +1194,6 @@ func validatePersistedLease(lease *Lease) error {
 	if lease.BriefTokens < 0 || lease.BriefEmitted && lease.BriefTokens > maxBriefTokens {
 		return errors.New("brief token projection is invalid")
 	}
-	if err := validateAdmittedTaskIDs(lease.AdmittedTaskIDs); err != nil {
-		return err
-	}
 	if err := validateUsage(lease.Usage); err != nil {
 		return err
 	}
@@ -1227,17 +1208,6 @@ func validatePersistedLease(lease *Lease) error {
 		if err := validateUsage(attempt.Usage); err != nil {
 			return err
 		}
-	}
-	return nil
-}
-
-func validateAdmittedTaskIDs(ids []string) error {
-	seen := map[string]bool{}
-	for _, id := range ids {
-		if !admittedTaskIDPattern.MatchString(id) || seen[id] {
-			return errors.New("admitted task IDs are invalid or duplicated")
-		}
-		seen[id] = true
 	}
 	return nil
 }

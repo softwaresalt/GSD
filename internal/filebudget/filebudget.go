@@ -3,6 +3,9 @@
 package filebudget
 
 import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"path"
@@ -12,6 +15,13 @@ import (
 	"strings"
 	"unicode/utf8"
 )
+
+// RecordDigest fingerprints a task record in the LF content domain.
+func RecordDigest(raw []byte) string {
+	normalized := bytes.ReplaceAll(raw, []byte("\r\n"), []byte("\n"))
+	sum := sha256.Sum256(normalized)
+	return hex.EncodeToString(sum[:])
+}
 
 var (
 	headingRe = regexp.MustCompile(`(?i)^#{1,6}\s*file budget\b`)

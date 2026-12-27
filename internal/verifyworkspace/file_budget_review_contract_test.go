@@ -43,6 +43,8 @@ func TestFileBudgetSelectedRevisionAndDurableOwnerGuidance(t *testing.T) {
 			"compare live task IDs and budgets",
 			"unpublished changes to Stage",
 			"Only when Git reports staged, unstaged, or untracked backlog changes",
+			"only changed shipment/member records",
+			"retain committed versions of unchanged members",
 		} {
 			if rel != "templates/agents/_orchestrator.agent.md.tmpl" && clause == "refs/heads/{{DEFAULT_BRANCH}}" {
 				clause = "refs/heads/main"
@@ -77,6 +79,9 @@ func TestFileBudgetSelectedRevisionAndDurableOwnerGuidance(t *testing.T) {
 		}
 		if !strings.Contains(text, "For queued targets") || !strings.Contains(text, "--phase post_claim") || !strings.Contains(text, "skip carry-forward publication") {
 			t.Errorf("%s must use post_claim for active retries and skip queued publication", rel)
+		}
+		if !strings.Contains(text, "only when that list is nonempty") {
+			t.Errorf("%s must skip empty carry-forward commits", rel)
 		}
 	}
 }
