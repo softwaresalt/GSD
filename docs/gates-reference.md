@@ -50,7 +50,8 @@ only. Ship acquisition must use `gsd ship start` for File Budget admission.
 An existing lease's recorded PR mode takes precedence for Ship start retries,
 queued topology, and close; queued split mode still requires the shipment
 manifest to be merged onto the default branch before claim. A recorded combined
-mode cannot downgrade an explicitly configured split mode.
+mode cannot downgrade an explicitly configured split mode; native close also
+rejects an explicit `--pr-mode` that contradicts the recorded lease.
 `ship start` binds the lease to its parent process by default. When an
 automation launches a fresh shell on each call, pass `--owner-pid PID` to name
 the same long-lived local owner. A dead owner still requires checkpoint recovery.

@@ -603,6 +603,18 @@ func TestAgentPipelineTopologyUsesRecordedModeWithoutExplicitOverride(t *testing
 	}
 }
 
+func TestAgentPipelineTopologyModeLookupDoesNotCreateSessionState(t *testing.T) {
+	root := budgetShipFixture(t)
+	if err := os.MkdirAll(filepath.Join(root, ".gsd"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var out, diagnostics bytes.Buffer
+	Run([]string{"gate", "pipeline-topology", "--mode", "agent", "--phase", "pre_claim", "--shipment", "9-S", "--workspace", root, "--json"}, &out, &diagnostics)
+	if _, err := os.Stat(filepath.Join(root, ".gsd", "runtime")); !os.IsNotExist(err) {
+		t.Fatalf("read-only topology created session state: %v", err)
+	}
+}
+
 func TestShipStartRejectsFinalizedStageLeaseBeforePendingTakeover(t *testing.T) {
 	for _, phase := range []string{"in_branch_closed", "closed"} {
 		t.Run(phase, func(t *testing.T) {

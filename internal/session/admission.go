@@ -25,7 +25,7 @@ var (
 
 // ResolveShipmentPRMode applies a recorded lease mode before workspace defaults.
 func ResolveShipmentPRMode(ctx context.Context, workspace, shipment, override string) (string, string, error) {
-	if _, err := os.Stat(filepath.Join(workspace, ".gsd")); errors.Is(err, fs.ErrNotExist) {
+	if _, err := os.Stat(filepath.Join(workspace, ".gsd", "runtime", "sessions")); errors.Is(err, fs.ErrNotExist) {
 		return ResolveLeasePRMode(workspace, nil, override)
 	} else if err != nil {
 		return "", "", err

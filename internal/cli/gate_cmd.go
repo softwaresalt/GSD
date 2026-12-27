@@ -1442,7 +1442,9 @@ func runGatePipelineTopology(args []string, stdout, stderr io.Writer) int {
 			}
 		} else {
 			if force {
-				if sessionBlocked {
+				if modeErr != nil {
+					writef(stderr, "--force cannot override %s; the BLOCK stands\n", gates.TokenWorkflowPRModeInvalid)
+				} else if sessionBlocked {
 					writeln(stderr, "--force cannot override the session lease check; the BLOCK stands")
 				} else {
 					writeln(stderr, "--force cannot override "+gates.TokenStashHoldScanUnavailable+"; the BLOCK stands")

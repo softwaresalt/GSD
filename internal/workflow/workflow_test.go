@@ -2088,6 +2088,37 @@ func TestCloseBundleRejectsRecordedCombinedAgainstExplicitSplitBeforePreview(t *
 	}
 }
 
+func TestCloseBundleRejectsExplicitModeConflictWithRecordedLease(t *testing.T) {
+	for _, tc := range []struct {
+		name, recorded, override string
+		args                     []string
+	}{
+		{"split lease combined in-branch", "split", "combined", []string{"--in-branch", "--anchor-sha", strings.Repeat("a", 40)}},
+		{"combined lease split merge", "combined", "split", []string{"--merge-sha", strings.Repeat("a", 40)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			workspace := t.TempDir()
+			installWorkflowBacklogitConfig(t, workspace)
+			if _, err := session.Acquire(t.Context(), workspace, session.AcquireOptions{ShipmentID: "249-S", SessionID: "ship", Role: session.RoleShip, PRMode: tc.recorded, PID: os.Getpid()}); err != nil {
+				t.Fatal(err)
+			}
+			originalRun := runCloseBundleFunc
+			called := false
+			runCloseBundleFunc = func(context.Context, shipmentclose.CloseBundleOptions) shipmentclose.CloseBundleResult {
+				called = true
+				return shipmentclose.CloseBundleResult{ExitCode: 0}
+			}
+			t.Cleanup(func() { runCloseBundleFunc = originalRun })
+			var stdout, stderr strings.Builder
+			args := []string{"--workspace", workspace, "--shipment", "249-S", "--feature", "242-F", "--pr-mode", tc.override, "--dry-run", "--json"}
+			rc := RunCloseBundle(append(args, tc.args...), &stdout, &stderr)
+			if rc != 2 || called || !strings.Contains(stderr.String(), "WORKFLOW_PR_MODE_INVALID") {
+				t.Fatalf("native override bypassed recorded mode: %d called=%t %s %s", rc, called, &stdout, &stderr)
+			}
+		})
+	}
+}
+
 func TestCloseBundleSessionVerificationAllowsMatchingClosedSplitLease(t *testing.T) {
 	workspace := t.TempDir()
 	mustWorkflowGit(t, workspace, "init", "-b", "main")

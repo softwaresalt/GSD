@@ -127,6 +127,10 @@ func runCloseBundleCommand(args []string, local bool, stdout, stderr io.Writer) 
 		writef(stderr, "resolve PR mode: %v\n", err)
 		return 2
 	}
+	if values["--pr-mode"] != "" && recordedMode != "" && values["--pr-mode"] != recordedMode {
+		writef(stderr, "%s: explicit PR mode conflicts with recorded %s lease mode\n", gates.TokenWorkflowPRModeInvalid, recordedMode)
+		return 2
+	}
 	if recordedMode != "" && values["--pr-mode"] == "" {
 		values["--pr-mode"] = recordedMode
 	}

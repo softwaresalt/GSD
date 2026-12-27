@@ -538,6 +538,20 @@ func TestWorkflowPRModeSplitAndCombined(t *testing.T) {
 	}
 }
 
+func TestWorkflowPRModeLegacySessionOnlyConfigHasNoMode(t *testing.T) {
+	ws := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(ws, ".gsd"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, ".gsd", "config.yaml"), []byte("workflow:\n  enforce_session_per_shipment: false\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mode, err := ResolveWorkflowPRMode(ws, "")
+	if err != nil || mode != "combined" || HasConfiguredWorkflowPRMode(ws) {
+		t.Fatalf("legacy session-only config declared a PR mode: %q %v configured=%t", mode, err, HasConfiguredWorkflowPRMode(ws))
+	}
+}
+
 func TestWorkflowPRModePreDispatchUsesVerifiedCreationSource(t *testing.T) {
 	if !gitAvailable() {
 		t.Skip("git unavailable")

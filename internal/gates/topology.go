@@ -60,11 +60,19 @@ func HasConfiguredWorkflowPRMode(workspace string) bool {
 	if wfRaw, exists := root["workflow"]; exists {
 		if wfMap, ok := wfRaw.(map[string]any); ok {
 			_, hasPRMode := wfMap["pr_mode"]
+			if legacySessionOnlyWorkflow(wfMap) {
+				return false
+			}
 			return hasPRMode || !schemacontracts.SupportsWorkflowRefactorSchemaVersion(strings.TrimSpace(fmt.Sprint(root["schema_version"])))
 		}
 		return true
 	}
 	return false
+}
+
+func legacySessionOnlyWorkflow(workflow map[string]any) bool {
+	_, valid := workflow["enforce_session_per_shipment"].(bool)
+	return len(workflow) == 1 && valid
 }
 
 // ResolveWorkflowPRMode resolves workflow.pr_mode ("combined" | "split"), preferring an explicit
@@ -89,6 +97,9 @@ func ResolveWorkflowPRMode(workspace, override string) (string, error) {
 		sv, _ := root["schema_version"].(string)
 		sv = strings.TrimSpace(sv)
 		if wfRaw, exists := root["workflow"]; exists {
+			if wfMap, ok := wfRaw.(map[string]any); ok && legacySessionOnlyWorkflow(wfMap) && !schemacontracts.SupportsWorkflowRefactorSchemaVersion(sv) {
+				return "combined", nil
+			}
 			if !schemacontracts.SupportsWorkflowRefactorSchemaVersion(sv) {
 				return "", fmt.Errorf("%s: top-level workflow block requires schema_version supporting workflow refactor (got %q)", TokenWorkflowPRModeInvalid, sv)
 			}
