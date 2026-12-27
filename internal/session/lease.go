@@ -324,6 +324,9 @@ func Acquire(ctx context.Context, workspaceRoot string, options AcquireOptions) 
 			if existing.Role != options.Role {
 				if options.AllowStageTransition && existing.Role == RoleStage && options.Role == RoleShip &&
 					existing.SessionID == options.SessionID && existing.PID == pid && strings.EqualFold(existing.Host, host) {
+					if existing.Status != StatusActive || existing.Phase != PhaseExecuting {
+						return nil, leaseInput(SessionMismatch, "Stage lease must be active and executing for Ship takeover", nil)
+					}
 					existing.Role = RoleShip
 					existing.PRMode = options.PRMode
 					existing.Phase = PhaseExecuting
@@ -335,10 +338,6 @@ func Acquire(ctx context.Context, workspaceRoot string, options AcquireOptions) 
 					existing.InBranchClosedAtUTC = ""
 					existing.BriefEmitted = false
 					existing.BriefTokens = 0
-					if existing.Status == StatusClosed {
-						existing.Status = StatusActive
-						existing.ClosedAtUTC = ""
-					}
 					existing.UpdatedAtUTC = utcNow()
 					if err := writeLease(root, existing); err != nil {
 						return nil, err

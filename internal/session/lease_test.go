@@ -111,13 +111,14 @@ func TestLeaseReacquireRejectsRoleMismatch(t *testing.T) {
 	requireLeaseCode(t, err, SessionMismatch, "role mismatch")
 }
 
-func TestStageTakeoverResetsActiveClosurePhase(t *testing.T) {
+func TestStageTakeoverRejectsActiveClosurePhase(t *testing.T) {
 	ws := sessionWorkspace(t)
 	lease, err := Acquire(context.Background(), ws, AcquireOptions{ShipmentID: "242-S", SessionID: "attempt-one", Role: RoleStage, PID: os.Getpid()})
 	if err != nil {
 		t.Fatal(err)
 	}
 	lease.Phase = PhaseInBranchClosed
+	lease.InBranchClosedAtUTC = "2026-12-01T00:00:00Z"
 	_, err = withSessionRoot(context.Background(), ws, func(root *os.Root, _ string) (bool, error) {
 		return true, writeLease(root, lease)
 	})
@@ -125,8 +126,37 @@ func TestStageTakeoverResetsActiveClosurePhase(t *testing.T) {
 		t.Fatal(err)
 	}
 	lease, err = Acquire(context.Background(), ws, AcquireOptions{ShipmentID: "242-S", SessionID: "attempt-one", Role: RoleShip, PID: os.Getpid(), AllowStageTransition: true})
-	if err != nil || lease.Phase != PhaseExecuting {
-		t.Fatalf("takeover phase: %+v %v", lease, err)
+	if err == nil || !errors.Is(err, SessionMismatch) {
+		t.Fatalf("takeover accepted a finalized Stage lease: %+v %v", lease, err)
+	}
+	lease, err = Status(context.Background(), ws, "242-S")
+	if err != nil || lease.Role != RoleStage || lease.Phase != PhaseInBranchClosed || lease.InBranchClosedAtUTC == "" {
+		t.Fatalf("refused takeover changed the Stage lease: %+v %v", lease, err)
+	}
+}
+
+func TestStageTakeoverRejectsClosedLeaseWithoutErasingMergeProof(t *testing.T) {
+	ws := sessionWorkspace(t)
+	lease, err := Acquire(context.Background(), ws, AcquireOptions{ShipmentID: "242-S", SessionID: "attempt-one", Role: RoleStage, PID: os.Getpid()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease.Status = StatusClosed
+	lease.ClosedAtUTC = "2026-12-01T00:00:00Z"
+	lease.MergeSHA = strings.Repeat("a", 40)
+	_, err = withSessionRoot(context.Background(), ws, func(root *os.Root, _ string) (bool, error) {
+		return true, writeLease(root, lease)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, err := Acquire(context.Background(), ws, AcquireOptions{ShipmentID: "242-S", SessionID: "attempt-one", Role: RoleShip, PID: os.Getpid(), AllowStageTransition: true})
+	if err == nil || !errors.Is(err, SessionMismatch) {
+		t.Fatalf("takeover reopened a closed Stage lease: %+v %v", after, err)
+	}
+	after, err = Status(context.Background(), ws, "242-S")
+	if err != nil || after.Status != StatusClosed || after.MergeSHA != lease.MergeSHA || after.ClosedAtUTC != lease.ClosedAtUTC {
+		t.Fatalf("refused takeover changed finalized proof: %+v %v", after, err)
 	}
 }
 

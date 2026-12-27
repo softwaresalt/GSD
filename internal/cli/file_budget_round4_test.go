@@ -458,6 +458,56 @@ func TestShipStartCanExplicitlyTakeOverStageLease(t *testing.T) {
 	}
 }
 
+func TestShipStartRejectsFinalizedStageLeaseBeforePendingTakeover(t *testing.T) {
+	for _, phase := range []string{"in_branch_closed", "closed"} {
+		t.Run(phase, func(t *testing.T) {
+			root := budgetShipFixture(t)
+			budgetShipTask(t, root, "active", "## File Budget\n- `value.go`\n")
+			holdWriteFile(t, root, ".backlogit/queue/9-S.md", "---\nid: 9-S\nartifact_type: shipment\nstatus: active\ncustom_fields:\n  implementation_branch: feat/nine\n  items: [9.001-T]\n---\n")
+			mustReviewWorkflowGit(t, root, "add", ".backlogit/queue")
+			mustReviewWorkflowGit(t, root, "commit", "-qm", "active shipment")
+			head := mustReviewWorkflowGit(t, root, "rev-parse", "HEAD")
+			if err := os.MkdirAll(filepath.Join(root, ".gsd"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			lease, err := session.Acquire(t.Context(), root, session.AcquireOptions{ShipmentID: "9-S", SessionID: "ship:9-S", Role: session.RoleStage, PRMode: "combined", PID: os.Getpid(), AnchorSHA: head})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if phase == "in_branch_closed" {
+				_, err = session.MarkInBranchClosed(t.Context(), root, session.MarkInBranchClosedOptions{ShipmentID: "9-S", SessionID: "ship:9-S", AnchorSHA: head})
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				lease.Status, lease.ClosedAtUTC, lease.MergeSHA = session.StatusClosed, "2026-12-01T00:00:00Z", head
+				raw, err := json.Marshal(lease)
+				if err != nil {
+					t.Fatal(err)
+				}
+				holdWriteFile(t, root, ".gsd/runtime/sessions/9-S.json", string(raw))
+			}
+			leasePath := filepath.Join(root, ".gsd", "runtime", "sessions", "9-S.json")
+			before, err := os.ReadFile(leasePath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var out, diagnostics bytes.Buffer
+			rc := Run([]string{"ship", "start", "9-S", "--owner-pid", strconv.Itoa(os.Getpid()), "--workspace", root, "--takeover-stage", "--operator-reason", "approved Stage handoff", "--json"}, &out, &diagnostics)
+			if rc != 1 || !strings.Contains(out.String(), "active and executing") {
+				t.Fatalf("finalized takeover: exit %d %s %s", rc, &out, &diagnostics)
+			}
+			after, err := os.ReadFile(leasePath)
+			if err != nil || !bytes.Equal(before, after) {
+				t.Fatalf("refused takeover mutated lease: %s %v", after, err)
+			}
+			if _, err := os.Stat(filepath.Join(root, ".gsd", "runtime", "sessions", "9-S.admission-pending")); !os.IsNotExist(err) {
+				t.Fatalf("refused takeover persisted pending approval: %v", err)
+			}
+		})
+	}
+}
+
 func TestShipVerifyExplicitDefaultLookingSessionIDIsNotReplaced(t *testing.T) {
 	root := budgetShipFixture(t)
 	budgetShipTask(t, root, "active", "## File Budget\n- `value.go`\n")
@@ -476,6 +526,64 @@ func TestShipVerifyExplicitDefaultLookingSessionIDIsNotReplaced(t *testing.T) {
 	rc := Run([]string{"ship", "verify", "--shipment", "9-S", "--task", "9.001-T", "--session-id", "ship:9-S", "--workspace", root, "--json"}, &out, &diagnostics)
 	if rc != 1 || !strings.Contains(out.String(), "SESSION_MISMATCH") {
 		t.Fatalf("explicit stale ID was replaced: %d %s %s", rc, &out, &diagnostics)
+	}
+}
+
+func TestShipShipmentCommandsResolveOmittedRecordedSessionID(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"verify", []string{"verify", "--shipment", "9-S"}},
+		{"close", []string{"close", "9-S"}},
+	} {
+		for _, explicit := range []string{"omitted", "explicit matching", "explicit mismatch", "environment matching", "environment mismatch"} {
+			t.Run(tc.name+"/"+explicit, func(t *testing.T) {
+				root := budgetShipFixture(t)
+				budgetShipTask(t, root, "active", "## File Budget\n- `value.go`\n")
+				mustReviewWorkflowGit(t, root, "add", ".backlogit/queue/9.001-T.md")
+				mustReviewWorkflowGit(t, root, "commit", "-qm", "active task")
+				holdWriteFile(t, root, ".backlogit/queue/9-F.md", "---\nid: 9-F\nartifact_type: feature\nstatus: queued\n---\n")
+				holdWriteFile(t, root, ".backlogit/queue/9-S.md", "---\nid: 9-S\nartifact_type: shipment\nstatus: active\ncustom_fields:\n  implementation_branch: feat/nine\n  items: [9-F, 9.001-T]\n---\n")
+				holdWriteFile(t, root, ".gsd/backlog-registry.yaml", "tool_name: backlogit\ncli:\n  binary: .bin/backlogit-test\n")
+				holdWriteFile(t, root, ".bin/backlogit-test", "not executed: session verification or review receipt stops first")
+				if err := os.MkdirAll(filepath.Join(root, ".gsd"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				head := mustReviewWorkflowGit(t, root, "rev-parse", "HEAD")
+				if _, err := session.Acquire(t.Context(), root, session.AcquireOptions{ShipmentID: "9-S", SessionID: "recorded", Role: session.RoleShip, PRMode: "combined", PID: os.Getpid(), AnchorSHA: head}); err != nil {
+					t.Fatal(err)
+				}
+				if err := session.RecordTaskAdmission(t.Context(), root, "9-S", "recorded", []string{"9.001-T"}, nil, false); err != nil {
+					t.Fatal(err)
+				}
+				t.Setenv("GSD_SESSION_ID", "")
+				args := append([]string{"ship"}, tc.args...)
+				args = append(args, "--workspace", root, "--json")
+				if tc.name == "close" {
+					args = append(args, "--anchor-sha", head)
+				}
+				switch explicit {
+				case "explicit matching":
+					args = append(args, "--session-id", "recorded")
+				case "explicit mismatch":
+					args = append(args, "--session-id", "ship:9-S")
+				case "environment matching":
+					t.Setenv("GSD_SESSION_ID", "recorded")
+				case "environment mismatch":
+					t.Setenv("GSD_SESSION_ID", "ship:9-S")
+				}
+				var out, diagnostics bytes.Buffer
+				rc := Run(args, &out, &diagnostics)
+				wantMismatch := explicit == "explicit mismatch" || explicit == "environment mismatch"
+				if rc != 1 || strings.Contains(out.String()+diagnostics.String(), "SESSION_MISMATCH") != wantMismatch {
+					t.Fatalf("session %s: exit %d: %s %s", explicit, rc, &out, &diagnostics)
+				}
+				if tc.name == "close" && !wantMismatch && !strings.Contains(out.String(), "pre-close review receipt eligibility") {
+					t.Fatalf("close did not reach review receipt with the recorded session: %s %s", &out, &diagnostics)
+				}
+			})
+		}
 	}
 }
 

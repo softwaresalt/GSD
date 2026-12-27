@@ -118,14 +118,11 @@ func shipmentFileBudgets(shipmentID string, read func(string) (budgetItem, error
 			}
 			continue
 		}
-		if item.location == "archive" {
-			if isTask {
-				results = append(results, TaskFileBudget{ID: id, Status: "skipped", Message: "archived task"})
-			}
+		if item.location == "archive" && !isTask {
 			continue
 		}
 		kind, _ := item.fm["artifact_type"].(string)
-		if item.location != "queue" || kind == "" {
+		if (item.location != "queue" && item.location != "archive") || kind == "" {
 			reason, _ := item.fm["_corruption_reason"].(string)
 			err := fmt.Errorf("member %s is missing or unreadable (%s) %s", id, item.location, reason)
 			failures = append(failures, err)
@@ -139,6 +136,12 @@ func shipmentFileBudgets(shipmentID string, read func(string) (budgetItem, error
 			failures = append(failures, err)
 			if isTask {
 				results = append(results, TaskFileBudget{ID: id, Status: "fail", Message: err.Error()})
+			}
+			continue
+		}
+		if item.location == "archive" {
+			if isTask {
+				results = append(results, TaskFileBudget{ID: id, Status: "skipped", Message: "archived task"})
 			}
 			continue
 		}
@@ -270,18 +273,18 @@ func CheckTaskFileBudget(workspace, taskID string) (TaskFileBudget, error) {
 	if err != nil {
 		return result, err
 	}
-	if location == "archive" {
-		result.Status, result.Message = "skipped", "archived task"
-		result.Paths = historicalTaskBudgetPaths(file)
-		return result, nil
-	}
 	kind, _ := fm["artifact_type"].(string)
-	if location != "queue" || kind == "" {
+	if (location != "queue" && location != "archive") || kind == "" {
 		reason, _ := fm["_corruption_reason"].(string)
 		return result, fmt.Errorf("task %s is missing or unreadable (%s) %s", taskID, location, reason)
 	}
 	if kind != "task" {
 		return result, fmt.Errorf("task %s has artifact_type %q, which does not match its ID", taskID, kind)
+	}
+	if location == "archive" {
+		result.Status, result.Message = "skipped", "archived task"
+		result.Paths = historicalTaskBudgetPaths(file)
+		return result, nil
 	}
 	if status, _ := fm["status"].(string); completedTaskStatus(status) {
 		result.Status, result.Message = "skipped", "completed task"

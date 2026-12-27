@@ -48,6 +48,8 @@ func TestCheckShipmentFileBudgets(t *testing.T) {
 	}{
 		{name: "admitted", items: "9.001-T", files: map[string]string{"queue/9.001-T": task("9.001-T", "task", good)}},
 		{name: "archived member skipped", items: "9.001-T", files: map[string]string{"archive/9.001-T": task("9.001-T", "task", "")}},
+		{name: "archived feature with task ID rejected", items: "9.001-T", want: "artifact_type", files: map[string]string{"archive/9.001-T": task("9.001-T", "feature", good)}},
+		{name: "archived task without type rejected", items: "9.001-T", want: "missing or unreadable", files: map[string]string{"archive/9.001-T": "---\nid: 9.001-T\n---\n"}},
 		{name: "done queue member skipped", items: "9.001-T", files: map[string]string{"queue/9.001-T": strings.Replace(task("9.001-T", "task", ""), "queued", "done", 1)}},
 		{name: "completed queue member skipped", items: "9.001-T", files: map[string]string{"queue/9.001-T": strings.Replace(task("9.001-T", "task", ""), "queued", "completed", 1)}},
 		{name: "missing member", items: "9.001-T", want: "missing or unreadable"},
@@ -85,6 +87,39 @@ func TestCheckShipmentFileBudgets(t *testing.T) {
 			err := CheckShipmentFileBudgets(root, "9-S")
 			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
 				t.Fatalf("CheckShipmentFileBudgets = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestCheckTaskFileBudgetRejectsArchivedNonTask(t *testing.T) {
+	for _, tc := range []struct{ name, kind, want string }{
+		{"archived task", "task", ""},
+		{"archived feature", "feature", "artifact_type"},
+		{"archived missing type", "", "missing or unreadable"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			t.Setenv("BACKLOGIT_WORKSPACE_DIR", ".backlogit")
+			archive := filepath.Join(root, ".backlogit", "archive")
+			if err := os.MkdirAll(archive, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			raw := "---\nid: 9.001-T\n"
+			if tc.kind != "" {
+				raw += "artifact_type: " + tc.kind + "\n"
+			}
+			raw += "---\n\n## File Budget\n- `value.go`\n"
+			if err := os.WriteFile(filepath.Join(archive, "9.001-T.md"), []byte(raw), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			result, err := CheckTaskFileBudget(root, "9.001-T")
+			if tc.want == "" {
+				if err != nil || result.Status != "skipped" || !slices.Equal(result.Paths, []string{"value.go"}) {
+					t.Fatalf("archived task: %+v %v", result, err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("archived non-task: %+v %v, want %q", result, err, tc.want)
 			}
 		})
 	}

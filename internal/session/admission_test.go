@@ -3,11 +3,45 @@ package session
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
+
+func TestRecordedShipAdmissionIgnoresOnlyClosedShipLeases(t *testing.T) {
+	ws := sessionWorkspace(t)
+	lease, err := Acquire(context.Background(), ws, AcquireOptions{ShipmentID: "242-S", SessionID: "recorded", Role: RoleShip, PID: os.Getpid()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := RecordTaskAdmission(context.Background(), ws, "242-S", "recorded", []string{"242.001-T"}, nil, false); err != nil {
+		t.Fatal(err)
+	}
+	if id, found, err := RecordedShipAdmission(context.Background(), ws, "242-S"); err != nil || !found || id != "recorded" {
+		t.Fatalf("active Ship lease: %q %t %v", id, found, err)
+	}
+	lease.Status, lease.ClosedAtUTC = StatusClosed, "2026-12-01T00:00:00Z"
+	_, err = withSessionRoot(context.Background(), ws, func(root *os.Root, _ string) (bool, error) {
+		return true, writeLease(root, lease)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id, found, err := RecordedShipAdmission(context.Background(), ws, "242-S"); err != nil || found || id != "" {
+		t.Fatalf("closed Ship lease: %q %t %v", id, found, err)
+	}
+	if _, err := ReadTaskAdmission(context.Background(), ws, "242-S", "recorded"); err == nil || !errors.Is(err, SessionMismatch) {
+		t.Fatalf("closed lease bypassed strict admission: %v", err)
+	}
+	if err := os.Remove(filepath.Join(ws, ".gsd", "runtime", "sessions", "242-S.json")); err != nil {
+		t.Fatal(err)
+	}
+	if _, found, err := RecordedShipAdmission(context.Background(), ws, "242-S"); err != nil || found {
+		t.Fatalf("missing Ship lease: %t %v", found, err)
+	}
+}
 
 func TestPendingTaskAdmissionRecoversAfterLeaseAcquisition(t *testing.T) {
 	ws := sessionWorkspace(t)

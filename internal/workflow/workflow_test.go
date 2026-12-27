@@ -2115,6 +2115,12 @@ func TestCloseBundleSessionVerificationAllowsMatchingClosedSplitLease(t *testing
 	if err := verifyCloseBundleWorkflowSession(context.Background(), workspace, lease.ShipmentID, lease.SessionID, "", strings.Repeat("c", 40)); err == nil {
 		t.Fatal("mismatched closed split lease passed verification")
 	}
+	if err := os.WriteFile(filepath.Join(workspace, ".gsd", "config.yaml"), []byte("workflow:\n  enforce_session_per_shipment: false\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyCloseBundleWorkflowSession(context.Background(), workspace, lease.ShipmentID, "", "", mergeSHA); err != nil {
+		t.Fatalf("closed split lease blocked legacy non-enforced retry without a session ID: %v", err)
+	}
 }
 
 func TestCloseBundleResolvesFeatureFromManifest(t *testing.T) {

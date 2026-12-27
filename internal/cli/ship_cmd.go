@@ -114,6 +114,14 @@ func runShip(args []string, stdout, stderr io.Writer) int {
 	defer cancel()
 	report := lifecycleReport{Command: "ship " + sub, Shipment: shipment}
 	sessionID := shipSessionID(shipment, flags.values["--session-id"])
+	sessionExplicit := flags.values["--session-id"] != "" || strings.TrimSpace(os.Getenv("GSD_SESSION_ID")) != ""
+	if sub == "close" || sub == "verify" && flags.values["--task"] == "" {
+		sessionID, err = shipRecordedSessionID(ctx, workspace, shipment, sessionID, sessionExplicit)
+		if err != nil {
+			report.check("session_lease", nil, err)
+			return report.emit(flags.format, stdout, stderr)
+		}
+	}
 	switch sub {
 	case "start":
 		pid := os.Getppid()
@@ -126,7 +134,7 @@ func runShip(args []string, stdout, stderr io.Writer) int {
 		}
 		shipStart(ctx, workspace, shipment, sessionID, lifecycleBase(flags), pid, flags.bools["--migrate-admission"], flags.bools["--takeover-stage"], flags.values["--operator-reason"], &report)
 	case "verify":
-		shipVerify(ctx, workspace, shipment, sessionID, lifecycleBase(flags), flags.values["--task"], flags.bools["--linux-ci"], flags.values["--session-id"] != "" || strings.TrimSpace(os.Getenv("GSD_SESSION_ID")) != "", &report)
+		shipVerify(ctx, workspace, shipment, sessionID, lifecycleBase(flags), flags.values["--task"], flags.bools["--linux-ci"], sessionExplicit, &report)
 	case "close":
 		shipClose(ctx, workspace, shipment, sessionID, flags, &report)
 	}
@@ -156,6 +164,24 @@ func shipSessionID(shipment, supplied string) string {
 		return id
 	}
 	return "ship:" + shipment
+}
+
+func shipRecordedSessionID(ctx context.Context, workspace, shipment, supplied string, explicit bool) (string, error) {
+	if explicit {
+		return supplied, nil
+	}
+	enforced, err := workflow.SessionEnforcement(workspace)
+	if err != nil || enforced {
+		return supplied, err
+	}
+	recorded, found, err := session.RecordedShipAdmission(ctx, workspace, shipment)
+	if err != nil {
+		return supplied, err
+	}
+	if found {
+		return recorded, nil
+	}
+	return supplied, nil
 }
 
 func shipStart(ctx context.Context, workspace, shipment, sessionID, base string, ownerPID int, migrate, takeover bool, reason string, report *lifecycleReport) {
@@ -284,6 +310,10 @@ func shipStart(ctx context.Context, workspace, shipment, sessionID, base string,
 		}
 		if !takeover && existing.Role != session.RoleShip {
 			report.check("session_lease", nil, errors.New("ship execution requires a Ship-owned lease"))
+			return
+		}
+		if takeover && (existing.Status != session.StatusActive || existing.Phase != session.PhaseExecuting) {
+			report.check("session_lease", nil, errors.New("Stage lease must be active and executing for Ship takeover"))
 			return
 		}
 		snapshot, snapshotErr := session.ReadTaskAdmission(ctx, workspace, shipment, existing.SessionID)

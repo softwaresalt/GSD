@@ -281,7 +281,7 @@ func taskAdmissionLeaf(shipment string) string { return shipment + ".admission" 
 
 func taskAdmissionPendingLeaf(shipment string) string { return shipment + ".admission-pending" }
 
-// RecordedShipAdmission reports an existing Ship lease, including one missing its snapshot.
+// RecordedShipAdmission reports an active Ship lease, including one missing its snapshot.
 func RecordedShipAdmission(ctx context.Context, workspace, shipment string) (string, bool, error) {
 	lease, err := Status(ctx, workspace, shipment)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -290,7 +290,7 @@ func RecordedShipAdmission(ctx context.Context, workspace, shipment string) (str
 	if err != nil {
 		return "", false, err
 	}
-	if lease.Role != RoleShip {
+	if lease.Role != RoleShip || lease.Status != StatusActive {
 		return "", false, nil
 	}
 	_, err = ReadTaskAdmission(ctx, workspace, shipment, lease.SessionID)
