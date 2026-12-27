@@ -300,6 +300,29 @@ func TestShipExecutionRejectsStageOwnedLease(t *testing.T) {
 	}
 }
 
+func TestShipExecutionRejectsStageOwnedLeaseWithoutEnforcement(t *testing.T) {
+	root := budgetShipFixture(t)
+	budgetShipTask(t, root, "active", "## File Budget\n- `value.go`\n")
+	mustReviewWorkflowGit(t, root, "add", ".backlogit/queue/9.001-T.md")
+	mustReviewWorkflowGit(t, root, "commit", "-qm", "active task")
+	if err := os.MkdirAll(filepath.Join(root, ".gsd"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := session.Acquire(t.Context(), root, session.AcquireOptions{ShipmentID: "9-S", SessionID: "ship:9-S", Role: session.RoleStage, PID: os.Getpid()}); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"ship", "verify", "--shipment", "9-S", "--task", "9.001-T"},
+		{"workflow", "task-finish", "--shipment", "9-S", "--task", "9.001-T"},
+	} {
+		var out, diagnostics bytes.Buffer
+		rc := Run(append(args, "--workspace", root, "--json"), &out, &diagnostics)
+		if rc == 0 || !strings.Contains(out.String()+diagnostics.String(), "Ship-owned") {
+			t.Fatalf("Stage lease authorized %v: %d %s %s", args, rc, &out, &diagnostics)
+		}
+	}
+}
+
 func TestTaskFinishRejectsUncommittedLiveBudgetChange(t *testing.T) {
 	root := budgetShipFixture(t)
 	budgetShipTask(t, root, "active", "## File Budget\n- `value.go`\n")
@@ -473,6 +496,12 @@ func TestShipStartCanExplicitlyTakeOverStageLease(t *testing.T) {
 	snapshot, err := session.ReadTaskAdmission(t.Context(), root, "9-S", "ship:9-S")
 	if err != nil || snapshot == nil || snapshot.TakeoverReason != "approved Stage handoff" || snapshot.TakeoverAtUTC == "" {
 		t.Fatalf("takeover evidence: %+v %v", snapshot, err)
+	}
+	out.Reset()
+	diagnostics.Reset()
+	rc = Run([]string{"ship", "start", "9-S", "--owner-pid", strconv.Itoa(os.Getpid()), "--workspace", root, "--takeover-stage", "--operator-reason", "approved Stage handoff", "--json"}, &out, &diagnostics)
+	if rc != 0 {
+		t.Fatalf("same approved takeover retry: %d %s %s", rc, &out, &diagnostics)
 	}
 	out.Reset()
 	diagnostics.Reset()

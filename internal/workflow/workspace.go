@@ -110,14 +110,12 @@ func resolveCloseBundleSession(ctx context.Context, workspace, shipmentID, suppl
 			return sessionID, merge, nil
 		}
 	}
-	if sessionID == "" {
-		recorded, found, err := session.RecordedShipAdmission(ctx, workspace, shipmentID)
-		if err != nil {
-			return sessionID, merge, err
-		}
-		if found {
-			sessionID = recorded
-		}
+	recorded, found, err := session.RecordedShipAdmission(ctx, workspace, shipmentID)
+	if err != nil {
+		return sessionID, merge, err
+	}
+	if found && sessionID == "" {
+		sessionID = recorded
 	}
 	return sessionID, merge, nil
 }

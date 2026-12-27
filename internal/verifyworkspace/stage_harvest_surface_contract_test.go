@@ -104,6 +104,42 @@ func TestShipStartLeaseGuidanceContract(t *testing.T) {
 	}
 }
 
+func TestStageShipIntakeRoleContract(t *testing.T) {
+	repo := harnessArchitectRepoRoot(t)
+	for _, rel := range []string{
+		"templates/agents/_stage.agent.md.tmpl", "templates/self-install/agents/_stage.agent.md.tmpl", ".github/agents/_stage.agent.md",
+	} {
+		raw, err := os.ReadFile(filepath.Join(repo, filepath.FromSlash(rel)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := string(raw)
+		if !strings.Contains(text, "gsd ship start") || strings.Contains(text, "gsd session acquire") {
+			t.Errorf("%s must hand fresh Ship acquisition to gsd ship start", rel)
+		}
+	}
+	for _, rel := range []string{
+		"templates/agents/_ship.agent.md.tmpl", "templates/self-install/agents/_ship.agent.md.tmpl", ".github/agents/_ship.agent.md",
+	} {
+		raw, err := os.ReadFile(filepath.Join(repo, filepath.FromSlash(rel)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := string(raw)
+		for _, line := range strings.Split(text, "\n") {
+			if strings.Contains(line, "CARRY_FORWARD_ELIGIBLE") {
+				if !strings.Contains(line, "P-016") || !strings.Contains(line, "independent blocker") {
+					t.Errorf("%s must not publish carry-forward while an independent blocker remains", rel)
+				}
+				break
+			}
+		}
+		if !strings.Contains(text, "self-supply") || !strings.Contains(text, "--operator-reason") || !strings.Contains(text, "--migrate-admission") || !strings.Contains(text, "--takeover-stage") {
+			t.Errorf("%s must declare operator-only takeover and migration flags", rel)
+		}
+	}
+}
+
 // producerClauses are the declaration-contract tokens every Stage/harvest
 // producer file must carry (P-004 / T1 resolver contract).
 var producerClauses = []string{

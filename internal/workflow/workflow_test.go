@@ -2158,6 +2158,19 @@ func TestCloseBundleSessionVerificationAllowsMatchingClosedSplitLease(t *testing
 	if rc != 2 || called != 2 || !strings.Contains(stderr.String(), "SESSION_MISMATCH") {
 		t.Fatalf("explicit mismatch reached archive: %d %s %s", rc, &stdout, &stderr)
 	}
+	stage, err := session.Acquire(context.Background(), workspace, session.AcquireOptions{ShipmentID: "250-S", SessionID: "stage-closed", Role: session.RoleStage, PRMode: "split", PID: os.Getpid()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := session.Release(context.Background(), workspace, session.ReleaseOptions{ShipmentID: stage.ShipmentID, SessionID: stage.SessionID, MergeSHA: mergeSHA}); err != nil {
+		t.Fatal(err)
+	}
+	stdout.Reset()
+	stderr.Reset()
+	rc = RunCloseBundle([]string{"--workspace", workspace, "--shipment", stage.ShipmentID, "--feature", "242-F", "--session-id", stage.SessionID, "--merge-sha", mergeSHA, "--json"}, &stdout, &stderr)
+	if rc != 2 || called != 2 || !strings.Contains(stderr.String(), "Ship-owned") {
+		t.Fatalf("closed Stage lease reached archive: %d %s %s", rc, &stdout, &stderr)
+	}
 }
 
 func TestCloseBundleResolvesFeatureFromManifest(t *testing.T) {

@@ -288,6 +288,7 @@ func Acquire(ctx context.Context, workspaceRoot string, options AcquireOptions) 
 	if options.Role == "" {
 		options.Role = RoleShip
 	}
+	modeSupplied := options.PRMode != ""
 	if options.PRMode == "" {
 		options.PRMode = "combined"
 	}
@@ -332,7 +333,9 @@ func Acquire(ctx context.Context, workspaceRoot string, options AcquireOptions) 
 						base = existing.BaseSHA
 					}
 					existing.Role = RoleShip
-					existing.PRMode = options.PRMode
+					if modeSupplied || existing.PRMode == "" {
+						existing.PRMode = options.PRMode
+					}
 					existing.Phase = PhaseExecuting
 					if options.BaseSHA != "" {
 						existing.BaseSHA = options.BaseSHA

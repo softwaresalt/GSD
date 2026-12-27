@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"regexp"
 	"slices"
@@ -71,6 +72,14 @@ func beginTaskAdmission(ctx context.Context, workspace, shipment, sessionID stri
 			}
 			if err := requireStageTakeoverOwner(lease, sessionID, pid, shipmentclose.CurrentHost()); err != nil {
 				return false, err
+			}
+		} else {
+			lease, err := readLease(root, shipment)
+			if err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return false, err
+			}
+			if err == nil && lease.Role != RoleShip {
+				return false, leaseInput(SessionMismatch, "Ship intake requires a Ship-owned lease", nil)
 			}
 		}
 		pending := pendingTaskAdmission{ShipmentID: shipment, SessionID: sessionID, PID: pid, Host: shipmentclose.CurrentHost(), BaseSHA: base,
@@ -144,10 +153,8 @@ func RecoverTaskAdmission(ctx context.Context, workspace, shipment, sessionID st
 		if err != nil {
 			return false, err
 		}
-		if pending.TakeoverReason != "" {
-			if err := requireShipTakeoverLease(lease); err != nil {
-				return false, err
-			}
+		if err := requireShipTakeoverLease(lease); err != nil {
+			return false, err
 		}
 		if lease.PID != pid || !strings.EqualFold(lease.Host, shipmentclose.CurrentHost()) || !pendingMatchesLease(*pending, lease) {
 			return false, errors.New("pending intake does not match the existing lease owner or base")
@@ -187,6 +194,9 @@ func RecordTaskAdmission(ctx context.Context, workspace, shipment, sessionID str
 		if err != nil {
 			return false, err
 		}
+		if lease.Role != RoleShip {
+			return false, leaseInput(SessionMismatch, "Ship intake requires a Ship-owned lease", nil)
+		}
 		return true, writeTaskAdmission(root, lease, admitted, historical, merge, "")
 	})
 	return err
@@ -201,6 +211,9 @@ func RecordTaskAdmissionMigration(ctx context.Context, workspace, shipment, sess
 		lease, err := verifiedLease(root, shipment, sessionID)
 		if err != nil {
 			return false, err
+		}
+		if lease.Role != RoleShip {
+			return false, leaseInput(SessionMismatch, "Ship migration requires a Ship-owned lease", nil)
 		}
 		return true, writeTaskAdmission(root, lease, admitted, nil, false, reason)
 	})
@@ -228,6 +241,9 @@ func RecordTaskAdmissionTakeover(ctx context.Context, workspace, shipment, sessi
 			if prior.TakeoverReason != reason || !matchesTaskAdmissionIdentity(prior, lease) {
 				return false, errors.New("takeover approval does not match the recorded intake")
 			}
+			if err := root.Remove(taskAdmissionPendingLeaf(shipment)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return false, err
+			}
 			return true, nil
 		}
 		pending, err := readPendingTaskAdmission(root, shipment)
@@ -240,7 +256,10 @@ func RecordTaskAdmissionTakeover(ctx context.Context, workspace, shipment, sessi
 		if pending.TakeoverReason != reason {
 			return false, errors.New("takeover approval does not match the pending intake")
 		}
-		return true, writeTaskAdmissionWithApproval(root, lease, admitted, historical, false, "", reason, pending.TakeoverAtUTC, true)
+		if !slices.Equal(admitted, pending.Admitted) || !maps.Equal(historical, pending.Historical) {
+			return false, errors.New("takeover intake does not match the pending approval")
+		}
+		return true, writeTaskAdmissionWithApproval(root, lease, pending.Admitted, pending.Historical, false, "", reason, pending.TakeoverAtUTC, true)
 	})
 	return err
 }
@@ -405,7 +424,10 @@ func RecordedShipAdmission(ctx context.Context, workspace, shipment string) (str
 	if err != nil {
 		return "", false, err
 	}
-	if lease.Role != RoleShip || lease.Status != StatusActive {
+	if lease.Role != RoleShip {
+		return "", false, leaseInput(SessionMismatch, "Ship execution requires a Ship-owned lease", nil)
+	}
+	if lease.Status != StatusActive {
 		return "", false, nil
 	}
 	_, err = ReadTaskAdmission(ctx, workspace, shipment, lease.SessionID)
@@ -421,8 +443,11 @@ func ClosedSplitShipLease(ctx context.Context, workspace, shipment, sessionID, m
 	if err != nil {
 		return nil, false, err
 	}
-	if lease.Role != RoleShip || lease.Status != StatusClosed || lease.PRMode != "split" {
+	if lease.Status != StatusClosed || lease.PRMode != "split" {
 		return nil, false, nil
+	}
+	if lease.Role != RoleShip {
+		return nil, false, leaseInput(SessionMismatch, "Ship closure requires a Ship-owned lease", nil)
 	}
 	if sessionID != "" && lease.SessionID != sessionID {
 		return nil, false, leaseInput(SessionMismatch, "closed split Ship lease is owned by another session", nil)

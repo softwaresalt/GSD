@@ -43,6 +43,74 @@ func TestRecordedShipAdmissionIgnoresOnlyClosedShipLeases(t *testing.T) {
 	}
 }
 
+func TestStageLeaseCannotPublishShipAdmission(t *testing.T) {
+	ws := sessionWorkspace(t)
+	base := strings.Repeat("a", 40)
+	lease, err := Acquire(context.Background(), ws, AcquireOptions{ShipmentID: "242-S", SessionID: "stage", Role: RoleStage, PRMode: "split", PID: os.Getpid(), BaseSHA: base})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, operation := range []struct {
+		name string
+		run  func() error
+	}{
+		{"record", func() error {
+			return RecordTaskAdmission(context.Background(), ws, "242-S", "stage", []string{"242.001-T"}, nil, false)
+		}},
+		{"migration", func() error {
+			return RecordTaskAdmissionMigration(context.Background(), ws, "242-S", "stage", []string{"242.001-T"}, "approved")
+		}},
+		{"begin", func() error {
+			return BeginTaskAdmission(context.Background(), ws, "242-S", "stage", os.Getpid(), base, []string{"242.001-T"}, nil)
+		}},
+	} {
+		if err := operation.run(); err == nil || !errors.Is(err, SessionMismatch) {
+			t.Fatalf("%s published Stage admission: %v", operation.name, err)
+		}
+	}
+	if _, found, err := RecordedShipAdmission(context.Background(), ws, "242-S"); err == nil || !errors.Is(err, SessionMismatch) || found {
+		t.Fatalf("active Stage lease treated as no lease: %t %v", found, err)
+	}
+	lease.Status, lease.ClosedAtUTC, lease.MergeSHA = StatusClosed, "2026-12-01T00:00:00Z", base
+	_, err = withSessionRoot(context.Background(), ws, func(root *os.Root, _ string) (bool, error) {
+		return true, writeLease(root, lease)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, found, err := ClosedSplitShipLease(context.Background(), ws, "242-S", "stage", base); err == nil || !errors.Is(err, SessionMismatch) || found {
+		t.Fatalf("closed Stage lease authorized split retry: %t %v", found, err)
+	}
+}
+
+func TestTakeoverRecoveryRejectsCallerDataThatDiffersFromApproval(t *testing.T) {
+	ws := sessionWorkspace(t)
+	base := strings.Repeat("a", 40)
+	if _, err := Acquire(context.Background(), ws, AcquireOptions{ShipmentID: "242-S", SessionID: "recorded", Role: RoleShip, PID: os.Getpid(), BaseSHA: base}); err != nil {
+		t.Fatal(err)
+	}
+	_, err := withSessionRoot(context.Background(), ws, func(root *os.Root, _ string) (bool, error) {
+		pending := pendingTaskAdmission{ShipmentID: "242-S", SessionID: "recorded", PID: os.Getpid(), Host: "ignored", BaseSHA: base,
+			Admitted: []string{"242.001-T"}, Historical: map[string]string{}, TakeoverReason: "approved", TakeoverAtUTC: "2026-12-01T00:00:00Z"}
+		lease, err := readLease(root, "242-S")
+		if err != nil {
+			return false, err
+		}
+		pending.Host = lease.Host
+		raw, err := json.Marshal(pending)
+		if err != nil {
+			return false, err
+		}
+		return true, writeRootedFile(root, taskAdmissionPendingLeaf("242-S"), raw, 0o600)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := RecordTaskAdmissionTakeover(context.Background(), ws, "242-S", "recorded", []string{"242.002-T"}, nil, "approved"); err == nil || !strings.Contains(err.Error(), "pending approval") {
+		t.Fatalf("caller substituted unapproved tasks: %v", err)
+	}
+}
+
 func TestTakeoverApprovalRequiresExecutingStageOwnerAndAtomicPublication(t *testing.T) {
 	for _, tc := range []string{"bare acquire", "closed pending", "in-branch pending", "recover Stage", "record Stage", "snapshot failure", "atomic success"} {
 		t.Run(tc, func(t *testing.T) {

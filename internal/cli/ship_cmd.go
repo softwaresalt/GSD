@@ -305,8 +305,12 @@ func shipStart(ctx context.Context, workspace, shipment, sessionID, base string,
 	}
 	if existingErr == nil {
 		if takeover && existing.Role != session.RoleStage {
-			report.check("session_lease", nil, errors.New("--takeover-stage requires an existing Stage-owned lease"))
-			return
+			snapshot, snapshotErr := session.ReadTaskAdmission(ctx, workspace, shipment, existing.SessionID)
+			if existing.Role != session.RoleShip || !exactOwner || existing.Status != session.StatusActive || existing.Phase != session.PhaseExecuting ||
+				snapshotErr != nil || snapshot == nil || snapshot.TakeoverReason != reason {
+				report.check("session_lease", nil, errors.New("--takeover-stage requires an existing Stage-owned lease"))
+				return
+			}
 		}
 		if !takeover && existing.Role != session.RoleShip {
 			report.check("session_lease", nil, errors.New("ship execution requires a Ship-owned lease"))
@@ -623,6 +627,10 @@ func shipClose(ctx context.Context, workspace, shipment, sessionID string, flags
 	}
 	if merge == "" || anchor == "" {
 		lease, err := session.Status(ctx, workspace, shipment)
+		if err == nil && lease.Role != session.RoleShip {
+			report.check("session_lease", nil, fmt.Errorf("ship close requires a Ship-owned lease: %w", session.SessionMismatch))
+			return
+		}
 		if err == nil && lease.SessionID == sessionID {
 			if mode == "split" && merge == "" {
 				merge = lease.MergeSHA
