@@ -268,6 +268,12 @@ func TestShipStartRejectsExistingLeaseWithoutIntakeSnapshot(t *testing.T) {
 	if rc != 1 || !strings.Contains(out.String(), "intake snapshot") {
 		t.Fatalf("existing lease recreated snapshot: %d %s %s", rc, &out, &diagnostics)
 	}
+	out.Reset()
+	diagnostics.Reset()
+	rc = Run([]string{"ship", "start", "9-S", "--session-id", "different", "--owner-pid", strconv.Itoa(os.Getpid()), "--workspace", root, "--json"}, &out, &diagnostics)
+	if rc != 1 || !strings.Contains(out.String(), "SESSION_ALREADY_ACTIVE") {
+		t.Fatalf("ownership mismatch was hidden by missing snapshot: %d %s %s", rc, &out, &diagnostics)
+	}
 }
 
 func TestShipExecutionRejectsStageOwnedLease(t *testing.T) {
