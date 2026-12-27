@@ -560,6 +560,29 @@ func TestShipStartQueuedTopologyUsesRecordedStageSplitMode(t *testing.T) {
 	}
 }
 
+func TestShipRecordedCombinedModeCannotDowngradeExplicitSplit(t *testing.T) {
+	root := budgetShipFixture(t)
+	budgetShipTask(t, root, "active", "## File Budget\n- `value.go`\n")
+	holdWriteFile(t, root, ".backlogit/queue/9-F.md", "---\nid: 9-F\nartifact_type: feature\nstatus: queued\n---\n")
+	holdWriteFile(t, root, ".backlogit/queue/9-S.md", "---\nid: 9-S\nartifact_type: shipment\nstatus: active\ncustom_fields:\n  implementation_branch: feat/nine\n  items: [9-F, 9.001-T]\n---\n")
+	mustReviewWorkflowGit(t, root, "add", ".backlogit/queue")
+	mustReviewWorkflowGit(t, root, "commit", "-qm", "active shipment")
+	holdWriteFile(t, root, ".gsd/config.yaml", "schema_version: '1.5.0'\nworkflow:\n  pr_mode: split\n")
+	if _, err := session.Acquire(t.Context(), root, session.AcquireOptions{ShipmentID: "9-S", SessionID: "ship:9-S", Role: session.RoleShip, PRMode: "combined", PID: os.Getpid()}); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"ship", "start", "9-S"},
+		{"ship", "close", "9-S", "--dry-run"},
+	} {
+		var out, diagnostics bytes.Buffer
+		rc := Run(append(args, "--workspace", root, "--json"), &out, &diagnostics)
+		if rc != 1 || !strings.Contains(out.String()+diagnostics.String(), "WORKFLOW_PR_MODE_INVALID") {
+			t.Fatalf("recorded combined downgraded explicit split for %v: %d %s %s", args, rc, &out, &diagnostics)
+		}
+	}
+}
+
 func TestShipStartRejectsFinalizedStageLeaseBeforePendingTakeover(t *testing.T) {
 	for _, phase := range []string{"in_branch_closed", "closed"} {
 		t.Run(phase, func(t *testing.T) {
