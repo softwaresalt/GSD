@@ -9,10 +9,12 @@ import (
 	"io/fs"
 	"maps"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
 
+	"github.com/softwaresalt/GSD/internal/gates"
 	"github.com/softwaresalt/GSD/internal/shipmentclose"
 )
 
@@ -20,6 +22,46 @@ var (
 	admittedTaskIDPattern  = regexp.MustCompile(`^[A-Za-z0-9]+(?:\.[A-Za-z0-9]+)*-T$`)
 	admissionDigestPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
+
+// ResolveShipmentPRMode applies a recorded lease mode before workspace defaults.
+func ResolveShipmentPRMode(ctx context.Context, workspace, shipment, override string) (string, string, error) {
+	if _, err := os.Stat(filepath.Join(workspace, ".gsd")); errors.Is(err, fs.ErrNotExist) {
+		return ResolveLeasePRMode(workspace, nil, override)
+	} else if err != nil {
+		return "", "", err
+	}
+	lease, err := Status(ctx, workspace, shipment)
+	if errors.Is(err, fs.ErrNotExist) {
+		return ResolveLeasePRMode(workspace, nil, override)
+	}
+	if err != nil {
+		return "", "", err
+	}
+	return ResolveLeasePRMode(workspace, lease, override)
+}
+
+// ResolveLeasePRMode preserves an existing lease mode without downgrading explicit split.
+func ResolveLeasePRMode(workspace string, lease *Lease, override string) (string, string, error) {
+	recorded := ""
+	if lease != nil && (lease.Role == RoleShip || lease.Role == RoleStage) {
+		recorded = lease.PRMode
+	}
+	if override != "" {
+		mode, err := gates.ResolveWorkflowPRMode(workspace, override)
+		return mode, recorded, err
+	}
+	mode, err := gates.ResolveWorkflowPRMode(workspace, "")
+	if err != nil {
+		return "", recorded, err
+	}
+	if recorded == "combined" && mode == "split" && gates.HasConfiguredWorkflowPRMode(workspace) {
+		return "", recorded, fmt.Errorf("%s: recorded combined PR mode conflicts with explicit split workflow mode", gates.TokenWorkflowPRModeInvalid)
+	}
+	if recorded != "" {
+		mode = recorded
+	}
+	return mode, recorded, nil
+}
 
 // TaskAdmission is the rollback-compatible intake snapshot stored separately from leases.
 type TaskAdmission struct {

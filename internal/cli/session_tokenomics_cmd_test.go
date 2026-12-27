@@ -13,6 +13,27 @@ import (
 	"github.com/softwaresalt/GSD/internal/testgraph"
 )
 
+func TestSessionAcquireStageUsesConfiguredPRModeWhenOmitted(t *testing.T) {
+	for _, tc := range []struct{ name, override, want string }{
+		{"configured", "", "split"},
+		{"explicit override", "combined", "combined"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ws := t.TempDir()
+			holdWriteFile(t, ws, ".gsd/config.yaml", "schema_version: '1.5.0'\nworkflow:\n  pr_mode: split\n")
+			args := []string{"acquire", "--shipment", "249-S", "--session-id", "stage", "--role", "stage", "--pid", strconv.Itoa(os.Getpid()), "--json"}
+			if tc.override != "" {
+				args = append(args, "--pr-mode", tc.override)
+			}
+			output := runSessionCLI(t, ws, args[0], args[1:]...)
+			var lease session.Lease
+			if err := json.Unmarshal([]byte(output), &lease); err != nil || lease.PRMode != tc.want {
+				t.Fatalf("Stage PR mode: %+v %v; output %s", lease, err, output)
+			}
+		})
+	}
+}
+
 func TestOneSessionPerShipmentLease(t *testing.T) {
 	ws := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(ws, ".gsd"), 0o755); err != nil {

@@ -122,6 +122,18 @@ func runCloseBundleCommand(args []string, local bool, stdout, stderr io.Writer) 
 	if flags["--in-branch"] {
 		closureMode = "in_branch"
 	}
+	prMode, recordedMode, err := session.ResolveShipmentPRMode(ctx, workspace, shipmentID, values["--pr-mode"])
+	if err != nil {
+		writef(stderr, "resolve PR mode: %v\n", err)
+		return 2
+	}
+	if recordedMode != "" && values["--pr-mode"] == "" {
+		values["--pr-mode"] = recordedMode
+	}
+	if closureMode == "in_branch" && prMode == "split" {
+		writeln(stderr, "split PR mode cannot use --in-branch; supply --merge-sha instead")
+		return 2
+	}
 	effectiveSessionID, mergeSHA, err = resolveCloseBundleSession(ctx, workspace, shipmentID, effectiveSessionID, closureMode, mergeSHA)
 	if err != nil {
 		writef(stderr, "session verification: %v\n", err)

@@ -583,6 +583,26 @@ func TestShipRecordedCombinedModeCannotDowngradeExplicitSplit(t *testing.T) {
 	}
 }
 
+func TestAgentPipelineTopologyUsesRecordedModeWithoutExplicitOverride(t *testing.T) {
+	for _, tc := range []struct{ name, recorded, configured, want string }{
+		{"recorded split", "split", "combined", "STAGING_MANIFEST_NOT_ON_MAIN"},
+		{"recorded combined conflicts", "combined", "split", "WORKFLOW_PR_MODE_INVALID"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := budgetShipFixture(t)
+			holdWriteFile(t, root, ".gsd/config.yaml", "schema_version: '1.5.0'\nworkflow:\n  pr_mode: "+tc.configured+"\n")
+			if _, err := session.Acquire(t.Context(), root, session.AcquireOptions{ShipmentID: "9-S", SessionID: "stage", Role: session.RoleStage, PRMode: tc.recorded, PID: os.Getpid()}); err != nil {
+				t.Fatal(err)
+			}
+			var out, diagnostics bytes.Buffer
+			rc := Run([]string{"gate", "pipeline-topology", "--mode", "agent", "--phase", "pre_claim", "--shipment", "9-S", "--workspace", root, "--json"}, &out, &diagnostics)
+			if rc != 1 || !strings.Contains(out.String()+diagnostics.String(), tc.want) {
+				t.Fatalf("agent topology ignored recorded mode: %d %s %s", rc, &out, &diagnostics)
+			}
+		})
+	}
+}
+
 func TestShipStartRejectsFinalizedStageLeaseBeforePendingTakeover(t *testing.T) {
 	for _, phase := range []string{"in_branch_closed", "closed"} {
 		t.Run(phase, func(t *testing.T) {

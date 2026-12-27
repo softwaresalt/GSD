@@ -184,28 +184,6 @@ func shipRecordedSessionID(ctx context.Context, workspace, shipment, supplied st
 	return supplied, nil
 }
 
-func shipLeasePRMode(lease *session.Lease) string {
-	if lease == nil || (lease.Role != session.RoleShip && lease.Role != session.RoleStage) {
-		return ""
-	}
-	return lease.PRMode
-}
-
-func shipEffectivePRMode(workspace string, lease *session.Lease) (string, string, error) {
-	recorded := shipLeasePRMode(lease)
-	mode, err := gates.ResolveWorkflowPRMode(workspace, "")
-	if err != nil {
-		return "", recorded, err
-	}
-	if recorded == "combined" && mode == "split" && gates.HasConfiguredWorkflowPRMode(workspace) {
-		return "", recorded, fmt.Errorf("%s: recorded combined PR mode conflicts with explicit split workflow mode", gates.TokenWorkflowPRModeInvalid)
-	}
-	if recorded != "" {
-		mode = recorded
-	}
-	return mode, recorded, nil
-}
-
 func shipExistingLease(ctx context.Context, workspace, shipment string) (*session.Lease, error) {
 	if _, err := os.Stat(filepath.Join(workspace, ".gsd")); errors.Is(err, fs.ErrNotExist) {
 		return nil, err
@@ -250,7 +228,7 @@ func shipStart(ctx context.Context, workspace, shipment, sessionID, base string,
 		report.check("session_lease", nil, existingErr)
 		return
 	}
-	mode, recordedMode, err := shipEffectivePRMode(workspace, existing)
+	mode, recordedMode, err := session.ResolveLeasePRMode(workspace, existing, "")
 	if !report.check("pr_mode", mode, err) {
 		return
 	}
@@ -627,7 +605,7 @@ func shipClose(ctx context.Context, workspace, shipment, sessionID string, flags
 		report.check("session_lease", nil, existingErr)
 		return
 	}
-	mode, recordedMode, err := shipEffectivePRMode(workspace, existing)
+	mode, recordedMode, err := session.ResolveLeasePRMode(workspace, existing, "")
 	if !report.check("pr_mode", mode, err) {
 		return
 	}
