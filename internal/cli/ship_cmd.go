@@ -249,7 +249,7 @@ func shipStart(ctx context.Context, workspace, shipment, sessionID, base string,
 		if existing.SessionID == sessionID && existing.PID == ownerPID && strings.EqualFold(existing.Host, shipmentclose.CurrentHost()) {
 			if snapshotErr != nil || snapshot == nil {
 				recovered := false
-				if snapshotErr == nil && status == "queued" && snapshot == nil {
+				if snapshotErr == nil && snapshot == nil {
 					recovered, snapshotErr = session.RecoverTaskAdmission(ctx, workspace, shipment, sessionID, ownerPID)
 				}
 				if !recovered {
