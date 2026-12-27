@@ -43,6 +43,102 @@ func TestRecordedShipAdmissionIgnoresOnlyClosedShipLeases(t *testing.T) {
 	}
 }
 
+func TestTakeoverApprovalRequiresExecutingStageOwnerAndAtomicPublication(t *testing.T) {
+	for _, tc := range []string{"bare acquire", "closed pending", "in-branch pending", "recover Stage", "record Stage", "snapshot failure", "atomic success"} {
+		t.Run(tc, func(t *testing.T) {
+			ws := sessionWorkspace(t)
+			base := strings.Repeat("a", 40)
+			anchor := ""
+			if tc == "atomic success" {
+				anchor = strings.Repeat("b", 40)
+			}
+			lease, err := Acquire(context.Background(), ws, AcquireOptions{ShipmentID: "242-S", SessionID: "recorded", Role: RoleStage, PID: os.Getpid(), BaseSHA: base, AnchorSHA: anchor})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc == "bare acquire" {
+				_, err := Acquire(context.Background(), ws, AcquireOptions{ShipmentID: "242-S", SessionID: "recorded", Role: RoleShip, PID: os.Getpid(), BaseSHA: base, AllowStageTransition: true})
+				if err == nil || !strings.Contains(err.Error(), "takeover approval") {
+					t.Fatalf("bare takeover: %v", err)
+				}
+			}
+			if tc == "closed pending" || tc == "in-branch pending" {
+				lease.Phase = PhaseInBranchClosed
+				if tc == "closed pending" {
+					lease.Status = StatusClosed
+				}
+				_, err := withSessionRoot(context.Background(), ws, func(root *os.Root, _ string) (bool, error) {
+					return true, writeLease(root, lease)
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc == "snapshot failure" {
+				if err := os.Mkdir(filepath.Join(ws, ".gsd", "runtime", "sessions", "242-S.admission"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			err = BeginTaskAdmissionTakeover(context.Background(), ws, "242-S", "recorded", os.Getpid(), base, []string{"242.001-T"}, nil, "approved")
+			if tc == "closed pending" || tc == "in-branch pending" {
+				if err == nil || !errors.Is(err, SessionMismatch) {
+					t.Fatalf("finalized Stage accepted pending approval: %v", err)
+				}
+				if _, statErr := os.Stat(filepath.Join(ws, ".gsd", "runtime", "sessions", "242-S.admission-pending")); !os.IsNotExist(statErr) {
+					t.Fatalf("refused approval persisted: %v", statErr)
+				}
+				return
+			}
+			if tc == "bare acquire" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch tc {
+			case "recover Stage":
+				_, err = RecoverTaskAdmission(context.Background(), ws, "242-S", "recorded", os.Getpid())
+			case "record Stage":
+				err = RecordTaskAdmissionTakeover(context.Background(), ws, "242-S", "recorded", []string{"242.001-T"}, nil, "approved")
+			default:
+				_, err = Acquire(context.Background(), ws, AcquireOptions{ShipmentID: "242-S", SessionID: "recorded", Role: RoleShip, PID: os.Getpid(), BaseSHA: base, AllowStageTransition: true})
+			}
+			if tc == "recover Stage" || tc == "record Stage" || tc == "snapshot failure" {
+				if err == nil || tc == "snapshot failure" && !strings.Contains(err.Error(), "snapshot") && !strings.Contains(err.Error(), "regular") {
+					t.Fatalf("invalid takeover: %v", err)
+				}
+				after, statusErr := Status(context.Background(), ws, "242-S")
+				if statusErr != nil || after.Role != RoleStage || after.Phase != PhaseExecuting {
+					t.Fatalf("invalid takeover changed lease: %+v %v", after, statusErr)
+				}
+				if tc != "snapshot failure" {
+					if _, err := os.Stat(filepath.Join(ws, ".gsd", "runtime", "sessions", "242-S.admission")); !os.IsNotExist(err) {
+						t.Fatalf("Stage published takeover evidence: %v", err)
+					}
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			after, err := Status(context.Background(), ws, "242-S")
+			if err != nil || after.Role != RoleShip || after.AnchorSHA != anchor {
+				t.Fatalf("takeover lost recorded provenance: %+v %v", after, err)
+			}
+			snapshot, err := ReadTaskAdmission(context.Background(), ws, "242-S", "recorded")
+			if err != nil || snapshot == nil || snapshot.TakeoverReason != "approved" || len(snapshot.AdmittedTaskIDs) != 1 {
+				t.Fatalf("atomic takeover snapshot: %+v %v", snapshot, err)
+			}
+			if err := RecordTaskAdmissionTakeover(context.Background(), ws, "242-S", "recorded", []string{"242.001-T"}, nil, "approved"); err != nil {
+				t.Fatalf("idempotent takeover: %v", err)
+			}
+		})
+	}
+}
+
 func TestPendingTaskAdmissionRecoversAfterLeaseAcquisition(t *testing.T) {
 	ws := sessionWorkspace(t)
 	if err := BeginTaskAdmission(context.Background(), ws, "242-S", "attempt-one", os.Getpid(), strings.Repeat("a", 40), []string{"242.001-T"}, nil); err != nil {

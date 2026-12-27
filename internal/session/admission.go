@@ -64,6 +64,15 @@ func beginTaskAdmission(ctx context.Context, workspace, shipment, sessionID stri
 		return err
 	}
 	_, err := withSessionRoot(ctx, workspace, func(root *os.Root, _ string) (bool, error) {
+		if takeoverReason != "" {
+			lease, err := readLease(root, shipment)
+			if err != nil {
+				return false, err
+			}
+			if err := requireStageTakeoverOwner(lease, sessionID, pid, shipmentclose.CurrentHost()); err != nil {
+				return false, err
+			}
+		}
 		pending := pendingTaskAdmission{ShipmentID: shipment, SessionID: sessionID, PID: pid, Host: shipmentclose.CurrentHost(), BaseSHA: base,
 			Admitted: append([]string{}, admitted...), Historical: map[string]string{}, TakeoverReason: takeoverReason, TakeoverAtUTC: takeoverAt}
 		for id, digest := range historical {
@@ -78,28 +87,72 @@ func beginTaskAdmission(ctx context.Context, workspace, shipment, sessionID stri
 	return err
 }
 
+func readPendingTaskAdmission(root *os.Root, shipment string) (*pendingTaskAdmission, error) {
+	raw, err := readRootFile(root, taskAdmissionPendingLeaf(shipment), maxLeaseBytes)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var pending pendingTaskAdmission
+	if err := json.Unmarshal(raw, &pending); err != nil {
+		return nil, err
+	}
+	return &pending, nil
+}
+
+func requireStageTakeoverOwner(lease *Lease, sessionID string, pid int, host string) error {
+	if lease.Role != RoleStage || lease.Status != StatusActive || lease.Phase != PhaseExecuting {
+		return leaseInput(SessionMismatch, "Stage lease must be active and executing for Ship takeover", nil)
+	}
+	if lease.SessionID != sessionID || lease.PID != pid || !strings.EqualFold(lease.Host, host) {
+		return leaseInput(SessionMismatch, "takeover approval requires the exact Stage lease owner", nil)
+	}
+	return nil
+}
+
+func requireShipTakeoverLease(lease *Lease) error {
+	if lease.Role != RoleShip || lease.Status != StatusActive || lease.Phase != PhaseExecuting {
+		return leaseInput(SessionMismatch, "takeover admission requires an active and executing Ship lease", nil)
+	}
+	return nil
+}
+
+func requirePendingTakeover(pending *pendingTaskAdmission, lease *Lease, base string) error {
+	if pending == nil || strings.TrimSpace(pending.TakeoverReason) == "" || strings.TrimSpace(pending.TakeoverAtUTC) == "" {
+		return errors.New("takeover approval is required")
+	}
+	if pending.ShipmentID != lease.ShipmentID || pending.SessionID != lease.SessionID || pending.PID != lease.PID ||
+		!strings.EqualFold(pending.Host, lease.Host) || pending.BaseSHA != base {
+		return errors.New("pending takeover approval does not match the lease owner or base")
+	}
+	return nil
+}
+
 // RecoverTaskAdmission finalizes only a matching pending intake for an existing queued lease.
 func RecoverTaskAdmission(ctx context.Context, workspace, shipment, sessionID string, pid int) (bool, error) {
 	return withSessionRoot(ctx, workspace, func(root *os.Root, _ string) (bool, error) {
-		raw, err := readRootFile(root, taskAdmissionPendingLeaf(shipment), maxLeaseBytes)
-		if errors.Is(err, fs.ErrNotExist) {
-			return false, nil
-		}
+		pending, err := readPendingTaskAdmission(root, shipment)
 		if err != nil {
 			return false, err
 		}
-		var pending pendingTaskAdmission
-		if err := json.Unmarshal(raw, &pending); err != nil {
-			return false, err
+		if pending == nil {
+			return false, nil
 		}
 		lease, err := verifiedLease(root, shipment, sessionID)
 		if err != nil {
 			return false, err
 		}
-		if lease.PID != pid || !strings.EqualFold(lease.Host, shipmentclose.CurrentHost()) || !pendingMatchesLease(pending, lease) {
+		if pending.TakeoverReason != "" {
+			if err := requireShipTakeoverLease(lease); err != nil {
+				return false, err
+			}
+		}
+		if lease.PID != pid || !strings.EqualFold(lease.Host, shipmentclose.CurrentHost()) || !pendingMatchesLease(*pending, lease) {
 			return false, errors.New("pending intake does not match the existing lease owner or base")
 		}
-		if err := writeTaskAdmissionWithApproval(root, lease, pending.Admitted, pending.Historical, false, "", pending.TakeoverReason, pending.TakeoverAtUTC); err != nil {
+		if err := writeTaskAdmissionWithApproval(root, lease, pending.Admitted, pending.Historical, false, "", pending.TakeoverReason, pending.TakeoverAtUTC, true); err != nil {
 			return false, err
 		}
 		return true, nil
@@ -164,16 +217,39 @@ func RecordTaskAdmissionTakeover(ctx context.Context, workspace, shipment, sessi
 		if err != nil {
 			return false, err
 		}
-		return true, writeTaskAdmissionWithApproval(root, lease, admitted, historical, false, "", reason, utcNow())
+		if err := requireShipTakeoverLease(lease); err != nil {
+			return false, err
+		}
+		prior, err := readTaskAdmission(root, taskAdmissionLeaf(shipment))
+		if err != nil {
+			return false, err
+		}
+		if prior != nil && prior.TakeoverReason != "" {
+			if prior.TakeoverReason != reason || !matchesTaskAdmissionIdentity(prior, lease) {
+				return false, errors.New("takeover approval does not match the recorded intake")
+			}
+			return true, nil
+		}
+		pending, err := readPendingTaskAdmission(root, shipment)
+		if err != nil {
+			return false, err
+		}
+		if err := requirePendingTakeover(pending, lease, lease.BaseSHA); err != nil {
+			return false, err
+		}
+		if pending.TakeoverReason != reason {
+			return false, errors.New("takeover approval does not match the pending intake")
+		}
+		return true, writeTaskAdmissionWithApproval(root, lease, admitted, historical, false, "", reason, pending.TakeoverAtUTC, true)
 	})
 	return err
 }
 
 func writeTaskAdmission(root *os.Root, lease *Lease, admitted []string, historical map[string]string, merge bool, reason string) error {
-	return writeTaskAdmissionWithApproval(root, lease, admitted, historical, merge, reason, "", "")
+	return writeTaskAdmissionWithApproval(root, lease, admitted, historical, merge, reason, "", "", true)
 }
 
-func writeTaskAdmissionWithApproval(root *os.Root, lease *Lease, admitted []string, historical map[string]string, merge bool, reason, takeoverReason, takeoverAt string) error {
+func writeTaskAdmissionWithApproval(root *os.Root, lease *Lease, admitted []string, historical map[string]string, merge bool, reason, takeoverReason, takeoverAt string, clearPending bool) error {
 	shipment := lease.ShipmentID
 	leaf := taskAdmissionLeaf(shipment)
 	prior, err := readTaskAdmission(root, leaf)
@@ -220,7 +296,46 @@ func writeTaskAdmissionWithApproval(root *os.Root, lease *Lease, admitted []stri
 	if err := writeRootedFile(root, leaf, append(raw, '\n'), 0o600); err != nil {
 		return err
 	}
-	if err := root.Remove(taskAdmissionPendingLeaf(shipment)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	if clearPending {
+		if err := root.Remove(taskAdmissionPendingLeaf(shipment)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+	}
+	return nil
+}
+
+func commitStageTakeover(root *os.Root, lease *Lease, base string) error {
+	pending, err := readPendingTaskAdmission(root, lease.ShipmentID)
+	if err != nil {
+		return err
+	}
+	if err := requirePendingTakeover(pending, lease, base); err != nil {
+		return err
+	}
+	leaf := taskAdmissionLeaf(lease.ShipmentID)
+	prior, err := readRootFile(root, leaf, maxLeaseBytes)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if err := writeTaskAdmissionWithApproval(root, lease, pending.Admitted, pending.Historical, false, "", pending.TakeoverReason, pending.TakeoverAtUTC, false); err != nil {
+		return fmt.Errorf("write takeover intake snapshot: %w", err)
+	}
+	if err := writeLease(root, lease); err != nil {
+		var rollbackErr error
+		if prior != nil {
+			rollbackErr = writeRootedFile(root, leaf, prior, 0o600)
+		} else {
+			rollbackErr = root.Remove(leaf)
+			if errors.Is(rollbackErr, fs.ErrNotExist) {
+				rollbackErr = nil
+			}
+		}
+		if rollbackErr != nil {
+			return errors.Join(err, fmt.Errorf("restore takeover intake snapshot: %w", rollbackErr))
+		}
+		return err
+	}
+	if err := root.Remove(taskAdmissionPendingLeaf(lease.ShipmentID)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
 	return nil
@@ -295,6 +410,27 @@ func RecordedShipAdmission(ctx context.Context, workspace, shipment string) (str
 	}
 	_, err = ReadTaskAdmission(ctx, workspace, shipment, lease.SessionID)
 	return lease.SessionID, true, err
+}
+
+// ClosedSplitShipLease resolves an already-released split Ship lease for legacy retries.
+func ClosedSplitShipLease(ctx context.Context, workspace, shipment, sessionID, merge string) (*Lease, bool, error) {
+	lease, err := Status(ctx, workspace, shipment)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	if lease.Role != RoleShip || lease.Status != StatusClosed || lease.PRMode != "split" {
+		return nil, false, nil
+	}
+	if sessionID != "" && lease.SessionID != sessionID {
+		return nil, false, leaseInput(SessionMismatch, "closed split Ship lease is owned by another session", nil)
+	}
+	if !sha40Pattern.MatchString(lease.MergeSHA) || merge != "" && !strings.EqualFold(lease.MergeSHA, merge) {
+		return nil, false, leaseInput(SessionMismatch, "closed split Ship lease does not match the recorded merge proof", nil)
+	}
+	return lease, true, nil
 }
 
 func readTaskAdmission(root *os.Root, leaf string) (*TaskAdmission, error) {

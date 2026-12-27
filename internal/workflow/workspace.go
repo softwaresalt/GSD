@@ -64,7 +64,11 @@ func verifyWorkflowSession(ctx context.Context, workspace, shipmentID, supplied 
 }
 
 func verifyCloseBundleWorkflowSession(ctx context.Context, workspace, shipmentID, supplied, closureMode, mergeSHA string) error {
-	err := verifyWorkflowSession(ctx, workspace, shipmentID, supplied)
+	supplied, _, err := resolveCloseBundleSession(ctx, workspace, shipmentID, supplied, closureMode, mergeSHA)
+	if err != nil {
+		return err
+	}
+	err = verifyWorkflowSession(ctx, workspace, shipmentID, supplied)
 	if err == nil || closureMode == "in_branch" {
 		return err
 	}
@@ -83,6 +87,39 @@ func verifyCloseBundleWorkflowSession(ctx context.Context, workspace, shipmentID
 		return err
 	}
 	return nil
+}
+
+func resolveCloseBundleSession(ctx context.Context, workspace, shipmentID, supplied, closureMode, merge string) (string, string, error) {
+	sessionID := workflowEffectiveSessionID(supplied)
+	enforced, err := SessionEnforcement(workspace)
+	if err != nil || enforced {
+		return sessionID, merge, err
+	}
+	if closureMode != "in_branch" {
+		lease, found, err := session.ClosedSplitShipLease(ctx, workspace, shipmentID, sessionID, merge)
+		if err != nil {
+			return sessionID, merge, err
+		}
+		if found {
+			if sessionID == "" {
+				sessionID = lease.SessionID
+			}
+			if merge == "" {
+				merge = lease.MergeSHA
+			}
+			return sessionID, merge, nil
+		}
+	}
+	if sessionID == "" {
+		recorded, found, err := session.RecordedShipAdmission(ctx, workspace, shipmentID)
+		if err != nil {
+			return sessionID, merge, err
+		}
+		if found {
+			sessionID = recorded
+		}
+	}
+	return sessionID, merge, nil
 }
 
 func workflowEffectiveSessionID(supplied string) string {

@@ -40,9 +40,13 @@ These commands accept `--workspace PATH` and either `--json` or
 
 Stage verify, Ship start, and Ship verify accept `--base REF` (default
 `main`). Ship commands accept `--session-id ID`; otherwise they use
-`GSD_SESSION_ID` or `ship:<shipment-id>`. Legacy `gate`, `workflow`, `session`,
-and `shipment` commands remain available; direct `session acquire` supports
-Stage only. Ship acquisition must use `gsd ship start` for File Budget admission.
+`GSD_SESSION_ID` or `ship:<shipment-id>`. When session enforcement is disabled,
+shipment-wide verify and close also use an active recorded Ship session when
+neither is supplied; an explicit flag or environment value is never replaced.
+Legacy split close can reuse a released Ship session and its matching merge
+proof when neither is supplied. Legacy `gate`, `workflow`, `session`, and
+`shipment` commands remain available; direct `session acquire` supports Stage
+only. Ship acquisition must use `gsd ship start` for File Budget admission.
 `ship start` binds the lease to its parent process by default. When an
 automation launches a fresh shell on each call, pass `--owner-pid PID` to name
 the same long-lived local owner. A dead owner still requires checkpoint recovery.
@@ -54,8 +58,10 @@ approval. It strictly admits every member, including completed/archive records,
 and records the snapshot without replacing the lease. Invalid members halt for
 Stage repair; no state is deleted or reconstructed from current statuses. The
 operator reason and UTC timestamp are retained with the snapshot. An existing
-Stage-owned lease can be explicitly transferred to Ship by the same owner with
-`--takeover-stage --operator-reason "approved Stage handoff"`.
+Stage-owned lease can be explicitly transferred to Ship by the same owner
+(session ID, PID, and host) only while it is active and executing; finalized
+leases are refused. Use `--takeover-stage --operator-reason "approved Stage
+handoff"`; the approval and intake snapshot are recorded with the role transfer.
 
 ### File Budget Admission
 

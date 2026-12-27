@@ -2121,6 +2121,43 @@ func TestCloseBundleSessionVerificationAllowsMatchingClosedSplitLease(t *testing
 	if err := verifyCloseBundleWorkflowSession(context.Background(), workspace, lease.ShipmentID, "", "", mergeSHA); err != nil {
 		t.Fatalf("closed split lease blocked legacy non-enforced retry without a session ID: %v", err)
 	}
+	installWorkflowBacklogitConfig(t, workspace)
+	originalRun := runCloseBundleFunc
+	originalResolve := shipmentclose.ResolveBacklogitBinaryFunc
+	called := 0
+	runCloseBundleFunc = func(ctx context.Context, opts shipmentclose.CloseBundleOptions) shipmentclose.CloseBundleResult {
+		called++
+		if opts.MergeSHA != mergeSHA || opts.SessionTransitionFunc == nil {
+			t.Fatalf("closed split retry lost merge proof or transition: %+v", opts)
+		}
+		if err := opts.SessionTransitionFunc(ctx); err != nil {
+			t.Fatalf("closed split retry transition: %v", err)
+		}
+		return shipmentclose.CloseBundleResult{ExitCode: 0}
+	}
+	shipmentclose.ResolveBacklogitBinaryFunc = func(string) (shipmentclose.ResolvedBinary, error) {
+		return shipmentclose.ResolvedBinary{Path: "backlogit", SHA256: strings.Repeat("a", 64)}, nil
+	}
+	t.Cleanup(func() {
+		runCloseBundleFunc = originalRun
+		shipmentclose.ResolveBacklogitBinaryFunc = originalResolve
+	})
+	for _, extra := range [][]string{{"--merge-sha", mergeSHA}, {}} {
+		var stdout, stderr strings.Builder
+		args := []string{"--workspace", workspace, "--shipment", lease.ShipmentID, "--feature", "242-F", "--json"}
+		rc := RunCloseBundle(append(args, extra...), &stdout, &stderr)
+		if rc != 0 {
+			t.Fatalf("legacy retry %v: %d %s %s", extra, rc, &stdout, &stderr)
+		}
+	}
+	if called != 2 {
+		t.Fatalf("legacy retry transitions: %d", called)
+	}
+	var stdout, stderr strings.Builder
+	rc := RunCloseBundle([]string{"--workspace", workspace, "--shipment", lease.ShipmentID, "--feature", "242-F", "--session-id", "wrong", "--merge-sha", mergeSHA, "--json"}, &stdout, &stderr)
+	if rc != 2 || called != 2 || !strings.Contains(stderr.String(), "SESSION_MISMATCH") {
+		t.Fatalf("explicit mismatch reached archive: %d %s %s", rc, &stdout, &stderr)
+	}
 }
 
 func TestCloseBundleResolvesFeatureFromManifest(t *testing.T) {

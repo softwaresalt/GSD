@@ -327,19 +327,25 @@ func Acquire(ctx context.Context, workspaceRoot string, options AcquireOptions) 
 					if existing.Status != StatusActive || existing.Phase != PhaseExecuting {
 						return nil, leaseInput(SessionMismatch, "Stage lease must be active and executing for Ship takeover", nil)
 					}
+					base := options.BaseSHA
+					if base == "" {
+						base = existing.BaseSHA
+					}
 					existing.Role = RoleShip
 					existing.PRMode = options.PRMode
 					existing.Phase = PhaseExecuting
 					if options.BaseSHA != "" {
 						existing.BaseSHA = options.BaseSHA
 					}
-					existing.AnchorSHA = options.AnchorSHA
+					if options.AnchorSHA != "" {
+						existing.AnchorSHA = options.AnchorSHA
+					}
 					existing.MergeSHA = ""
 					existing.InBranchClosedAtUTC = ""
 					existing.BriefEmitted = false
 					existing.BriefTokens = 0
 					existing.UpdatedAtUTC = utcNow()
-					if err := writeLease(root, existing); err != nil {
+					if err := commitStageTakeover(root, existing, base); err != nil {
 						return nil, err
 					}
 					return existing, nil

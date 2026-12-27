@@ -329,6 +329,30 @@ func TestTaskFinishRecordedIntakeEnforcesBudgetWithoutSessionConfig(t *testing.T
 	}
 }
 
+func TestTaskFinishClosedShipLeaseDoesNotBypassAdmission(t *testing.T) {
+	root := budgetShipFixture(t)
+	budgetShipTask(t, root, "active", "## File Budget\n- `value.go`\n")
+	mustReviewWorkflowGit(t, root, "add", ".backlogit/queue/9.001-T.md")
+	mustReviewWorkflowGit(t, root, "commit", "-qm", "admitted task")
+	budgetShipLease(t, root, "main", "9.001-T")
+	lease, err := session.Status(t.Context(), root, "9-S")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease.Status, lease.ClosedAtUTC = session.StatusClosed, "2026-12-01T00:00:00Z"
+	raw, err := json.Marshal(lease)
+	if err != nil {
+		t.Fatal(err)
+	}
+	holdWriteFile(t, root, ".gsd/runtime/sessions/9-S.json", string(raw))
+	budgetShipTask(t, root, "active", "## File Budget\n- `other.go`\n")
+	var out, diagnostics bytes.Buffer
+	rc := Run([]string{"workflow", "task-finish", "--shipment", "9-S", "--task", "9.001-T", "--workspace", root, "--json"}, &out, &diagnostics)
+	if rc == 0 || !strings.Contains(out.String()+diagnostics.String(), "SESSION_MISMATCH") {
+		t.Fatalf("closed Ship lease bypassed task admission: %d %s %s", rc, &out, &diagnostics)
+	}
+}
+
 func TestShipStartActiveWithoutLeaseStrictlyAdmitsCompletedMembers(t *testing.T) {
 	root := budgetShipFixture(t)
 	budgetShipTask(t, root, "done", "## File Budget\n```\n- `value.go`\n```\n")
@@ -584,6 +608,38 @@ func TestShipShipmentCommandsResolveOmittedRecordedSessionID(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestShipCloseSplitRetryUsesReleasedCustomSessionAndProof(t *testing.T) {
+	root := budgetShipFixture(t)
+	holdWriteFile(t, root, ".gsd/config.yaml", "schema_version: '1.5.0'\nworkflow:\n  pr_mode: split\n  enforce_session_per_shipment: false\n")
+	holdWriteFile(t, root, ".gsd/backlog-registry.yaml", "tool_name: backlogit\ncli:\n  binary: .bin/backlogit-test\n")
+	holdWriteFile(t, root, ".bin/backlogit-test", "not executed by this dry-run")
+	holdWriteFile(t, root, ".backlogit/queue/9-F.md", "---\nid: 9-F\nartifact_type: feature\nstatus: queued\n---\n")
+	holdWriteFile(t, root, ".backlogit/queue/9-S.md", "---\nid: 9-S\nartifact_type: shipment\nstatus: active\ncustom_fields:\n  implementation_branch: feat/nine\n  items: [9-F, 9.001-T]\n---\n")
+	head := mustReviewWorkflowGit(t, root, "rev-parse", "HEAD")
+	lease, err := session.Acquire(t.Context(), root, session.AcquireOptions{ShipmentID: "9-S", SessionID: "custom-released", Role: session.RoleShip, PRMode: "split", PID: os.Getpid()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease.Status, lease.ClosedAtUTC, lease.MergeSHA = session.StatusClosed, "2026-12-01T00:00:00Z", head
+	raw, err := json.Marshal(lease)
+	if err != nil {
+		t.Fatal(err)
+	}
+	holdWriteFile(t, root, ".gsd/runtime/sessions/9-S.json", string(raw))
+	var out, diagnostics bytes.Buffer
+	rc := Run([]string{"ship", "close", "9-S", "--dry-run", "--workspace", root, "--json"}, &out, &diagnostics)
+	if !strings.Contains(out.String(), `"name": "close_bundle"`) || strings.Contains(out.String()+diagnostics.String(), "requires --merge-sha") ||
+		strings.Contains(out.String()+diagnostics.String(), "SESSION_MISMATCH") {
+		t.Fatalf("released split retry did not forward recorded proof: %d %s %s", rc, &out, &diagnostics)
+	}
+	out.Reset()
+	diagnostics.Reset()
+	rc = Run([]string{"ship", "close", "9-S", "--dry-run", "--session-id", "wrong", "--merge-sha", head, "--workspace", root, "--json"}, &out, &diagnostics)
+	if rc != 1 || !strings.Contains(out.String()+diagnostics.String(), "SESSION_MISMATCH") {
+		t.Fatalf("released split retry replaced explicit wrong session: %d %s %s", rc, &out, &diagnostics)
 	}
 }
 

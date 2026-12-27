@@ -90,6 +90,20 @@ func RunTaskFinish(args []string, stdout, stderr io.Writer) (exitCode int) {
 				return 2
 			}
 			enforced = true
+		} else {
+			lease, statusErr := session.Status(ctx, opts.workspace, opts.shipment)
+			if statusErr == nil && lease.Role == session.RoleShip && lease.Status == session.StatusClosed {
+				_, err := session.ReadTaskAdmission(ctx, opts.workspace, opts.shipment, lease.SessionID)
+				if err == nil {
+					err = errors.New("closed Ship lease cannot authorize task-finish")
+				}
+				writeln(stderr, err.Error())
+				return 2
+			}
+			if statusErr != nil && !errors.Is(statusErr, os.ErrNotExist) {
+				writeln(stderr, statusErr.Error())
+				return 2
+			}
 		}
 	}
 	if enforced {

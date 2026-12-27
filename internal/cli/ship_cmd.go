@@ -591,8 +591,51 @@ func shipClose(ctx context.Context, workspace, shipment, sessionID string, flags
 		return
 	}
 	dryRun := flags.bools["--dry-run"]
-	args := []string{"--workspace", workspace, "--shipment", shipment, "--feature", feature, "--session-id", sessionID, "--json"}
 	merge, anchor := flags.values["--merge-sha"], flags.values["--anchor-sha"]
+	if mode == "combined" && merge != "" {
+		report.check("close_proof", nil, errors.New("combined mode closes in-branch; use --anchor-sha instead of --merge-sha"))
+		return
+	}
+	if mode == "split" {
+		enforced, err := workflow.SessionEnforcement(workspace)
+		if !report.check("session_lease", nil, err) {
+			return
+		}
+		if !enforced {
+			supplied := ""
+			if flags.values["--session-id"] != "" || strings.TrimSpace(os.Getenv("GSD_SESSION_ID")) != "" {
+				supplied = sessionID
+			}
+			lease, found, err := session.ClosedSplitShipLease(ctx, workspace, shipment, supplied, merge)
+			if err != nil {
+				report.check("session_lease", nil, err)
+				return
+			}
+			if found {
+				if supplied == "" {
+					sessionID = lease.SessionID
+				}
+				if merge == "" {
+					merge = lease.MergeSHA
+				}
+			}
+		}
+	}
+	if merge == "" || anchor == "" {
+		lease, err := session.Status(ctx, workspace, shipment)
+		if err == nil && lease.SessionID == sessionID {
+			if mode == "split" && merge == "" {
+				merge = lease.MergeSHA
+			}
+			if anchor == "" {
+				anchor = lease.AnchorSHA
+			}
+		} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+			report.check("session_lease", nil, err)
+			return
+		}
+	}
+	args := []string{"--workspace", workspace, "--shipment", shipment, "--feature", feature, "--session-id", sessionID, "--json"}
 	if dryRun {
 		args = append(args, "--dry-run")
 	}
@@ -608,24 +651,6 @@ func shipClose(ctx context.Context, workspace, shipment, sessionID string, flags
 	for _, name := range []string{"--message", "--author"} {
 		if value := flags.values[name]; value != "" {
 			args = append(args, name, value)
-		}
-	}
-	if mode == "combined" && merge != "" {
-		report.check("close_proof", nil, errors.New("combined mode closes in-branch; use --anchor-sha instead of --merge-sha"))
-		return
-	}
-	if merge == "" || anchor == "" {
-		lease, err := session.Status(ctx, workspace, shipment)
-		if err == nil && lease.SessionID == sessionID {
-			if mode == "split" && merge == "" {
-				merge = lease.MergeSHA
-			}
-			if anchor == "" {
-				anchor = lease.AnchorSHA
-			}
-		} else if err != nil && !errors.Is(err, os.ErrNotExist) {
-			report.check("session_lease", nil, err)
-			return
 		}
 	}
 	switch {

@@ -121,7 +121,13 @@ func runCloseBundleCommand(args []string, local bool, stdout, stderr io.Writer) 
 	closureMode := ""
 	if flags["--in-branch"] {
 		closureMode = "in_branch"
-	} else if mergeSHA == "" && !flags["--dry-run"] {
+	}
+	effectiveSessionID, mergeSHA, err = resolveCloseBundleSession(ctx, workspace, shipmentID, effectiveSessionID, closureMode, mergeSHA)
+	if err != nil {
+		writef(stderr, "session verification: %v\n", err)
+		return 2
+	}
+	if closureMode != "in_branch" && mergeSHA == "" && !flags["--dry-run"] {
 		writeln(stderr, "split close-bundle requires --merge-sha merge proof")
 		return 2
 	}
