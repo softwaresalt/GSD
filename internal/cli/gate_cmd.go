@@ -1254,10 +1254,15 @@ func runGatePipelineTopology(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	var modeErr error
+	modeToken := gates.TokenWorkflowPRModeInvalid
 	if shipment != "" {
 		_, recorded, err := session.ResolveShipmentPRMode(context.Background(), workspace, shipment, prModeOverride)
 		if err != nil {
 			modeErr = err
+			var leaseErr *session.LeaseError
+			if errors.As(err, &leaseErr) {
+				modeToken = string(leaseErr.Code)
+			}
 		}
 		if prModeOverride == "" {
 			prModeOverride = recorded
@@ -1300,7 +1305,7 @@ func runGatePipelineTopology(args []string, stdout, stderr io.Writer) int {
 	claimNotObserved := shipmentChecks[0].Status == "retry_required" && shipmentChecks[0].Token == gates.TokenClaimNotObserved
 	sessionBlocked := false
 	if modeErr != nil {
-		appendCheck(gates.TopologyCheck{Name: "pr_mode", Status: "blocked", Token: gates.TokenWorkflowPRModeInvalid, Message: modeErr.Error()})
+		appendCheck(gates.TopologyCheck{Name: "pr_mode", Status: "blocked", Token: modeToken, Message: modeErr.Error()})
 	}
 	for _, check := range shipmentChecks[:3] {
 		appendCheck(check)
@@ -1420,7 +1425,7 @@ func runGatePipelineTopology(args []string, stdout, stderr io.Writer) int {
 		primary = blocking[0]
 		invalidMode := modeErr != nil
 		for _, b := range blocking {
-			if b.token == gates.TokenStashHoldScanUnavailable && primary.token != gates.TokenWorkflowPRModeInvalid {
+			if b.token == gates.TokenStashHoldScanUnavailable && primary.token != gates.TokenWorkflowPRModeInvalid && primary.token != modeToken {
 				primary = b
 			}
 			if b.token == gates.TokenWorkflowPRModeInvalid {
@@ -1452,7 +1457,7 @@ func runGatePipelineTopology(args []string, stdout, stderr io.Writer) int {
 		} else {
 			if force {
 				if invalidMode {
-					writef(stderr, "--force cannot override %s; the BLOCK stands\n", gates.TokenWorkflowPRModeInvalid)
+					writef(stderr, "--force cannot override %s; the BLOCK stands\n", modeToken)
 				} else if sessionBlocked {
 					writeln(stderr, "--force cannot override the session lease check; the BLOCK stands")
 				} else {

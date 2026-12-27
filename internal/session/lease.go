@@ -322,6 +322,11 @@ func Acquire(ctx context.Context, workspaceRoot string, options AcquireOptions) 
 		}
 		existing, found := findLease(leases, options.ShipmentID)
 		if found {
+			if modeSupplied && existing.PRMode != "" {
+				if _, _, err := ResolveLeasePRMode(canonical, existing, options.PRMode); err != nil {
+					return nil, leaseInput(SessionInvalidInput, "invalid lease PR mode", err)
+				}
+			}
 			if existing.Role != options.Role {
 				if options.AllowStageTransition && existing.Role == RoleStage && options.Role == RoleShip &&
 					existing.SessionID == options.SessionID && existing.PID == pid && strings.EqualFold(existing.Host, host) {
@@ -465,9 +470,7 @@ func Resume(ctx context.Context, workspaceRoot string, options ResumeOptions) (*
 		lease.BriefEmitted = false
 		lease.BriefSkippedOnResume = true
 		lease.Usage = SessionUsage{EvidenceClass: EvidenceUnavailable}
-		if options.PRMode != "" {
-			lease.PRMode = mode
-		}
+		lease.PRMode = mode
 		if err := writeLease(root, lease); err != nil {
 			return nil, err
 		}

@@ -134,6 +134,10 @@ func runCloseBundleCommand(args []string, local bool, stdout, stderr io.Writer) 
 		writeln(stderr, "split PR mode cannot use --in-branch; supply --merge-sha instead")
 		return 2
 	}
+	if closureMode != "in_branch" && prMode == "combined" && mergeSHA != "" {
+		writeln(stderr, "combined mode closes in-branch; use --anchor-sha instead of --merge-sha")
+		return 2
+	}
 	effectiveSessionID, mergeSHA, err = resolveCloseBundleSession(ctx, workspace, shipmentID, effectiveSessionID, closureMode, mergeSHA)
 	if err != nil {
 		writef(stderr, "session verification: %v\n", err)

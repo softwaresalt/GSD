@@ -638,6 +638,16 @@ func TestAgentPipelineTopologyModeLookupDoesNotCreateSessionState(t *testing.T) 
 	}
 }
 
+func TestAgentPipelineTopologyPreservesLeaseFailureToken(t *testing.T) {
+	root := budgetShipFixture(t)
+	holdWriteFile(t, root, ".gsd/runtime/sessions/9-S.json", "{invalid")
+	var out, diagnostics bytes.Buffer
+	rc := Run([]string{"gate", "pipeline-topology", "--mode", "agent", "--phase", "pre_claim", "--shipment", "9-S", "--workspace", root, "--json"}, &out, &diagnostics)
+	if rc != 1 || !strings.Contains(out.String()+diagnostics.String(), "SESSION_PERSISTENCE_FAILURE") || strings.Contains(out.String(), "WORKFLOW_PR_MODE_INVALID") {
+		t.Fatalf("lease failure was mislabeled: %d %s %s", rc, &out, &diagnostics)
+	}
+}
+
 func TestShipStartRejectsFinalizedStageLeaseBeforePendingTakeover(t *testing.T) {
 	for _, phase := range []string{"in_branch_closed", "closed"} {
 		t.Run(phase, func(t *testing.T) {

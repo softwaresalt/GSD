@@ -198,6 +198,46 @@ func TestResumePreservesRecordedPRModeAndRejectsConflictsBeforeMutation(t *testi
 	}
 }
 
+func TestResumePersistsEffectiveModeForLegacyLease(t *testing.T) {
+	ws := sessionWorkspace(t)
+	lease, err := Acquire(context.Background(), ws, AcquireOptions{ShipmentID: "242-S", SessionID: "old", Role: RoleShip, PID: os.Getpid()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease.PRMode = ""
+	_, err = withSessionRoot(context.Background(), ws, func(root *os.Root, _ string) (bool, error) {
+		return true, writeLease(root, lease)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeValidCheckpoint(t, ws, "resume.json", "old", "242-S", RoleShip)
+	resumed, err := Resume(context.Background(), ws, ResumeOptions{ShipmentID: "242-S", SessionID: "new", Role: RoleShip, PID: os.Getpid(), Checkpoint: "resume.json"})
+	if err != nil || resumed.PRMode != "combined" {
+		t.Fatalf("legacy resume did not persist effective mode: %+v %v", resumed, err)
+	}
+	if _, err := Release(context.Background(), ws, ReleaseOptions{ShipmentID: "242-S", SessionID: "new"}); err == nil || !errors.Is(err, SessionReleasePreMerge) {
+		t.Fatalf("legacy resumed lease released without proof: %v", err)
+	}
+}
+
+func TestAcquireRejectsRecordedModeConflictOnRetryAndTakeover(t *testing.T) {
+	ws := sessionWorkspace(t)
+	if _, err := Acquire(context.Background(), ws, AcquireOptions{ShipmentID: "242-S", SessionID: "old", Role: RoleStage, PRMode: "split", PID: os.Getpid()}); err != nil {
+		t.Fatal(err)
+	}
+	for _, role := range []SessionRole{RoleStage, RoleShip} {
+		_, err := Acquire(context.Background(), ws, AcquireOptions{ShipmentID: "242-S", SessionID: "old", Role: role, PRMode: "combined", PID: os.Getpid(), AllowStageTransition: role == RoleShip})
+		if err == nil || !strings.Contains(err.Error(), "WORKFLOW_PR_MODE_INVALID") {
+			t.Fatalf("%s acquisition overwrote recorded mode: %v", role, err)
+		}
+	}
+	lease, err := Status(context.Background(), ws, "242-S")
+	if err != nil || lease.Role != RoleStage || lease.PRMode != "split" {
+		t.Fatalf("refused acquisition changed lease: %+v %v", lease, err)
+	}
+}
+
 func TestScanArchiveBlockingModesAndSessionAttestation(t *testing.T) {
 	const marker = "245.010-T:TestScanArchiveBlockingModesAndSessionAttestation"
 	newResumeWorkspace := func(t *testing.T) (string, *Lease) {

@@ -2137,6 +2137,26 @@ func TestCloseBundleDryRunDoesNotCreateSessionState(t *testing.T) {
 	}
 }
 
+func TestCloseBundleRejectsMergeProofForRecordedCombinedLease(t *testing.T) {
+	workspace := t.TempDir()
+	installWorkflowBacklogitConfig(t, workspace)
+	if _, err := session.Acquire(t.Context(), workspace, session.AcquireOptions{ShipmentID: "249-S", SessionID: "ship", Role: session.RoleShip, PRMode: "combined", PID: os.Getpid()}); err != nil {
+		t.Fatal(err)
+	}
+	originalRun := runCloseBundleFunc
+	called := false
+	runCloseBundleFunc = func(context.Context, shipmentclose.CloseBundleOptions) shipmentclose.CloseBundleResult {
+		called = true
+		return shipmentclose.CloseBundleResult{ExitCode: 0}
+	}
+	t.Cleanup(func() { runCloseBundleFunc = originalRun })
+	var stdout, stderr strings.Builder
+	rc := RunCloseBundle([]string{"--workspace", workspace, "--shipment", "249-S", "--feature", "242-F", "--merge-sha", strings.Repeat("a", 40), "--dry-run", "--json"}, &stdout, &stderr)
+	if rc != 2 || called || !strings.Contains(stderr.String(), "combined mode closes in-branch") {
+		t.Fatalf("native combined close accepted merge proof: %d called=%t %s %s", rc, called, &stdout, &stderr)
+	}
+}
+
 func TestCloseBundleSessionVerificationAllowsMatchingClosedSplitLease(t *testing.T) {
 	workspace := t.TempDir()
 	mustWorkflowGit(t, workspace, "init", "-b", "main")
