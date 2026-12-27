@@ -28,6 +28,8 @@ type TaskAdmission struct {
 	BaseSHA               string            `json:"base_sha,omitempty"`
 	AdmittedTaskIDs       []string          `json:"admitted_task_ids"`
 	HistoricalTaskDigests map[string]string `json:"historical_task_digests"`
+	MigrationReason       string            `json:"migration_reason,omitempty"`
+	MigrationAtUTC        string            `json:"migration_at_utc,omitempty"`
 }
 
 type pendingTaskAdmission struct {
@@ -81,7 +83,7 @@ func RecoverTaskAdmission(ctx context.Context, workspace, shipment, sessionID st
 		if lease.PID != pid || !strings.EqualFold(lease.Host, shipmentclose.CurrentHost()) || !pendingMatchesLease(pending, lease) {
 			return false, errors.New("pending intake does not match the existing lease owner or base")
 		}
-		if err := writeTaskAdmission(root, lease, pending.Admitted, pending.Historical, false); err != nil {
+		if err := writeTaskAdmission(root, lease, pending.Admitted, pending.Historical, false, ""); err != nil {
 			return false, err
 		}
 		return true, nil
@@ -112,12 +114,27 @@ func RecordTaskAdmission(ctx context.Context, workspace, shipment, sessionID str
 		if err != nil {
 			return false, err
 		}
-		return true, writeTaskAdmission(root, lease, admitted, historical, merge)
+		return true, writeTaskAdmission(root, lease, admitted, historical, merge, "")
 	})
 	return err
 }
 
-func writeTaskAdmission(root *os.Root, lease *Lease, admitted []string, historical map[string]string, merge bool) error {
+// RecordTaskAdmissionMigration records the operator-approved strict migration.
+func RecordTaskAdmissionMigration(ctx context.Context, workspace, shipment, sessionID string, admitted []string, reason string) error {
+	if strings.TrimSpace(reason) == "" {
+		return errors.New("migration operator reason is required")
+	}
+	_, err := withSessionRoot(ctx, workspace, func(root *os.Root, _ string) (bool, error) {
+		lease, err := verifiedLease(root, shipment, sessionID)
+		if err != nil {
+			return false, err
+		}
+		return true, writeTaskAdmission(root, lease, admitted, nil, false, reason)
+	})
+	return err
+}
+
+func writeTaskAdmission(root *os.Root, lease *Lease, admitted []string, historical map[string]string, merge bool, reason string) error {
 	shipment := lease.ShipmentID
 	leaf := taskAdmissionLeaf(shipment)
 	prior, err := readTaskAdmission(root, leaf)
@@ -134,6 +151,7 @@ func writeTaskAdmission(root *os.Root, lease *Lease, admitted []string, historic
 		AdmittedTaskIDs: []string{}, HistoricalTaskDigests: map[string]string{}}
 	if prior != nil {
 		current.AdmittedTaskIDs = append(current.AdmittedTaskIDs, prior.AdmittedTaskIDs...)
+		current.MigrationReason, current.MigrationAtUTC = prior.MigrationReason, prior.MigrationAtUTC
 		for id, digest := range prior.HistoricalTaskDigests {
 			current.HistoricalTaskDigests[id] = digest
 		}
@@ -148,6 +166,9 @@ func writeTaskAdmission(root *os.Root, lease *Lease, admitted []string, historic
 	current.AdmittedTaskIDs = slices.Compact(current.AdmittedTaskIDs)
 	for _, id := range current.AdmittedTaskIDs {
 		delete(current.HistoricalTaskDigests, id)
+	}
+	if reason != "" {
+		current.MigrationReason, current.MigrationAtUTC = reason, utcNow()
 	}
 	raw, err := json.Marshal(current)
 	if err != nil {

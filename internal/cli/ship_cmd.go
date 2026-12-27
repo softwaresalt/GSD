@@ -29,7 +29,7 @@ import (
 
 const shipUsage = `Usage:
   gsd ship start SHIPMENT [--session-id ID] [--owner-pid PID]
-                         [--migrate-admission --operator-reason REASON]
+                         [--migrate-admission|--takeover-stage --operator-reason REASON]
   gsd ship verify --shipment ID [--task ID | --linux-ci] [--session-id ID]
   gsd ship close SHIPMENT [--feature ID] [--dry-run] [--session-id ID]
                          [--merge-sha COMMIT | --anchor-sha COMMIT]
@@ -62,6 +62,7 @@ func runShip(args []string, stdout, stderr io.Writer) int {
 			values["--owner-pid"] = true
 			values["--operator-reason"] = true
 			bools["--migrate-admission"] = true
+			bools["--takeover-stage"] = true
 		} else {
 			values["--feature"], values["--merge-sha"], values["--anchor-sha"] = true, true, true
 			values["--operator-reason"] = true
@@ -84,9 +85,9 @@ func runShip(args []string, stdout, stderr io.Writer) int {
 		writeln(stderr, err)
 		return 2
 	}
-	if sub == "start" && ((flags.bools["--migrate-admission"] && strings.TrimSpace(flags.values["--operator-reason"]) == "") ||
-		(!flags.bools["--migrate-admission"] && flags.values["--operator-reason"] != "")) {
-		writeln(stderr, "--migrate-admission requires --operator-reason; --operator-reason requires --migrate-admission")
+	if sub == "start" && (((flags.bools["--migrate-admission"] || flags.bools["--takeover-stage"]) && strings.TrimSpace(flags.values["--operator-reason"]) == "") ||
+		(!flags.bools["--migrate-admission"] && !flags.bools["--takeover-stage"] && flags.values["--operator-reason"] != "")) {
+		writeln(stderr, "--migrate-admission or --takeover-stage requires --operator-reason; --operator-reason requires one of them")
 		return 2
 	}
 	if sub == "verify" {
@@ -119,7 +120,7 @@ func runShip(args []string, stdout, stderr io.Writer) int {
 			writeln(stderr, "ship start needs a durable owner PID greater than 1")
 			return 2
 		}
-		shipStart(ctx, workspace, shipment, sessionID, lifecycleBase(flags), pid, flags.bools["--migrate-admission"], &report)
+		shipStart(ctx, workspace, shipment, sessionID, lifecycleBase(flags), pid, flags.bools["--migrate-admission"], flags.bools["--takeover-stage"], flags.values["--operator-reason"], &report)
 	case "verify":
 		shipVerify(ctx, workspace, shipment, sessionID, lifecycleBase(flags), flags.values["--task"], flags.bools["--linux-ci"], &report)
 	case "close":
@@ -153,7 +154,7 @@ func shipSessionID(shipment, supplied string) string {
 	return "ship:" + shipment
 }
 
-func shipStart(ctx context.Context, workspace, shipment, sessionID, base string, ownerPID int, migrate bool, report *lifecycleReport) {
+func shipStart(ctx context.Context, workspace, shipment, sessionID, base string, ownerPID int, migrate, takeover bool, reason string, report *lifecycleReport) {
 	dir, err := safefs.ResolveContainedPath(workspace, filepath.Join(".gsd", "runtime"))
 	if !report.check("start_lock_directory", nil, err) {
 		return
@@ -250,15 +251,17 @@ func shipStart(ctx context.Context, workspace, shipment, sessionID, base string,
 	existing, existingErr := session.Status(ctx, workspace, shipment)
 	if existingErr == nil {
 		if existing.Role != session.RoleShip {
-			report.check("session_lease", nil, errors.New("ship execution requires a Ship-owned lease"))
-			return
+			if !takeover || existing.Role != session.RoleStage {
+				report.check("session_lease", nil, errors.New("ship execution requires a Ship-owned lease"))
+				return
+			}
 		}
 		snapshot, snapshotErr := session.ReadTaskAdmission(ctx, workspace, shipment, existing.SessionID)
 		if migrate && snapshot != nil && snapshotErr == nil {
 			report.check("file_budget_snapshot", nil, errors.New("--migrate-admission requires an existing lease without a snapshot"))
 			return
 		}
-		if existing.SessionID == sessionID && existing.PID == ownerPID && strings.EqualFold(existing.Host, shipmentclose.CurrentHost()) {
+		if existing.Role == session.RoleShip && existing.SessionID == sessionID && existing.PID == ownerPID && strings.EqualFold(existing.Host, shipmentclose.CurrentHost()) {
 			if snapshotErr != nil || snapshot == nil {
 				recovered := false
 				if snapshotErr == nil && snapshot == nil && !migrate {
@@ -273,10 +276,11 @@ func shipStart(ctx context.Context, workspace, shipment, sessionID, base string,
 						}
 						ids = append(ids, budget.ID)
 					}
-					if err := session.RecordTaskAdmission(ctx, workspace, shipment, sessionID, ids, nil, false); err != nil {
+					if err := session.RecordTaskAdmissionMigration(ctx, workspace, shipment, sessionID, ids, reason); err != nil {
 						report.check("file_budget_migration", nil, err)
 						return
 					}
+					report.check("file_budget_migration", map[string]any{"operator_reason": reason, "admitted_tasks": ids}, nil)
 					recovered = true
 				}
 				if !recovered {
@@ -294,12 +298,16 @@ func shipStart(ctx context.Context, workspace, shipment, sessionID, base string,
 	} else if migrate {
 		report.check("file_budget_migration", nil, errors.New("--migrate-admission requires an existing lease without a snapshot"))
 		return
+	} else if takeover {
+		report.check("session_lease", nil, errors.New("--takeover-stage requires an existing Stage lease"))
+		return
 	} else if err := session.BeginTaskAdmission(ctx, workspace, shipment, sessionID, ownerPID, baseSHA, admitted, historical); err != nil {
 		report.check("file_budget_snapshot", nil, err)
 		return
 	}
 	lease, err := session.Acquire(ctx, workspace, session.AcquireOptions{
 		ShipmentID: shipment, SessionID: sessionID, Role: session.RoleShip, PRMode: mode, BaseSHA: baseSHA, PID: ownerPID,
+		AllowStageTransition: takeover,
 	})
 	if err == nil {
 		if lease.Role != session.RoleShip || lease.Phase != session.PhaseExecuting {

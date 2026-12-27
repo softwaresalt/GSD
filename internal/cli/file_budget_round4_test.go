@@ -98,7 +98,12 @@ func TestShipVerifyCompletedTaskFailsClosedWithoutRecordedBase(t *testing.T) {
 		mustReviewWorkflowGit(t, root, "add", ".backlogit/queue/9.001-T.md")
 		mustReviewWorkflowGit(t, root, "commit", "-qm", "completed task")
 		if lease {
-			budgetShipLease(t, root, "")
+			if err := os.MkdirAll(filepath.Join(root, ".gsd"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := session.Acquire(t.Context(), root, session.AcquireOptions{ShipmentID: "9-S", SessionID: "ship:9-S", Role: session.RoleShip, PID: os.Getpid()}); err != nil {
+				t.Fatal(err)
+			}
 		}
 		var out, diagnostics bytes.Buffer
 		rc := Run([]string{"ship", "verify", "--shipment", "9-S", "--task", "9.001-T", "--workspace", root, "--json"}, &out, &diagnostics)
@@ -409,6 +414,37 @@ func TestShipStartMigratesExistingLeaseOnlyWithExplicitStrictApproval(t *testing
 	snapshot, err := session.ReadTaskAdmission(t.Context(), root, "9-S", "ship:9-S")
 	if err != nil || snapshot == nil || len(snapshot.AdmittedTaskIDs) != 1 || snapshot.AdmittedTaskIDs[0] != "9.001-T" {
 		t.Fatalf("migration snapshot: %+v %v", snapshot, err)
+	}
+	if snapshot.MigrationReason != "approved legacy lease migration" || snapshot.MigrationAtUTC == "" {
+		t.Fatalf("migration approval not recorded: %+v", snapshot)
+	}
+	out.Reset()
+	diagnostics.Reset()
+	if rc := Run([]string{"ship", "verify", "--shipment", "9-S", "--task", "9.001-T", "--workspace", root, "--json"}, &out, &diagnostics); rc != 0 || !strings.Contains(out.String(), `"name": "selective_tests"`) {
+		t.Fatalf("migrated completed task verification: %d %s %s", rc, &out, &diagnostics)
+	}
+}
+
+func TestShipStartCanExplicitlyTakeOverStageLease(t *testing.T) {
+	root := budgetShipFixture(t)
+	budgetShipTask(t, root, "active", "## File Budget\n- `value.go`\n")
+	holdWriteFile(t, root, ".backlogit/queue/9-S.md", "---\nid: 9-S\nartifact_type: shipment\nstatus: active\ncustom_fields:\n  implementation_branch: feat/nine\n  items: [9.001-T]\n---\n")
+	mustReviewWorkflowGit(t, root, "add", ".backlogit/queue")
+	mustReviewWorkflowGit(t, root, "commit", "-qm", "active shipment")
+	if err := os.MkdirAll(filepath.Join(root, ".gsd"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := session.Acquire(t.Context(), root, session.AcquireOptions{ShipmentID: "9-S", SessionID: "ship:9-S", Role: session.RoleStage, PID: os.Getpid()}); err != nil {
+		t.Fatal(err)
+	}
+	var out, diagnostics bytes.Buffer
+	rc := Run([]string{"ship", "start", "9-S", "--owner-pid", strconv.Itoa(os.Getpid()), "--workspace", root, "--takeover-stage", "--operator-reason", "approved Stage handoff", "--json"}, &out, &diagnostics)
+	if rc != 0 {
+		t.Fatalf("explicit Stage takeover: %d %s %s", rc, &out, &diagnostics)
+	}
+	lease, err := session.Status(t.Context(), root, "9-S")
+	if err != nil || lease.Role != session.RoleShip {
+		t.Fatalf("lease role: %+v %v", lease, err)
 	}
 }
 

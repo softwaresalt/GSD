@@ -17,12 +17,9 @@ func AdmitTaskBudget(ctx context.Context, workspace, shipment, sessionID, task s
 	if err != nil || live.Status != "skipped" {
 		return live, err
 	}
-	lease, err := session.VerifyShip(ctx, workspace, shipment, sessionID)
+	_, err = session.VerifyShip(ctx, workspace, shipment, sessionID)
 	if err != nil {
 		return live, fmt.Errorf("recorded intake base/admission unavailable for task %s: %w", task, err)
-	}
-	if lease.BaseSHA == "" {
-		return live, fmt.Errorf("recorded intake base unavailable for task %s: Ship lease has no base SHA", task)
 	}
 	snapshot, err := session.ReadTaskAdmission(ctx, workspace, shipment, sessionID)
 	if err != nil {

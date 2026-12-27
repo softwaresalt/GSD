@@ -198,15 +198,16 @@ type SessionLease = Lease
 
 // AcquireOptions configures a first shipment lease acquisition.
 type AcquireOptions struct {
-	ShipmentID string
-	SessionID  string
-	Role       SessionRole
-	PID        int
-	Host       string
-	PRMode     string
-	BaseSHA    string
-	AnchorSHA  string
-	Brief      BriefOptions
+	ShipmentID           string
+	SessionID            string
+	Role                 SessionRole
+	PID                  int
+	Host                 string
+	PRMode               string
+	BaseSHA              string
+	AnchorSHA            string
+	Brief                BriefOptions
+	AllowStageTransition bool
 }
 
 // ResumeOptions configures one checkpoint-attested takeover attempt.
@@ -321,6 +322,20 @@ func Acquire(ctx context.Context, workspaceRoot string, options AcquireOptions) 
 		existing, found := findLease(leases, options.ShipmentID)
 		if found {
 			if existing.Role != options.Role {
+				if options.AllowStageTransition && existing.Role == RoleStage && options.Role == RoleShip &&
+					existing.SessionID == options.SessionID && existing.PID == pid && strings.EqualFold(existing.Host, host) {
+					existing.Role = RoleShip
+					if existing.Status == StatusClosed {
+						existing.Status = StatusActive
+						existing.Phase = PhaseExecuting
+						existing.ClosedAtUTC = ""
+					}
+					existing.UpdatedAtUTC = utcNow()
+					if err := writeLease(root, existing); err != nil {
+						return nil, err
+					}
+					return existing, nil
+				}
 				return nil, leaseInput(SessionMismatch, "shipment lease role does not match the requested role", nil)
 			}
 			return reacquireExisting(ctx, root, canonical, existing, options.SessionID, pid, host, options.Brief)

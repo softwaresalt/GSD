@@ -87,6 +87,9 @@ func TestFileBudgetSelectedRevisionAndDurableOwnerGuidance(t *testing.T) {
 		if !strings.Contains(text, "classify and publish") || !strings.Contains(text, "then rerun the full pre-claim gate") {
 			t.Errorf("%s must publish carry-forward before requiring full pre-claim", rel)
 		}
+		if !strings.Contains(text, "CARRY_FORWARD_ELIGIBLE") {
+			t.Errorf("%s must require passing carry-forward eligibility before publication", rel)
+		}
 	}
 }
 

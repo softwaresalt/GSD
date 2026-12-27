@@ -52,7 +52,10 @@ use `gsd ship start SHIPMENT --session-id ID --owner-pid PID --migrate-admission
 --operator-reason "approved legacy migration"` only after explicit operator
 approval. It strictly admits every member, including completed/archive records,
 and records the snapshot without replacing the lease. Invalid members halt for
-Stage repair; no state is deleted or reconstructed from current statuses.
+Stage repair; no state is deleted or reconstructed from current statuses. The
+operator reason and UTC timestamp are retained with the snapshot. An existing
+Stage-owned lease can be explicitly transferred to Ship by the same owner with
+`--takeover-stage --operator-reason "approved Stage handoff"`.
 
 ### File Budget Admission
 
