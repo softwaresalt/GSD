@@ -184,6 +184,22 @@ func shipRecordedSessionID(ctx context.Context, workspace, shipment, supplied st
 	return supplied, nil
 }
 
+func shipLeasePRMode(lease *session.Lease) string {
+	if lease == nil || (lease.Role != session.RoleShip && lease.Role != session.RoleStage) {
+		return ""
+	}
+	return lease.PRMode
+}
+
+func shipExistingLease(ctx context.Context, workspace, shipment string) (*session.Lease, error) {
+	if _, err := os.Stat(filepath.Join(workspace, ".gsd")); errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	} else if err != nil {
+		return nil, err
+	}
+	return session.Status(ctx, workspace, shipment)
+}
+
 func shipStart(ctx context.Context, workspace, shipment, sessionID, base string, ownerPID int, migrate, takeover bool, reason string, report *lifecycleReport) {
 	dir, err := safefs.ResolveContainedPath(workspace, filepath.Join(".gsd", "runtime"))
 	if !report.check("start_lock_directory", nil, err) {
@@ -214,11 +230,24 @@ func shipStart(ctx context.Context, workspace, shipment, sessionID, base string,
 	if !report.check("shipment_state", status, shipStartStateError(location, status)) {
 		return
 	}
+	existing, existingErr := shipExistingLease(ctx, workspace, shipment)
+	if existingErr != nil && !errors.Is(existingErr, fs.ErrNotExist) {
+		report.check("session_lease", nil, existingErr)
+		return
+	}
+	recordedMode := shipLeasePRMode(existing)
+	mode, err := gates.ResolveWorkflowPRMode(workspace, "")
+	if err == nil && recordedMode != "" {
+		mode = recordedMode
+	}
+	if !report.check("pr_mode", mode, err) {
+		return
+	}
 	phase := "pre_claim"
 	if status == "active" {
 		phase = "post_claim"
 	}
-	if !shipStartTopology(workspace, shipment, phase, report) {
+	if !shipStartTopologyWithPRMode(workspace, shipment, phase, recordedMode, report) {
 		return
 	}
 	budgets, err := gates.ShipmentFileBudgets(workspace, shipment)
@@ -227,7 +256,6 @@ func shipStart(ctx context.Context, workspace, shipment, sessionID, base string,
 	}
 	admitted := make([]string, 0)
 	historical := map[string]string{}
-	existing, existingErr := session.Status(ctx, workspace, shipment)
 	activeWithoutLease := false
 	snapshotAvailable := false
 	if status == "active" {
@@ -288,13 +316,6 @@ func shipStart(ctx context.Context, workspace, shipment, sessionID, base string,
 			report.check("carry_forward", nil, fmt.Errorf("commit exactly the verified P-011 carry-forward paths before Ship intake: %s", strings.Join(paths, ", ")))
 			return
 		}
-	}
-	mode, err := gates.ResolveWorkflowPRMode(workspace, "")
-	if takeover && existingErr == nil && existing.PRMode != "" {
-		mode = existing.PRMode
-	}
-	if !report.check("pr_mode", mode, err) {
-		return
 	}
 	owner := shipmentclose.CheckRecordedProcessLiveness(shipmentclose.ProcessIdentity{
 		PID: ownerPID, Host: shipmentclose.CurrentHost(),
@@ -418,7 +439,7 @@ func shipStart(ctx context.Context, workspace, shipment, sessionID, base string,
 			return
 		}
 	}
-	check := gates.EvaluateActiveShipmentInvariant(workspace, shipment, "post_claim")
+	check := gates.EvaluateActiveShipmentInvariantWithPRMode(workspace, shipment, "post_claim", recordedMode)
 	if !report.check("active_shipment", check, topologyCheckError(check)) {
 		return
 	}
@@ -441,6 +462,10 @@ func shipStartStateError(location, status string) error {
 }
 
 func shipStartTopology(workspace, shipment, phase string, report *lifecycleReport) bool {
+	return shipStartTopologyWithPRMode(workspace, shipment, phase, "", report)
+}
+
+func shipStartTopologyWithPRMode(workspace, shipment, phase, recordedMode string, report *lifecycleReport) bool {
 	current := currentGitBranch(workspace)
 	branch := gates.EvaluateBranchTopology(workspace, shipment, "post_claim", current)
 	var branchErr error
@@ -450,9 +475,9 @@ func shipStartTopology(workspace, shipment, phase string, report *lifecycleRepor
 		branchErr = fmt.Errorf("ship start requires the selected implementation branch %q (current %q)", branch.SelectedBranch, current)
 	}
 	report.check("branch_ownership", branch, branchErr)
-	_, checks := pipelineTopologyShipmentChecks(workspace, shipment, phase)
-	if gates.HasConfiguredWorkflowPRMode(workspace) {
-		checks = append(checks, gates.EvaluatePRModeStagingAdmission(workspace, shipment, phase, ""))
+	_, checks := pipelineTopologyShipmentChecksWithPRMode(workspace, shipment, phase, recordedMode)
+	if recordedMode != "" || gates.HasConfiguredWorkflowPRMode(workspace) {
+		checks = append(checks, gates.EvaluatePRModeStagingAdmission(workspace, shipment, phase, recordedMode))
 	}
 	for _, check := range checks {
 		report.check(check.Name, check, topologyCheckError(check))
@@ -586,7 +611,16 @@ func reportWorkflowOutcome(report *lifecycleReport, name string, rc int, out, di
 }
 
 func shipClose(ctx context.Context, workspace, shipment, sessionID string, flags commandFlags, report *lifecycleReport) {
+	existing, existingErr := shipExistingLease(ctx, workspace, shipment)
+	if existingErr != nil && !errors.Is(existingErr, fs.ErrNotExist) {
+		report.check("session_lease", nil, existingErr)
+		return
+	}
+	recordedMode := shipLeasePRMode(existing)
 	mode, err := gates.ResolveWorkflowPRMode(workspace, "")
+	if err == nil && recordedMode != "" {
+		mode = recordedMode
+	}
 	if !report.check("pr_mode", mode, err) {
 		return
 	}
@@ -629,24 +663,23 @@ func shipClose(ctx context.Context, workspace, shipment, sessionID string, flags
 		}
 	}
 	if merge == "" || anchor == "" {
-		lease, err := session.Status(ctx, workspace, shipment)
-		if err == nil && lease.Role != session.RoleShip {
+		if existingErr == nil && existing.Role != session.RoleShip {
 			report.check("session_lease", nil, fmt.Errorf("ship close requires a Ship-owned lease: %w", session.SessionMismatch))
 			return
 		}
-		if err == nil && lease.SessionID == sessionID {
+		if existingErr == nil && existing.SessionID == sessionID {
 			if mode == "split" && merge == "" {
-				merge = lease.MergeSHA
+				merge = existing.MergeSHA
 			}
 			if anchor == "" {
-				anchor = lease.AnchorSHA
+				anchor = existing.AnchorSHA
 			}
-		} else if err != nil && !errors.Is(err, os.ErrNotExist) {
-			report.check("session_lease", nil, err)
-			return
 		}
 	}
 	args := []string{"--workspace", workspace, "--shipment", shipment, "--feature", feature, "--session-id", sessionID, "--json"}
+	if recordedMode != "" {
+		args = append(args, "--pr-mode", recordedMode)
+	}
 	if dryRun {
 		args = append(args, "--dry-run")
 	}

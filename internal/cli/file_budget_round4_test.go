@@ -532,6 +532,32 @@ func TestShipStartTakeoverPreservesRecordedStageSplitMode(t *testing.T) {
 	if err != nil || lease.Role != session.RoleShip || lease.PRMode != "split" {
 		t.Fatalf("CLI takeover replaced recorded Stage mode: %+v %v", lease, err)
 	}
+	out.Reset()
+	diagnostics.Reset()
+	rc = Run([]string{"ship", "start", "9-S", "--owner-pid", strconv.Itoa(os.Getpid()), "--workspace", root, "--json"}, &out, &diagnostics)
+	if rc != 0 || !strings.Contains(out.String(), `"detail": "split"`) {
+		t.Fatalf("plain retry did not use recorded Ship mode: %d %s %s", rc, &out, &diagnostics)
+	}
+}
+
+func TestShipStartQueuedTopologyUsesRecordedStageSplitMode(t *testing.T) {
+	root := budgetShipFixture(t)
+	budgetShipTask(t, root, "queued", "## File Budget\n- `value.go`\n")
+	mustReviewWorkflowGit(t, root, "add", ".backlogit/queue/9.001-T.md")
+	mustReviewWorkflowGit(t, root, "commit", "-qm", "queued task")
+	holdWriteFile(t, root, ".gsd/config.yaml", "schema_version: '1.5.0'\nworkflow:\n  pr_mode: combined\n")
+	if _, err := session.Acquire(t.Context(), root, session.AcquireOptions{ShipmentID: "9-S", SessionID: "ship:9-S", Role: session.RoleStage, PRMode: "split", PID: os.Getpid()}); err != nil {
+		t.Fatal(err)
+	}
+	var out, diagnostics bytes.Buffer
+	rc := Run([]string{"ship", "start", "9-S", "--owner-pid", strconv.Itoa(os.Getpid()), "--workspace", root, "--takeover-stage", "--operator-reason", "approved Stage handoff", "--json"}, &out, &diagnostics)
+	if rc != 1 || !strings.Contains(out.String(), "STAGING_MANIFEST_NOT_ON_MAIN") || !strings.Contains(out.String(), `"detail": "split"`) {
+		t.Fatalf("queued topology bypassed recorded split staging: %d %s %s", rc, &out, &diagnostics)
+	}
+	lease, err := session.Status(t.Context(), root, "9-S")
+	if err != nil || lease.Role != session.RoleStage || lease.PRMode != "split" {
+		t.Fatalf("blocked queued intake mutated Stage lease: %+v %v", lease, err)
+	}
 }
 
 func TestShipStartRejectsFinalizedStageLeaseBeforePendingTakeover(t *testing.T) {
@@ -692,6 +718,30 @@ func TestShipCloseSplitRetryUsesReleasedCustomSessionAndProof(t *testing.T) {
 	rc = Run([]string{"ship", "close", "9-S", "--dry-run", "--session-id", "wrong", "--merge-sha", head, "--workspace", root, "--json"}, &out, &diagnostics)
 	if rc != 1 || !strings.Contains(out.String()+diagnostics.String(), "SESSION_MISMATCH") {
 		t.Fatalf("released split retry replaced explicit wrong session: %d %s %s", rc, &out, &diagnostics)
+	}
+}
+
+func TestShipCloseUsesRecordedSplitModeInsteadOfWorkspaceDefault(t *testing.T) {
+	root := budgetShipFixture(t)
+	holdWriteFile(t, root, ".gsd/backlog-registry.yaml", "tool_name: backlogit\ncli:\n  binary: .bin/backlogit-test\n")
+	holdWriteFile(t, root, ".bin/backlogit-test", "not executed by this dry-run")
+	holdWriteFile(t, root, ".backlogit/queue/9-F.md", "---\nid: 9-F\nartifact_type: feature\nstatus: queued\n---\n")
+	holdWriteFile(t, root, ".backlogit/queue/9-S.md", "---\nid: 9-S\nartifact_type: shipment\nstatus: active\ncustom_fields:\n  implementation_branch: feat/nine\n  items: [9-F, 9.001-T]\n---\n")
+	head := mustReviewWorkflowGit(t, root, "rev-parse", "HEAD")
+	if _, err := session.Acquire(t.Context(), root, session.AcquireOptions{ShipmentID: "9-S", SessionID: "ship:9-S", Role: session.RoleShip, PRMode: "split", PID: os.Getpid()}); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"--merge-sha", head},
+		{},
+	} {
+		var out, diagnostics bytes.Buffer
+		command := append([]string{"ship", "close", "9-S", "--dry-run", "--workspace", root, "--json"}, args...)
+		rc := Run(command, &out, &diagnostics)
+		if !strings.Contains(out.String(), `"detail": "split"`) || !strings.Contains(out.String(), `"name": "close_bundle"`) ||
+			!strings.Contains(out.String(), "STAGING_MANIFEST_NOT_ON_MAIN") || strings.Contains(out.String()+diagnostics.String(), "combined mode closes in-branch") {
+			t.Fatalf("close did not use recorded split mode %v: %d %s %s", args, rc, &out, &diagnostics)
+		}
 	}
 }
 
