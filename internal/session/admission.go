@@ -37,6 +37,9 @@ func ResolveShipmentPRMode(ctx context.Context, workspace, shipment, override st
 
 func lookupLease(ctx context.Context, workspace, shipment string) (*Lease, error) {
 	if _, err := os.Stat(filepath.Join(workspace, ".gsd", "runtime", "sessions")); err != nil {
+		if !errors.Is(err, fs.ErrNotExist) {
+			return nil, leaseInput(SessionPersistenceFailure, "inspect session directory", err)
+		}
 		return nil, err
 	}
 	return Status(ctx, workspace, shipment)

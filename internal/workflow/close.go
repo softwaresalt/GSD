@@ -144,6 +144,10 @@ func runCloseBundleCommand(args []string, local bool, stdout, stderr io.Writer) 
 		return 2
 	}
 	if closureMode != "in_branch" && mergeSHA == "" && !flags["--dry-run"] {
+		if prMode == "combined" {
+			writeln(stderr, "combined mode closes in-branch; use --in-branch and --anchor-sha")
+			return 2
+		}
 		writeln(stderr, "split close-bundle requires --merge-sha merge proof")
 		return 2
 	}

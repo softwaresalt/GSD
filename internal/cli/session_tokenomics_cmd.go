@@ -235,7 +235,7 @@ func runSessionAcquire(args []string, stdout, stderr io.Writer) int {
 	}
 	prMode := flags.values["--pr-mode"]
 	if flags.values["--role"] == "stage" {
-		prMode, _, err = session.ResolveLeasePRMode(flags.workspace(), nil, prMode)
+		prMode, _, err = session.ResolveShipmentPRMode(context.Background(), flags.workspace(), flags.values["--shipment"], prMode)
 		if err != nil {
 			return sessionOperationError(err, stderr)
 		}

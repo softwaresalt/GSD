@@ -47,6 +47,21 @@ func TestSessionAcquireStageUsesConfiguredPRModeWhenOmitted(t *testing.T) {
 	}
 }
 
+func TestSessionAcquireStageRetryPreservesRecordedSplitWhenModeOmitted(t *testing.T) {
+	ws := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(ws, ".gsd"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := session.Acquire(t.Context(), ws, session.AcquireOptions{ShipmentID: "249-S", SessionID: "stage", Role: session.RoleStage, PRMode: "split", PID: os.Getpid()}); err != nil {
+		t.Fatal(err)
+	}
+	output := runSessionCLI(t, ws, "acquire", "--shipment", "249-S", "--session-id", "stage", "--role", "stage", "--pid", strconv.Itoa(os.Getpid()), "--json")
+	var lease session.Lease
+	if err := json.Unmarshal([]byte(output), &lease); err != nil || lease.PRMode != "split" {
+		t.Fatalf("Stage retry changed recorded mode: %+v %v; %s", lease, err, output)
+	}
+}
+
 func TestOneSessionPerShipmentLease(t *testing.T) {
 	ws := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(ws, ".gsd"), 0o755); err != nil {

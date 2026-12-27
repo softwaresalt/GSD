@@ -322,10 +322,17 @@ func Acquire(ctx context.Context, workspaceRoot string, options AcquireOptions) 
 		}
 		existing, found := findLease(leases, options.ShipmentID)
 		if found {
-			if modeSupplied && existing.PRMode != "" {
-				if _, _, err := ResolveLeasePRMode(canonical, existing, options.PRMode); err != nil {
-					return nil, leaseInput(SessionInvalidInput, "invalid lease PR mode", err)
-				}
+			requestedMode := ""
+			if modeSupplied {
+				requestedMode = options.PRMode
+			}
+			mode, _, err := ResolveLeasePRMode(canonical, existing, requestedMode)
+			if err != nil {
+				return nil, leaseInput(SessionInvalidInput, "invalid lease PR mode", err)
+			}
+			normalizeMode := existing.PRMode == ""
+			if normalizeMode {
+				existing.PRMode = mode
 			}
 			if existing.Role != options.Role {
 				if options.AllowStageTransition && existing.Role == RoleStage && options.Role == RoleShip &&
@@ -338,9 +345,7 @@ func Acquire(ctx context.Context, workspaceRoot string, options AcquireOptions) 
 						base = existing.BaseSHA
 					}
 					existing.Role = RoleShip
-					if modeSupplied || existing.PRMode == "" {
-						existing.PRMode = options.PRMode
-					}
+					existing.PRMode = mode
 					existing.Phase = PhaseExecuting
 					if options.BaseSHA != "" {
 						existing.BaseSHA = options.BaseSHA
@@ -360,7 +365,17 @@ func Acquire(ctx context.Context, workspaceRoot string, options AcquireOptions) 
 				}
 				return nil, leaseInput(SessionMismatch, "shipment lease role does not match the requested role", nil)
 			}
-			return reacquireExisting(ctx, root, canonical, existing, options.SessionID, pid, host, options.Brief)
+			lease, err := reacquireExisting(ctx, root, canonical, existing, options.SessionID, pid, host, options.Brief)
+			if err != nil {
+				return nil, err
+			}
+			if normalizeMode {
+				lease.UpdatedAtUTC = utcNow()
+				if err := writeLease(root, lease); err != nil {
+					return nil, err
+				}
+			}
+			return lease, nil
 		}
 		now := utcNow()
 		lease := &Lease{
@@ -612,6 +627,13 @@ func Release(ctx context.Context, workspaceRoot string, options ReleaseOptions) 
 		}
 		if strings.TrimSpace(options.SessionID) == "" || lease.SessionID != options.SessionID {
 			return nil, leaseInput(SessionMismatch, "lease is missing, closed, or owned by another session", nil)
+		}
+		if lease.PRMode == "" {
+			mode, _, err := ResolveLeasePRMode(canonical, lease, "")
+			if err != nil {
+				return nil, leaseInput(SessionInvalidInput, "invalid release PR mode", err)
+			}
+			lease.PRMode = mode
 		}
 		if lease.Status == StatusClosed {
 			anchor := ""
