@@ -325,6 +325,15 @@ func Acquire(ctx context.Context, workspaceRoot string, options AcquireOptions) 
 				if options.AllowStageTransition && existing.Role == RoleStage && options.Role == RoleShip &&
 					existing.SessionID == options.SessionID && existing.PID == pid && strings.EqualFold(existing.Host, host) {
 					existing.Role = RoleShip
+					existing.PRMode = options.PRMode
+					if options.BaseSHA != "" {
+						existing.BaseSHA = options.BaseSHA
+					}
+					existing.AnchorSHA = options.AnchorSHA
+					existing.MergeSHA = ""
+					existing.InBranchClosedAtUTC = ""
+					existing.BriefEmitted = false
+					existing.BriefTokens = 0
 					if existing.Status == StatusClosed {
 						existing.Status = StatusActive
 						existing.Phase = PhaseExecuting

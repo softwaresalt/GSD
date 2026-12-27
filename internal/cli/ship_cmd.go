@@ -90,6 +90,10 @@ func runShip(args []string, stdout, stderr io.Writer) int {
 		writeln(stderr, "--migrate-admission or --takeover-stage requires --operator-reason; --operator-reason requires one of them")
 		return 2
 	}
+	if sub == "start" && flags.bools["--migrate-admission"] && flags.bools["--takeover-stage"] {
+		writeln(stderr, "--migrate-admission and --takeover-stage cannot be combined")
+		return 2
+	}
 	if sub == "verify" {
 		shipment = flags.values["--shipment"]
 	}
@@ -197,10 +201,16 @@ func shipStart(ctx context.Context, workspace, shipment, sessionID, base string,
 	}
 	admitted := make([]string, 0)
 	historical := map[string]string{}
+	existing, existingErr := session.Status(ctx, workspace, shipment)
 	activeWithoutLease := false
+	snapshotAvailable := false
 	if status == "active" {
-		_, leaseErr := session.Status(ctx, workspace, shipment)
-		activeWithoutLease = errors.Is(leaseErr, fs.ErrNotExist)
+		activeWithoutLease = errors.Is(existingErr, fs.ErrNotExist) || (existingErr == nil && takeover && existing.Role == session.RoleStage)
+	}
+	exactOwner := existingErr == nil && existing.SessionID == sessionID && existing.PID == ownerPID && strings.EqualFold(existing.Host, shipmentclose.CurrentHost())
+	if existingErr == nil && existing.Role == session.RoleShip && exactOwner {
+		snapshot, snapshotErr := session.ReadTaskAdmission(ctx, workspace, shipment, existing.SessionID)
+		snapshotAvailable = snapshotErr == nil && snapshot != nil
 	}
 	for _, budget := range budgets {
 		switch budget.Status {
@@ -214,6 +224,17 @@ func shipStart(ctx context.Context, workspace, shipment, sessionID, base string,
 				}
 				admitted = append(admitted, budget.ID)
 				continue
+			}
+			if snapshotAvailable && !migrate {
+				live, err := workflow.AdmitTaskBudget(ctx, workspace, shipment, sessionID, budget.ID)
+				if err != nil {
+					report.check("file_budget_history", nil, err)
+					return
+				}
+				if live.Status == "pass" {
+					admitted = append(admitted, budget.ID)
+					continue
+				}
 			}
 			digest, err := gates.TaskRecordDigest(workspace, budget.ID)
 			if !report.check("file_budget_history", nil, err) {
@@ -248,7 +269,6 @@ func shipStart(ctx context.Context, workspace, shipment, sessionID, base string,
 	if !report.check("base", baseSHA, err) {
 		return
 	}
-	existing, existingErr := session.Status(ctx, workspace, shipment)
 	if existingErr == nil {
 		if existing.Role != session.RoleShip {
 			if !takeover || existing.Role != session.RoleStage {
@@ -257,6 +277,12 @@ func shipStart(ctx context.Context, workspace, shipment, sessionID, base string,
 			}
 		}
 		snapshot, snapshotErr := session.ReadTaskAdmission(ctx, workspace, shipment, existing.SessionID)
+		if takeover && existing.Role == session.RoleStage && exactOwner {
+			if err := session.BeginTaskAdmission(ctx, workspace, shipment, sessionID, ownerPID, baseSHA, admitted, historical); err != nil {
+				report.check("file_budget_snapshot", nil, err)
+				return
+			}
+		}
 		if migrate && snapshot != nil && snapshotErr == nil {
 			report.check("file_budget_snapshot", nil, errors.New("--migrate-admission requires an existing lease without a snapshot"))
 			return
@@ -317,7 +343,13 @@ func shipStart(ctx context.Context, workspace, shipment, sessionID, base string,
 	if !report.check("session_lease", map[string]string{"session_id": sessionID}, err) {
 		return
 	}
-	if err := session.RecordTaskAdmission(ctx, workspace, shipment, sessionID, admitted, historical, status == "queued"); !report.check("file_budget_snapshot", nil, err) {
+	if takeover {
+		if err := session.RecordTaskAdmissionTakeover(ctx, workspace, shipment, sessionID, admitted, historical, reason); err != nil {
+			report.check("file_budget_takeover", nil, err)
+			return
+		}
+		report.check("file_budget_takeover", map[string]any{"operator_reason": reason, "admitted_tasks": admitted}, nil)
+	} else if err := session.RecordTaskAdmission(ctx, workspace, shipment, sessionID, admitted, historical, status == "queued"); !report.check("file_budget_snapshot", nil, err) {
 		return
 	}
 	if status == "queued" {
@@ -434,6 +466,17 @@ func shipVerifyTask(ctx context.Context, workspace, shipment, sessionID, base, t
 	enforced, err := workflow.SessionEnforcement(workspace)
 	if err == nil && enforced {
 		_, err = session.VerifyShip(ctx, workspace, shipment, sessionID)
+	}
+	if err == nil && !enforced {
+		recordedSession, found, lookupErr := session.RecordedShipAdmission(ctx, workspace, shipment)
+		if lookupErr != nil {
+			err = lookupErr
+		} else if found {
+			if sessionID == "ship:"+shipment && strings.TrimSpace(os.Getenv("GSD_SESSION_ID")) == "" {
+				sessionID = recordedSession
+			}
+			_, err = session.VerifyShip(ctx, workspace, shipment, sessionID)
+		}
 	}
 	if !report.check("session_lease", nil, err) {
 		return

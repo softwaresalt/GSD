@@ -446,6 +446,53 @@ func TestShipStartCanExplicitlyTakeOverStageLease(t *testing.T) {
 	if err != nil || lease.Role != session.RoleShip {
 		t.Fatalf("lease role: %+v %v", lease, err)
 	}
+	snapshot, err := session.ReadTaskAdmission(t.Context(), root, "9-S", "ship:9-S")
+	if err != nil || snapshot == nil || snapshot.TakeoverReason != "approved Stage handoff" || snapshot.TakeoverAtUTC == "" {
+		t.Fatalf("takeover evidence: %+v %v", snapshot, err)
+	}
+}
+
+func TestShipStartRejectsCombinedMigrationAndTakeover(t *testing.T) {
+	root := budgetShipFixture(t)
+	var out, diagnostics bytes.Buffer
+	rc := Run([]string{"ship", "start", "9-S", "--workspace", root, "--migrate-admission", "--takeover-stage", "--operator-reason", "approved", "--json"}, &out, &diagnostics)
+	if rc != 2 || !strings.Contains(out.String()+diagnostics.String(), "cannot be combined") {
+		t.Fatalf("combined flags: %d %s %s", rc, &out, &diagnostics)
+	}
+}
+
+func TestShipVerifyExistingShipLeaseWithoutSnapshotFailsWhenEnforcementOff(t *testing.T) {
+	root := budgetShipFixture(t)
+	budgetShipTask(t, root, "active", "## File Budget\n- `value.go`\n")
+	mustReviewWorkflowGit(t, root, "add", ".backlogit/queue/9.001-T.md")
+	mustReviewWorkflowGit(t, root, "commit", "-qm", "active task")
+	if err := os.MkdirAll(filepath.Join(root, ".gsd"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := session.Acquire(t.Context(), root, session.AcquireOptions{ShipmentID: "9-S", SessionID: "ship:9-S", Role: session.RoleShip, PID: os.Getpid()}); err != nil {
+		t.Fatal(err)
+	}
+	var out, diagnostics bytes.Buffer
+	rc := Run([]string{"ship", "verify", "--shipment", "9-S", "--task", "9.001-T", "--workspace", root, "--json"}, &out, &diagnostics)
+	if rc != 1 || !strings.Contains(out.String(), "intake admission snapshot") {
+		t.Fatalf("existing Ship lease bypassed admission: %d %s %s", rc, &out, &diagnostics)
+	}
+}
+
+func TestShipStartQueuedRetryUsesExistingAdmissionSnapshot(t *testing.T) {
+	root := budgetShipFixture(t)
+	budgetShipTask(t, root, "queued", "## File Budget\n- `value.go`\n")
+	mustReviewWorkflowGit(t, root, "add", ".backlogit/queue/9.001-T.md")
+	mustReviewWorkflowGit(t, root, "commit", "-qm", "admitted task")
+	budgetShipLease(t, root, "main", "9.001-T")
+	budgetShipTask(t, root, "done", "## File Budget\n```\n- `value.go`\n```\n")
+	mustReviewWorkflowGit(t, root, "add", ".backlogit/queue/9.001-T.md")
+	mustReviewWorkflowGit(t, root, "commit", "-qm", "changed completed retry")
+	var out, diagnostics bytes.Buffer
+	rc := Run([]string{"ship", "start", "9-S", "--owner-pid", strconv.Itoa(os.Getpid()), "--workspace", root, "--json"}, &out, &diagnostics)
+	if rc != 1 || (!strings.Contains(out.String(), "file_budget_history") && !strings.Contains(out.String(), "SHIPMENT_STATE_INCONSISTENT")) || strings.Contains(out.String(), `"name": "claim"`) {
+		t.Fatalf("queued retry ignored snapshot: %d %s %s", rc, &out, &diagnostics)
+	}
 }
 
 func TestPipelineTopologyPreDispatchFlagAdmitsOnlyVerifiedCreationSource(t *testing.T) {

@@ -30,6 +30,8 @@ type TaskAdmission struct {
 	HistoricalTaskDigests map[string]string `json:"historical_task_digests"`
 	MigrationReason       string            `json:"migration_reason,omitempty"`
 	MigrationAtUTC        string            `json:"migration_at_utc,omitempty"`
+	TakeoverReason        string            `json:"takeover_reason,omitempty"`
+	TakeoverAtUTC         string            `json:"takeover_at_utc,omitempty"`
 }
 
 type pendingTaskAdmission struct {
@@ -130,6 +132,33 @@ func RecordTaskAdmissionMigration(ctx context.Context, workspace, shipment, sess
 			return false, err
 		}
 		return true, writeTaskAdmission(root, lease, admitted, nil, false, reason)
+	})
+	return err
+}
+
+// RecordTaskAdmissionTakeover records the operator-approved Stage-to-Ship transition.
+func RecordTaskAdmissionTakeover(ctx context.Context, workspace, shipment, sessionID string, admitted []string, historical map[string]string, reason string) error {
+	if strings.TrimSpace(reason) == "" {
+		return errors.New("takeover operator reason is required")
+	}
+	_, err := withSessionRoot(ctx, workspace, func(root *os.Root, _ string) (bool, error) {
+		lease, err := verifiedLease(root, shipment, sessionID)
+		if err != nil {
+			return false, err
+		}
+		if err := writeTaskAdmission(root, lease, admitted, historical, false, ""); err != nil {
+			return false, err
+		}
+		snapshot, err := readTaskAdmission(root, taskAdmissionLeaf(shipment))
+		if err != nil || snapshot == nil {
+			return false, errors.New("takeover admission snapshot missing")
+		}
+		snapshot.TakeoverReason, snapshot.TakeoverAtUTC = reason, utcNow()
+		raw, err := json.Marshal(snapshot)
+		if err != nil {
+			return false, err
+		}
+		return true, writeRootedFile(root, taskAdmissionLeaf(shipment), append(raw, '\n'), 0o600)
 	})
 	return err
 }
