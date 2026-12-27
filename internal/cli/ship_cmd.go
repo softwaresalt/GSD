@@ -29,6 +29,7 @@ import (
 
 const shipUsage = `Usage:
   gsd ship start SHIPMENT [--session-id ID] [--owner-pid PID]
+                         [--migrate-admission --operator-reason REASON]
   gsd ship verify --shipment ID [--task ID | --linux-ci] [--session-id ID]
   gsd ship close SHIPMENT [--feature ID] [--dry-run] [--session-id ID]
                          [--merge-sha COMMIT | --anchor-sha COMMIT]
@@ -59,6 +60,8 @@ func runShip(args []string, stdout, stderr io.Writer) int {
 		if sub == "start" {
 			values["--base"] = true
 			values["--owner-pid"] = true
+			values["--operator-reason"] = true
+			bools["--migrate-admission"] = true
 		} else {
 			values["--feature"], values["--merge-sha"], values["--anchor-sha"] = true, true, true
 			values["--operator-reason"] = true
@@ -79,6 +82,11 @@ func runShip(args []string, stdout, stderr io.Writer) int {
 	}
 	if err != nil {
 		writeln(stderr, err)
+		return 2
+	}
+	if sub == "start" && ((flags.bools["--migrate-admission"] && strings.TrimSpace(flags.values["--operator-reason"]) == "") ||
+		(!flags.bools["--migrate-admission"] && flags.values["--operator-reason"] != "")) {
+		writeln(stderr, "--migrate-admission requires --operator-reason; --operator-reason requires --migrate-admission")
 		return 2
 	}
 	if sub == "verify" {
@@ -111,7 +119,7 @@ func runShip(args []string, stdout, stderr io.Writer) int {
 			writeln(stderr, "ship start needs a durable owner PID greater than 1")
 			return 2
 		}
-		shipStart(ctx, workspace, shipment, sessionID, lifecycleBase(flags), pid, &report)
+		shipStart(ctx, workspace, shipment, sessionID, lifecycleBase(flags), pid, flags.bools["--migrate-admission"], &report)
 	case "verify":
 		shipVerify(ctx, workspace, shipment, sessionID, lifecycleBase(flags), flags.values["--task"], flags.bools["--linux-ci"], &report)
 	case "close":
@@ -145,7 +153,7 @@ func shipSessionID(shipment, supplied string) string {
 	return "ship:" + shipment
 }
 
-func shipStart(ctx context.Context, workspace, shipment, sessionID, base string, ownerPID int, report *lifecycleReport) {
+func shipStart(ctx context.Context, workspace, shipment, sessionID, base string, ownerPID int, migrate bool, report *lifecycleReport) {
 	dir, err := safefs.ResolveContainedPath(workspace, filepath.Join(".gsd", "runtime"))
 	if !report.check("start_lock_directory", nil, err) {
 		return
@@ -246,11 +254,30 @@ func shipStart(ctx context.Context, workspace, shipment, sessionID, base string,
 			return
 		}
 		snapshot, snapshotErr := session.ReadTaskAdmission(ctx, workspace, shipment, existing.SessionID)
+		if migrate && snapshot != nil && snapshotErr == nil {
+			report.check("file_budget_snapshot", nil, errors.New("--migrate-admission requires an existing lease without a snapshot"))
+			return
+		}
 		if existing.SessionID == sessionID && existing.PID == ownerPID && strings.EqualFold(existing.Host, shipmentclose.CurrentHost()) {
 			if snapshotErr != nil || snapshot == nil {
 				recovered := false
-				if snapshotErr == nil && snapshot == nil {
+				if snapshotErr == nil && snapshot == nil && !migrate {
 					recovered, snapshotErr = session.RecoverTaskAdmission(ctx, workspace, shipment, sessionID, ownerPID)
+				}
+				if !recovered && migrate && snapshotErr == nil {
+					ids := make([]string, 0, len(budgets))
+					for _, budget := range budgets {
+						if _, err := gates.AdmitTaskFileBudget(workspace, budget.ID); err != nil {
+							report.check("file_budget_migration", nil, fmt.Errorf("%s: %w", budget.ID, err))
+							return
+						}
+						ids = append(ids, budget.ID)
+					}
+					if err := session.RecordTaskAdmission(ctx, workspace, shipment, sessionID, ids, nil, false); err != nil {
+						report.check("file_budget_migration", nil, err)
+						return
+					}
+					recovered = true
 				}
 				if !recovered {
 					if snapshotErr == nil {
@@ -263,6 +290,9 @@ func shipStart(ctx context.Context, workspace, shipment, sessionID, base string,
 		}
 	} else if !errors.Is(existingErr, fs.ErrNotExist) {
 		report.check("session_lease", nil, existingErr)
+		return
+	} else if migrate {
+		report.check("file_budget_migration", nil, errors.New("--migrate-admission requires an existing lease without a snapshot"))
 		return
 	} else if err := session.BeginTaskAdmission(ctx, workspace, shipment, sessionID, ownerPID, baseSHA, admitted, historical); err != nil {
 		report.check("file_budget_snapshot", nil, err)

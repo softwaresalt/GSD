@@ -47,6 +47,13 @@ Stage only. Ship acquisition must use `gsd ship start` for File Budget admission
 automation launches a fresh shell on each call, pass `--owner-pid PID` to name
 the same long-lived local owner. A dead owner still requires checkpoint recovery.
 
+For a pre-existing Ship lease without an admission snapshot, retain the lease and
+use `gsd ship start SHIPMENT --session-id ID --owner-pid PID --migrate-admission
+--operator-reason "approved legacy migration"` only after explicit operator
+approval. It strictly admits every member, including completed/archive records,
+and records the snapshot without replacing the lease. Invalid members halt for
+Stage repair; no state is deleted or reconstructed from current statuses.
+
 ### File Budget Admission
 
 `gsd gate file-budgets` is a read-only admission surface shared by Stage, Ship,

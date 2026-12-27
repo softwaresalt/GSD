@@ -383,6 +383,35 @@ func TestShipStartRecoversPendingIntakeForActiveFirstLease(t *testing.T) {
 	}
 }
 
+func TestShipStartMigratesExistingLeaseOnlyWithExplicitStrictApproval(t *testing.T) {
+	root := budgetShipFixture(t)
+	budgetShipTask(t, root, "done", "## File Budget\n- `value.go`\n")
+	holdWriteFile(t, root, ".backlogit/queue/9-S.md", "---\nid: 9-S\nartifact_type: shipment\nstatus: active\ncustom_fields:\n  implementation_branch: feat/nine\n  items: [9.001-T]\n---\n")
+	mustReviewWorkflowGit(t, root, "add", ".backlogit/queue")
+	mustReviewWorkflowGit(t, root, "commit", "-qm", "active shipment")
+	if err := os.MkdirAll(filepath.Join(root, ".gsd"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := session.Acquire(t.Context(), root, session.AcquireOptions{ShipmentID: "9-S", SessionID: "ship:9-S", Role: session.RoleShip, PID: os.Getpid()}); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"ship", "start", "9-S", "--owner-pid", strconv.Itoa(os.Getpid()), "--workspace", root, "--migrate-admission", "--json"}
+	var out, diagnostics bytes.Buffer
+	if rc := Run(args, &out, &diagnostics); rc != 2 || !strings.Contains(out.String()+diagnostics.String(), "operator-reason") {
+		t.Fatalf("migration without approval: %d %s %s", rc, &out, &diagnostics)
+	}
+	out.Reset()
+	diagnostics.Reset()
+	args = append(args, "--operator-reason", "approved legacy lease migration")
+	if rc := Run(args, &out, &diagnostics); rc != 0 {
+		t.Fatalf("approved strict migration: %d %s %s", rc, &out, &diagnostics)
+	}
+	snapshot, err := session.ReadTaskAdmission(t.Context(), root, "9-S", "ship:9-S")
+	if err != nil || snapshot == nil || len(snapshot.AdmittedTaskIDs) != 1 || snapshot.AdmittedTaskIDs[0] != "9.001-T" {
+		t.Fatalf("migration snapshot: %+v %v", snapshot, err)
+	}
+}
+
 func TestPipelineTopologyPreDispatchFlagAdmitsOnlyVerifiedCreationSource(t *testing.T) {
 	root := topoFixture(t, "main", "    implementation_branch: feat/queued\n    items: []\n")
 	mustReviewWorkflowGit(t, root, "config", "user.name", "Budget Test")
