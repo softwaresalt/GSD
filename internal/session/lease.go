@@ -361,7 +361,20 @@ func Acquire(ctx context.Context, workspaceRoot string, options AcquireOptions) 
 					if err := commitStageTakeover(root, existing, base); err != nil {
 						return nil, err
 					}
-					return reacquireExisting(ctx, root, canonical, existing, options.SessionID, pid, host, options.Brief)
+					if existing.Attempt == 1 {
+						brief, err := emitBriefLocked(ctx, canonical, root, existing, options.Brief)
+						if err != nil {
+							slog.Warn("shipment brief unavailable after Stage takeover", "error", err)
+						} else {
+							existing.BriefEmitted = true
+							existing.BriefTokens = brief.Tokens
+							existing.UpdatedAtUTC = utcNow()
+							if err := writeLease(root, existing); err != nil {
+								slog.Warn("shipment brief state unavailable after Stage takeover", "error", err)
+							}
+						}
+					}
+					return existing, nil
 				}
 				return nil, leaseInput(SessionMismatch, "shipment lease role does not match the requested role", nil)
 			}
