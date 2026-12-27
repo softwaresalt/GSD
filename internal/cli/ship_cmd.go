@@ -313,7 +313,7 @@ func shipStart(ctx context.Context, workspace, shipment, sessionID, base string,
 			return
 		}
 		if takeover && (existing.Status != session.StatusActive || existing.Phase != session.PhaseExecuting) {
-			report.check("session_lease", nil, errors.New("Stage lease must be active and executing for Ship takeover"))
+			report.check("session_lease", nil, errors.New("stage lease must be active and executing for Ship takeover"))
 			return
 		}
 		snapshot, snapshotErr := session.ReadTaskAdmission(ctx, workspace, shipment, existing.SessionID)
