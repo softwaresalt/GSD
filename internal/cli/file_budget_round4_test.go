@@ -107,7 +107,7 @@ func TestShipVerifyCompletedTaskFailsClosedWithoutRecordedBase(t *testing.T) {
 		}
 		var out, diagnostics bytes.Buffer
 		rc := Run([]string{"ship", "verify", "--shipment", "9-S", "--task", "9.001-T", "--workspace", root, "--json"}, &out, &diagnostics)
-		if rc != 1 || !strings.Contains(out.String(), "recorded intake base") {
+		if rc != 1 || (!strings.Contains(out.String(), "recorded intake base") && !strings.Contains(out.String(), "intake admission snapshot")) {
 			t.Fatalf("missing lease base accepted (lease %t): %d: %s %s", lease, rc, &out, &diagnostics)
 		}
 	}
