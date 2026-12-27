@@ -3,6 +3,9 @@
 package filebudget
 
 import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"path"
@@ -11,7 +14,35 @@ import (
 	"slices"
 	"strings"
 	"unicode/utf8"
+
+	"gopkg.in/yaml.v3"
 )
+
+// RecordDigest fingerprints a task record in the LF content domain.
+func RecordDigest(raw []byte) string {
+	normalized := bytes.ReplaceAll(raw, []byte("\r\n"), []byte("\n"))
+	if bytes.HasPrefix(normalized, []byte("---\n")) {
+		rest := bytes.TrimPrefix(normalized, []byte("---\n"))
+		if end := bytes.Index(rest, []byte("\n---\n")); end >= 0 {
+			var metadata map[string]any
+			if yaml.Unmarshal(rest[:end], &metadata) == nil && metadata != nil {
+				if status, _ := metadata["status"].(string); status == "archived" {
+					if prior, _ := metadata["archived_status"].(string); prior == "done" || prior == "completed" {
+						metadata["status"] = prior
+					}
+				}
+				for _, key := range []string{"archived_status", "archived_from", "archived_at", "updated_at"} {
+					delete(metadata, key)
+				}
+				if canonical, err := yaml.Marshal(metadata); err == nil {
+					normalized = append(append(canonical, []byte("---\n")...), rest[end+len("\n---\n"):]...)
+				}
+			}
+		}
+	}
+	sum := sha256.Sum256(normalized)
+	return hex.EncodeToString(sum[:])
+}
 
 var (
 	headingRe = regexp.MustCompile(`(?i)^#{1,6}\s*file budget\b`)

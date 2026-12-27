@@ -234,7 +234,8 @@ func workflowRefactorContractPairs() []workflowRefactorContractPair {
 
 func verifyWorkflowRefactorContractPair(root string, pair workflowRefactorContractPair) []string {
 	var failures []string
-	clauses := append(append([]string(nil), pair.clauses...), "gsd session acquire", "gsd session resume")
+	acquireClause := "gsd ship start"
+	clauses := append(append([]string(nil), pair.clauses...), acquireClause, "gsd session resume")
 	for _, rel := range []string{pair.template, pair.mirror} {
 		path := filepath.Join(root, filepath.FromSlash(rel))
 		raw, err := os.ReadFile(path)
@@ -291,6 +292,7 @@ func workflowRefactorLifecycleProjection(text, mutationAt string) string {
 	needles := []string{
 		"workflow.pr_mode",
 		"gsd session acquire",
+		"gsd ship start",
 		"gsd session resume",
 		"gsd session release",
 		"gsd workflow task-finish",

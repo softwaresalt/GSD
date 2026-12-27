@@ -62,6 +62,9 @@ func TestWorkflowSharedFileReceiptLineage(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if err := session.RecordTaskAdmission(context.Background(), f.workspace, f.shipment, lease.SessionID, f.taskIDs, nil, false); err != nil {
+			t.Fatal(err)
+		}
 		originalResolve := shipmentclose.ResolveBacklogitBinaryFunc
 		originalRun := runCloseBundleFunc
 		originalMark := markWorkflowInBranchClosedFunc
@@ -1838,6 +1841,9 @@ status: active
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := session.RecordTaskAdmission(context.Background(), workspace, "249-S", lease.SessionID, []string{"242.001-T"}, nil, false); err != nil {
+		t.Fatal(err)
+	}
 	lease, err = session.MarkInBranchClosed(context.Background(), workspace, session.MarkInBranchClosedOptions{
 		ShipmentID: lease.ShipmentID, SessionID: lease.SessionID,
 	})
@@ -1959,6 +1965,9 @@ func TestCloseBundleRejectsReanchorWithoutMatchingVerifiedCloseEvidence(t *testi
 			if err != nil {
 				t.Fatal(err)
 			}
+			if err := session.RecordTaskAdmission(context.Background(), workspace, "249-S", lease.SessionID, []string{}, nil, false); err != nil {
+				t.Fatal(err)
+			}
 			lease, err = session.MarkInBranchClosed(context.Background(), workspace, session.MarkInBranchClosedOptions{
 				ShipmentID: lease.ShipmentID, SessionID: lease.SessionID,
 			})
@@ -2058,6 +2067,96 @@ func TestCloseBundleRejectsMissingSplitMergeProofBeforeExecution(t *testing.T) {
 	}
 }
 
+func TestCloseBundleRejectsRecordedCombinedAgainstExplicitSplitBeforePreview(t *testing.T) {
+	workspace := t.TempDir()
+	installWorkflowBacklogitConfig(t, workspace)
+	writeWorkflowHarnessFile(t, workspace, ".gsd/config.yaml", "schema_version: '1.5.0'\nworkflow:\n  pr_mode: split\n")
+	if _, err := session.Acquire(t.Context(), workspace, session.AcquireOptions{ShipmentID: "249-S", SessionID: "ship", Role: session.RoleShip, PRMode: "combined", PID: os.Getpid()}); err != nil {
+		t.Fatal(err)
+	}
+	originalRun := runCloseBundleFunc
+	called := false
+	runCloseBundleFunc = func(context.Context, shipmentclose.CloseBundleOptions) shipmentclose.CloseBundleResult {
+		called = true
+		return shipmentclose.CloseBundleResult{ExitCode: 0}
+	}
+	t.Cleanup(func() { runCloseBundleFunc = originalRun })
+	var stdout, stderr strings.Builder
+	rc := RunCloseBundle([]string{"--workspace", workspace, "--shipment", "249-S", "--feature", "242-F", "--in-branch", "--anchor-sha", strings.Repeat("a", 40), "--dry-run", "--json"}, &stdout, &stderr)
+	if rc != 2 || called || !strings.Contains(stderr.String(), "WORKFLOW_PR_MODE_INVALID") {
+		t.Fatalf("native close bypassed recorded mode conflict: %d called=%t %s %s", rc, called, &stdout, &stderr)
+	}
+}
+
+func TestCloseBundleRejectsExplicitModeConflictWithRecordedLease(t *testing.T) {
+	for _, tc := range []struct {
+		name, recorded, override string
+		args                     []string
+	}{
+		{"split lease combined in-branch", "split", "combined", []string{"--in-branch", "--anchor-sha", strings.Repeat("a", 40)}},
+		{"combined lease split merge", "combined", "split", []string{"--merge-sha", strings.Repeat("a", 40)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			workspace := t.TempDir()
+			installWorkflowBacklogitConfig(t, workspace)
+			if _, err := session.Acquire(t.Context(), workspace, session.AcquireOptions{ShipmentID: "249-S", SessionID: "ship", Role: session.RoleShip, PRMode: tc.recorded, PID: os.Getpid()}); err != nil {
+				t.Fatal(err)
+			}
+			originalRun := runCloseBundleFunc
+			called := false
+			runCloseBundleFunc = func(context.Context, shipmentclose.CloseBundleOptions) shipmentclose.CloseBundleResult {
+				called = true
+				return shipmentclose.CloseBundleResult{ExitCode: 0}
+			}
+			t.Cleanup(func() { runCloseBundleFunc = originalRun })
+			var stdout, stderr strings.Builder
+			args := []string{"--workspace", workspace, "--shipment", "249-S", "--feature", "242-F", "--pr-mode", tc.override, "--dry-run", "--json"}
+			rc := RunCloseBundle(append(args, tc.args...), &stdout, &stderr)
+			if rc != 2 || called || !strings.Contains(stderr.String(), "WORKFLOW_PR_MODE_INVALID") {
+				t.Fatalf("native override bypassed recorded mode: %d called=%t %s %s", rc, called, &stdout, &stderr)
+			}
+		})
+	}
+}
+
+func TestCloseBundleDryRunDoesNotCreateSessionState(t *testing.T) {
+	workspace := t.TempDir()
+	installWorkflowBacklogitConfig(t, workspace)
+	originalRun := runCloseBundleFunc
+	runCloseBundleFunc = func(context.Context, shipmentclose.CloseBundleOptions) shipmentclose.CloseBundleResult {
+		return shipmentclose.CloseBundleResult{ExitCode: 0}
+	}
+	t.Cleanup(func() { runCloseBundleFunc = originalRun })
+	var stdout, stderr strings.Builder
+	rc := RunCloseBundle([]string{"--workspace", workspace, "--shipment", "249-S", "--feature", "242-F", "--dry-run", "--json"}, &stdout, &stderr)
+	if rc != 0 {
+		t.Fatalf("dry run: %d %s %s", rc, &stdout, &stderr)
+	}
+	if _, err := os.Stat(filepath.Join(workspace, ".gsd", "runtime")); !os.IsNotExist(err) {
+		t.Fatalf("dry run created session state: %v", err)
+	}
+}
+
+func TestCloseBundleRejectsMergeProofForRecordedCombinedLease(t *testing.T) {
+	workspace := t.TempDir()
+	installWorkflowBacklogitConfig(t, workspace)
+	if _, err := session.Acquire(t.Context(), workspace, session.AcquireOptions{ShipmentID: "249-S", SessionID: "ship", Role: session.RoleShip, PRMode: "combined", PID: os.Getpid()}); err != nil {
+		t.Fatal(err)
+	}
+	originalRun := runCloseBundleFunc
+	called := false
+	runCloseBundleFunc = func(context.Context, shipmentclose.CloseBundleOptions) shipmentclose.CloseBundleResult {
+		called = true
+		return shipmentclose.CloseBundleResult{ExitCode: 0}
+	}
+	t.Cleanup(func() { runCloseBundleFunc = originalRun })
+	var stdout, stderr strings.Builder
+	rc := RunCloseBundle([]string{"--workspace", workspace, "--shipment", "249-S", "--feature", "242-F", "--merge-sha", strings.Repeat("a", 40), "--dry-run", "--json"}, &stdout, &stderr)
+	if rc != 2 || called || !strings.Contains(stderr.String(), "combined mode closes in-branch") {
+		t.Fatalf("native combined close accepted merge proof: %d called=%t %s %s", rc, called, &stdout, &stderr)
+	}
+}
+
 func TestCloseBundleSessionVerificationAllowsMatchingClosedSplitLease(t *testing.T) {
 	workspace := t.TempDir()
 	mustWorkflowGit(t, workspace, "init", "-b", "main")
@@ -2105,6 +2204,62 @@ func TestCloseBundleSessionVerificationAllowsMatchingClosedSplitLease(t *testing
 	}
 	if err := verifyCloseBundleWorkflowSession(context.Background(), workspace, lease.ShipmentID, lease.SessionID, "", strings.Repeat("c", 40)); err == nil {
 		t.Fatal("mismatched closed split lease passed verification")
+	}
+	if err := os.WriteFile(filepath.Join(workspace, ".gsd", "config.yaml"), []byte("workflow:\n  enforce_session_per_shipment: false\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyCloseBundleWorkflowSession(context.Background(), workspace, lease.ShipmentID, "", "", mergeSHA); err != nil {
+		t.Fatalf("closed split lease blocked legacy non-enforced retry without a session ID: %v", err)
+	}
+	installWorkflowBacklogitConfig(t, workspace)
+	originalRun := runCloseBundleFunc
+	originalResolve := shipmentclose.ResolveBacklogitBinaryFunc
+	called := 0
+	runCloseBundleFunc = func(ctx context.Context, opts shipmentclose.CloseBundleOptions) shipmentclose.CloseBundleResult {
+		called++
+		if opts.MergeSHA != mergeSHA || opts.SessionTransitionFunc == nil {
+			t.Fatalf("closed split retry lost merge proof or transition: %+v", opts)
+		}
+		if err := opts.SessionTransitionFunc(ctx); err != nil {
+			t.Fatalf("closed split retry transition: %v", err)
+		}
+		return shipmentclose.CloseBundleResult{ExitCode: 0}
+	}
+	shipmentclose.ResolveBacklogitBinaryFunc = func(string) (shipmentclose.ResolvedBinary, error) {
+		return shipmentclose.ResolvedBinary{Path: "backlogit", SHA256: strings.Repeat("a", 64)}, nil
+	}
+	t.Cleanup(func() {
+		runCloseBundleFunc = originalRun
+		shipmentclose.ResolveBacklogitBinaryFunc = originalResolve
+	})
+	for _, extra := range [][]string{{"--merge-sha", mergeSHA}, {}} {
+		var stdout, stderr strings.Builder
+		args := []string{"--workspace", workspace, "--shipment", lease.ShipmentID, "--feature", "242-F", "--json"}
+		rc := RunCloseBundle(append(args, extra...), &stdout, &stderr)
+		if rc != 0 {
+			t.Fatalf("legacy retry %v: %d %s %s", extra, rc, &stdout, &stderr)
+		}
+	}
+	if called != 2 {
+		t.Fatalf("legacy retry transitions: %d", called)
+	}
+	var stdout, stderr strings.Builder
+	rc := RunCloseBundle([]string{"--workspace", workspace, "--shipment", lease.ShipmentID, "--feature", "242-F", "--session-id", "wrong", "--merge-sha", mergeSHA, "--json"}, &stdout, &stderr)
+	if rc != 2 || called != 2 || !strings.Contains(stderr.String(), "SESSION_MISMATCH") {
+		t.Fatalf("explicit mismatch reached archive: %d %s %s", rc, &stdout, &stderr)
+	}
+	stage, err := session.Acquire(context.Background(), workspace, session.AcquireOptions{ShipmentID: "250-S", SessionID: "stage-closed", Role: session.RoleStage, PRMode: "split", PID: os.Getpid()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := session.Release(context.Background(), workspace, session.ReleaseOptions{ShipmentID: stage.ShipmentID, SessionID: stage.SessionID, MergeSHA: mergeSHA}); err != nil {
+		t.Fatal(err)
+	}
+	stdout.Reset()
+	stderr.Reset()
+	rc = RunCloseBundle([]string{"--workspace", workspace, "--shipment", stage.ShipmentID, "--feature", "242-F", "--session-id", stage.SessionID, "--merge-sha", mergeSHA, "--json"}, &stdout, &stderr)
+	if rc != 2 || called != 2 || !strings.Contains(stderr.String(), "Ship-owned") {
+		t.Fatalf("closed Stage lease reached archive: %d %s %s", rc, &stdout, &stderr)
 	}
 }
 

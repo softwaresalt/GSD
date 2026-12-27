@@ -24,6 +24,7 @@ Usage:
   gsd stage verify      Verify Stage readiness, Markdown, plan cadence, and generated files
   gsd ship              Start, verify, or close a shipment with a single lifecycle command
   gsd gate check        Run deterministic validation gates on modified files
+  gsd gate file-budgets Admit proposed, live task, or shipment File Budgets (read-only)
   gsd gate pre-review   Run detector-based pre-review analysis on the current diff
   gsd gate size         Estimate a task's T-shirt size and write it back
   gsd gate copilot-review    Fail-closed pre-merge gate: Copilot review complete + threads resolved + body findings dispositioned
@@ -124,7 +125,7 @@ func RunWith(argv []string, stdin io.Reader, stdout, stderr io.Writer, reg *ops.
 	case "ship":
 		return runShip(rest, stdout, stderr)
 	case "gate":
-		return runGateWithFormat(rest, stdout, stderr)
+		return runGateWithFormatInput(rest, stdin, stdout, stderr)
 	case "review":
 		return runReview(rest, stdout, stderr)
 	case "shipment":

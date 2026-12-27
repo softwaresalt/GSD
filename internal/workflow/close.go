@@ -121,7 +121,33 @@ func runCloseBundleCommand(args []string, local bool, stdout, stderr io.Writer) 
 	closureMode := ""
 	if flags["--in-branch"] {
 		closureMode = "in_branch"
-	} else if mergeSHA == "" && !flags["--dry-run"] {
+	}
+	prMode, recordedMode, err := session.ResolveShipmentPRMode(ctx, workspace, shipmentID, values["--pr-mode"])
+	if err != nil {
+		writef(stderr, "resolve PR mode: %v\n", err)
+		return 2
+	}
+	if recordedMode != "" && values["--pr-mode"] == "" {
+		values["--pr-mode"] = recordedMode
+	}
+	if closureMode == "in_branch" && prMode == "split" {
+		writeln(stderr, "split PR mode cannot use --in-branch; supply --merge-sha instead")
+		return 2
+	}
+	if closureMode != "in_branch" && prMode == "combined" && mergeSHA != "" {
+		writeln(stderr, "combined mode closes in-branch; use --anchor-sha instead of --merge-sha")
+		return 2
+	}
+	effectiveSessionID, mergeSHA, err = resolveCloseBundleSession(ctx, workspace, shipmentID, effectiveSessionID, closureMode, mergeSHA)
+	if err != nil {
+		writef(stderr, "session verification: %v\n", err)
+		return 2
+	}
+	if closureMode != "in_branch" && mergeSHA == "" && !flags["--dry-run"] {
+		if prMode == "combined" {
+			writeln(stderr, "combined mode closes in-branch; use --in-branch and --anchor-sha")
+			return 2
+		}
 		writeln(stderr, "split close-bundle requires --merge-sha merge proof")
 		return 2
 	}

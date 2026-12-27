@@ -33,18 +33,77 @@ These commands accept `--workspace PATH` and either `--json` or
 
 | Command | What it does |
 | --- | --- |
-| `gsd stage verify [--shipment ID] [--plan PATH]` | Checks frontmatter and Markdown on the committed diff and pending documents, self-install render drift, backlog DAG readiness, and plan cadence when a plan is supplied. Does not authorize a claim. |
-| `gsd ship start SHIPMENT [--session-id ID]` | Validates branch and topology, verifies or acquires a Ship lease, claims a queued shipment, and refreshes the test graph. An already-active target is not claimed again. Checkpoint recovery still requires its existing approval path. |
+| `gsd stage verify [--shipment ID] [--plan PATH]` | Checks frontmatter and Markdown on the committed diff and pending documents, self-install render drift, backlog DAG readiness, plan cadence when supplied, and live task File Budgets when a shipment is supplied. Does not authorize a claim. |
+| `gsd ship start SHIPMENT [--session-id ID]` | Validates branch, topology, and live task File Budgets before a new Ship lease or queued claim; queued P-011 carry-forward paths must already be published. Verifies or acquires the lease, claims a queued shipment, and refreshes the test graph. An already-active target is not claimed again. Checkpoint recovery still requires its existing approval path. |
 | `gsd ship verify --shipment ID [--task ID \| --linux-ci]` | Runs selective checks over a task's File Budget, or the pre-PR lanes plus workspace hygiene and pre-review detectors for the entire shipment. Detector findings are reported as review signals. |
 | `gsd ship close SHIPMENT [--feature ID] [--dry-run]` | Selects the normal SAFE_CLOSE path and reports compaction thresholds without running compaction. Supply `--anchor-sha` for in-branch closure or `--merge-sha` for post-merge closure when the lease does not already record the proof. `--dry-run` previews without closing. Cascade approval and reanchor remain on `gsd shipment close-bundle`. |
 
 Stage verify, Ship start, and Ship verify accept `--base REF` (default
 `main`). Ship commands accept `--session-id ID`; otherwise they use
-`GSD_SESSION_ID` or `ship:<shipment-id>`. Legacy `gate`, `workflow`, `session`,
-and `shipment` commands remain available.
+`GSD_SESSION_ID` or `ship:<shipment-id>`. When session enforcement is disabled,
+shipment-wide verify and close also use an active recorded Ship session when
+neither is supplied; an explicit flag or environment value is never replaced.
+Legacy split close can reuse a released Ship session and its matching merge
+proof when neither is supplied. Legacy `gate`, `workflow`, `session`, and
+`shipment` commands remain available; direct `session acquire` supports Stage
+only. Ship acquisition must use `gsd ship start` for File Budget admission.
+An existing lease's recorded PR mode takes precedence for Ship start retries,
+queued topology, and close; queued split mode still requires the shipment
+manifest to be merged onto the default branch before claim. A recorded combined
+mode cannot downgrade an explicitly configured split mode; native close also
+rejects an explicit `--pr-mode` that contradicts the recorded lease.
 `ship start` binds the lease to its parent process by default. When an
 automation launches a fresh shell on each call, pass `--owner-pid PID` to name
 the same long-lived local owner. A dead owner still requires checkpoint recovery.
+
+For a pre-existing Ship lease without an admission snapshot, retain the lease and
+use `gsd ship start SHIPMENT --session-id ID --owner-pid PID --migrate-admission
+--operator-reason "approved legacy migration"` only after explicit operator
+approval. It strictly admits every member, including completed/archive records,
+and records the snapshot without replacing the lease. Invalid members halt for
+Stage repair; no state is deleted or reconstructed from current statuses. The
+operator reason and UTC timestamp are retained with the snapshot. An existing
+Stage-owned lease can be explicitly transferred to Ship by the same owner
+(session ID, PID, and host) only while it is active and executing; finalized
+leases are refused. Use `--takeover-stage --operator-reason "approved Stage
+handoff"`; the approval and intake snapshot are recorded with the role transfer.
+
+### File Budget Admission
+
+`gsd gate file-budgets` is a read-only admission surface shared by Stage, Ship,
+Orchestrator routing, and standalone harvest. Select exactly one source:
+
+* `--stdin` reads a proposed Markdown task body from standard input, at most
+  1 MiB; it does not strip frontmatter or leading thematic rules. Add `--record`
+  when the input is a complete task record with frontmatter. An optional
+  `--task ID` labels diagnostics when an actual ID is already known. No shipment
+  ID or predicted task ID is needed.
+* `--task ID` reads the live backlog record in the working tree; use the actual
+  ID returned by the backlog tool for harvest read-back.
+* `--shipment ID` checks all live executable task members, including uncommitted
+  records. Archived and completed task members are skipped; unavailable or
+  unreadable live records and invalid budgets fail closed and name the task.
+  Add `--revision REF` to read committed records at a selected branch or commit
+  without switching the working tree (for example, Orchestrator routing). An
+  already-queued shipment may not have its implementation branch yet: use the
+  verified branch-creation source in that case (the explicit default branch ref
+  in `combined`; in `split`, verify the Plan PR merge is an ancestor of the
+  synchronized default-branch tip, then use that tip as the source, not the
+  older Plan commit). Recover prior Plan evidence when needed and route missing
+  committed task records back to Stage for publication. Do not fall back when
+  a selected ref exists but fails admission; never use unqualified `HEAD`.
+
+Use `--workspace PATH` when running from another directory, and `--json` or
+`--format toon|json|text` for the result. The validator is not a mutation surface
+and does not change receipts, claims, or historical tasks. Admission uses
+`filebudget.Admit`, stricter than Ship's ownership parser `filebudget.Parse`: an
+unindented bullet containing one backticked, forward-slash path, with only blank
+lines and one-line comments in the section; put notes under a separate `##` heading.
+Task verification applies `Admit` to the live record and to `HEAD` for live work,
+then compares normalized paths before selective checks. Ship start records the
+admitted task IDs in an admission sidecar; tasks completed during that shipment
+still require strict admission, while tasks not admitted there retain the legacy
+ownership reader. A lease without the snapshot fails closed for completed tasks.
 
 Task-finish, rubber-duck, and pre-PR receipts record an additive
 `code_tree_oid` in `.gsd/runtime/receipts/`. The digest covers committed Git

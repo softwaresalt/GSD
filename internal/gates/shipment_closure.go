@@ -367,7 +367,10 @@ func ParseMarkdownFrontmatter(path string) (map[string]any, string, error) {
 	if err != nil {
 		return map[string]any{}, "", nil
 	}
-	text := string(raw)
+	return parseMarkdownFrontmatterText(string(raw))
+}
+
+func parseMarkdownFrontmatterText(text string) (map[string]any, string, error) {
 	m := duplicateFrontmatterSplitterRe.FindStringSubmatch(text)
 	if m == nil {
 		return map[string]any{}, text, nil
@@ -427,6 +430,10 @@ func LocateItemFile(storageRoot, itemID string) (string, string, map[string]any)
 		return "missing", "", map[string]any{}
 	}
 
+	return locateItemAt(location, candidate, itemID)
+}
+
+func locateItemAt(location, candidate, itemID string) (string, string, map[string]any) {
 	if backlogroot.IsSymlinkOrReparsePoint(candidate) {
 		return "corrupt", candidate, map[string]any{
 			"_corruption_reason": fmt.Sprintf("File '%s' is a symlink or reparse point, which is rejected.", candidate),

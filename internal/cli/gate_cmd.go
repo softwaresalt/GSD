@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/softwaresalt/GSD/internal/backlogroot"
 	"github.com/softwaresalt/GSD/internal/detectors"
@@ -19,6 +20,7 @@ import (
 	"github.com/softwaresalt/GSD/internal/detectors/doc"
 	"github.com/softwaresalt/GSD/internal/detectors/par"
 	"github.com/softwaresalt/GSD/internal/detectors/rc"
+	"github.com/softwaresalt/GSD/internal/filebudget"
 	"github.com/softwaresalt/GSD/internal/gates"
 	"github.com/softwaresalt/GSD/internal/gitops"
 	"github.com/softwaresalt/GSD/internal/ops"
@@ -35,6 +37,7 @@ const GateUsage = `gsd gate — deterministic lifecycle gates
 
 Subcommands:
   check              Run deterministic validation gates on modified files (pre_task_completion).
+  file-budgets       Read-only admission: --shipment ID [--revision REF] | --task ID | --stdin [--record].
   pre-review         Run detector-based pre-review analysis on the current diff.
   size               Estimate a task's T-shirt size and write it back (pre_execution).
   copilot-review     Fail-closed pre-merge gate: Copilot review complete for HEAD + threads resolved.
@@ -74,6 +77,8 @@ func runGate(args []string, stdout, stderr io.Writer) int {
 	switch sub {
 	case "check":
 		return runGateCheck(rest, stdout, stderr)
+	case "file-budgets":
+		return runGateFileBudgets(rest, os.Stdin, stdout, stderr)
 	case "pre-review":
 		return runGatePreReview(rest, stdout, stderr)
 	case "skillc-evidence":
@@ -109,6 +114,127 @@ func runGate(args []string, stdout, stderr io.Writer) int {
 		write(stderr, GateUsage)
 		return 2
 	}
+}
+
+func runGateFileBudgets(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	const usage = "Usage: gsd gate file-budgets [--workspace PATH] (--shipment ID [--revision REF] | --task ID | --stdin [--task ID] [--record]) [--json|--format toon|json|text]\n"
+	_, normalized, formatErr := parseExtendedOutputFormat(args)
+	if formatErr == nil && fileBudgetHelp(normalized) {
+		write(stdout, usage)
+		return 0
+	}
+	flags, err := parseCommandFlags(args, map[string]bool{"--workspace": true, "--shipment": true, "--task": true, "--revision": true}, map[string]bool{"--stdin": true, "--record": true}, FormatText)
+	if err == nil {
+		err = allowCommandFormats(flags, FormatText, FormatJSON, FormatTOON)
+	}
+	if err == nil {
+		shipment, task, proposed := flags.values["--shipment"], flags.values["--task"], flags.bools["--stdin"]
+		switch {
+		case shipment != "" && (task != "" || proposed):
+			err = errors.New("--shipment cannot be combined with --task or --stdin")
+		case flags.bools["--record"] && !proposed:
+			err = errors.New("--record requires --stdin")
+		case flags.values["--revision"] != "" && shipment == "":
+			err = errors.New("--revision requires --shipment")
+		case shipment == "" && task == "" && !proposed:
+			err = errors.New("specify --shipment ID, --task ID, or --stdin")
+		}
+	}
+	if err != nil {
+		writeln(stderr, err)
+		write(stderr, usage)
+		return 2
+	}
+	workspace, err := lifecycleWorkspace(flags)
+	if err != nil {
+		writeln(stderr, err)
+		return 2
+	}
+	type result struct {
+		Status   string                 `json:"status"`
+		Shipment string                 `json:"shipment,omitempty"`
+		Tasks    []gates.TaskFileBudget `json:"tasks"`
+		Message  string                 `json:"message,omitempty"`
+	}
+	report := result{Status: "pass", Shipment: flags.values["--shipment"], Tasks: []gates.TaskFileBudget{}}
+	task := flags.values["--task"]
+	switch {
+	case flags.bools["--stdin"]:
+		raw, readErr := io.ReadAll(io.LimitReader(stdin, (1<<20)+1))
+		if readErr != nil {
+			err = fmt.Errorf("read proposed task body: %w", readErr)
+		} else if len(raw) > 1<<20 {
+			err = errors.New("proposed task body exceeds 1 MiB")
+		} else {
+			body := string(raw)
+			if !utf8.Valid(raw) {
+				err = errors.New("file is not valid UTF-8")
+			} else if flags.bools["--record"] {
+				body, err = filebudget.Body(raw)
+			}
+			if err == nil {
+				paths, admitErr := filebudget.Admit(body)
+				entry := gates.TaskFileBudget{ID: task, Status: "pass", Paths: paths}
+				if admitErr != nil {
+					entry.Status, entry.Message = "fail", admitErr.Error()
+					err = admitErr
+				}
+				report.Tasks = append(report.Tasks, entry)
+			}
+		}
+		if err != nil && task != "" {
+			err = fmt.Errorf("%s: %w", task, err)
+		}
+	case task != "":
+		var entry gates.TaskFileBudget
+		entry, err = gates.CheckTaskFileBudget(workspace, task)
+		if err != nil {
+			entry.Status, entry.Message = "fail", err.Error()
+		}
+		report.Tasks = append(report.Tasks, entry)
+	default:
+		if revision := flags.values["--revision"]; revision != "" {
+			report.Tasks, err = gates.ShipmentFileBudgetsAtRevision(workspace, report.Shipment, revision)
+		} else {
+			report.Tasks, err = gates.ShipmentFileBudgets(workspace, report.Shipment)
+		}
+	}
+	if err != nil {
+		report.Status, report.Message = "fail", err.Error()
+	}
+	if flags.format == FormatText {
+		writeln(stdout, "file-budgets: "+report.Status)
+		for _, entry := range report.Tasks {
+			writef(stdout, "  %s: %s", entry.ID, entry.Status)
+			if entry.Message != "" {
+				writef(stdout, " (%s)", entry.Message)
+			}
+			writeln(stdout)
+		}
+		if report.Message != "" {
+			writeln(stderr, report.Message)
+		}
+	} else if rc := workflow.EmitValue(report, outputFormatName(flags.format), stdout, stderr); rc != 0 {
+		return rc
+	}
+	if err != nil {
+		return 1
+	}
+	return 0
+}
+
+func fileBudgetHelp(args []string) bool {
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--workspace", "--shipment", "--task", "--revision", "--format":
+			if i+1 < len(args) && !strings.HasPrefix(args[i+1], "--") {
+				i++
+			}
+		case "help", "--help", "-h":
+			return true
+		}
+	}
+	return false
 }
 
 func runGateLeafDiff(args []string, stdout, stderr io.Writer) int {
@@ -1013,6 +1139,7 @@ func runGatePipelineTopology(args []string, stdout, stderr io.Writer) int {
 	emitJSON := false
 	force := false
 	captureBaseline := false
+	preDispatch := false
 	var ownedPaths []string
 
 	for i := 0; i < len(args); i++ {
@@ -1056,6 +1183,8 @@ func runGatePipelineTopology(args []string, stdout, stderr io.Writer) int {
 			emitJSON = true
 		case "--capture-baseline":
 			captureBaseline = true
+		case "--pre-dispatch":
+			preDispatch = true
 		case "--owned-path":
 			i++
 			if i >= len(args) {
@@ -1104,6 +1233,10 @@ func runGatePipelineTopology(args []string, stdout, stderr io.Writer) int {
 		writeln(stderr, "--bootstrap-grant-invocation requires --mode agent --phase pre_claim")
 		return 2
 	}
+	if preDispatch && (mode != "agent" || phase != "pre_claim") {
+		writeln(stderr, "--pre-dispatch requires --mode agent --phase pre_claim")
+		return 2
+	}
 	if phase == "" {
 		if mode == "agent" {
 			writeln(stderr, "agent mode requires --phase")
@@ -1119,6 +1252,23 @@ func runGatePipelineTopology(args []string, stdout, stderr io.Writer) int {
 	if (mode == "agent" || phase == "pre_claim" || phase == "post_claim" || phase == "lifecycle") && shipment == "" {
 		writeln(stderr, "this mode/phase requires --shipment <id>")
 		return 2
+	}
+	var modeErr error
+	modeToken := gates.TokenWorkflowPRModeInvalid
+	if shipment != "" {
+		_, recorded, err := session.ResolveShipmentPRMode(context.Background(), workspace, shipment, prModeOverride)
+		if err != nil {
+			modeErr = err
+			var leaseErr *session.LeaseError
+			if errors.As(err, &leaseErr) {
+				modeToken = string(leaseErr.Code)
+			}
+		}
+		if prModeOverride == "" {
+			prModeOverride = recorded
+		}
+	} else {
+		_, _, modeErr = session.ResolveLeasePRMode(workspace, nil, prModeOverride)
 	}
 	var shipVal any
 	if shipment != "" {
@@ -1154,6 +1304,9 @@ func runGatePipelineTopology(args []string, stdout, stderr io.Writer) int {
 	}
 	claimNotObserved := shipmentChecks[0].Status == "retry_required" && shipmentChecks[0].Token == gates.TokenClaimNotObserved
 	sessionBlocked := false
+	if modeErr != nil {
+		appendCheck(gates.TopologyCheck{Name: "pr_mode", Status: "blocked", Token: modeToken, Message: modeErr.Error()})
+	}
 	for _, check := range shipmentChecks[:3] {
 		appendCheck(check)
 	}
@@ -1186,8 +1339,12 @@ func runGatePipelineTopology(args []string, stdout, stderr io.Writer) int {
 			sessionBlocked = check.Status == "blocked"
 		}
 	}
-	if prModeOverride != "" || gates.HasConfiguredWorkflowPRMode(workspace) {
-		appendCheck(gates.EvaluatePRModeStagingAdmission(workspace, shipment, phase, prModeOverride))
+	if preDispatch || prModeOverride != "" || gates.HasConfiguredWorkflowPRMode(workspace) {
+		if preDispatch {
+			appendCheck(gates.EvaluatePRModeStagingAdmissionForDispatch(workspace, shipment, phase, prModeOverride))
+		} else {
+			appendCheck(gates.EvaluatePRModeStagingAdmission(workspace, shipment, phase, prModeOverride))
+		}
 	}
 	// Holds are evaluated independently of the branch verdict: a forced branch
 	// block must never skip hold detection.
@@ -1266,13 +1423,18 @@ func runGatePipelineTopology(args []string, stdout, stderr io.Writer) int {
 	primary := blockingCheck{}
 	if len(blocking) > 0 {
 		primary = blocking[0]
+		invalidMode := modeErr != nil
 		for _, b := range blocking {
-			if b.token == gates.TokenStashHoldScanUnavailable {
+			if b.token == gates.TokenStashHoldScanUnavailable && primary.token != gates.TokenWorkflowPRModeInvalid && primary.token != modeToken {
+				primary = b
+			}
+			if b.token == gates.TokenWorkflowPRModeInvalid {
+				invalidMode = true
 				primary = b
 			}
 		}
 		message = primary.message
-		if force && !holdUnavailable && !sessionBlocked {
+		if force && !holdUnavailable && !sessionBlocked && !invalidMode {
 			// An override of a real BLOCK must leave durable evidence; fail closed otherwise.
 			var tokens []string
 			var overridden []map[string]string
@@ -1294,7 +1456,9 @@ func runGatePipelineTopology(args []string, stdout, stderr io.Writer) int {
 			}
 		} else {
 			if force {
-				if sessionBlocked {
+				if invalidMode {
+					writef(stderr, "--force cannot override %s; the BLOCK stands\n", modeToken)
+				} else if sessionBlocked {
 					writeln(stderr, "--force cannot override the session lease check; the BLOCK stands")
 				} else {
 					writeln(stderr, "--force cannot override "+gates.TokenStashHoldScanUnavailable+"; the BLOCK stands")

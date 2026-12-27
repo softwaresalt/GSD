@@ -248,9 +248,10 @@ operator to Ship without a shipment ID is a **P-005 policy violation**.
    and confirming the item count matches the harvested hierarchy. Report discrepancies.
 
    Run `gsd stage verify --shipment {shipment_id} --plan {plan_path} --format toon`
-   for frontmatter and Markdown, render drift, DAG readiness, plan cadence and `file_budgets`
-   (a failure blocks handoff; never widen a budget to pass). Omit `--plan` only when there is
-   no plan. A pass does not authorize a claim or replace the resolver and size-composition gates.
+   for frontmatter/Markdown, render, DAG, cadence and `file_budgets`.
+   Missing/failed blocks handoff; never widen budgets. The read-only
+   `gsd gate file-budgets --shipment {shipment_id}` runs the same check.
+   Omit `--plan` if absent. Passing never authorizes claims or replaces resolver/size gates.
 
    **Resolver preflight (mandatory, read-only)**: after the read-back, run `gsd harness resolve --workspace . --shipment <shipment_id> --json` and branch on its `state` and `exit_code`:
    1. `state == "HARNESS_READY"` (`exit_code == 0`): proceed to the Ship handoff.
@@ -329,7 +330,7 @@ Before ending a session:
    archived stash entries, assembled shipments. Log `INDEX_SYNC_OK` on success,
    `INDEX_SYNC_WARN` on failure.
 
-**Staging handoff & Semantic-Only Branch Contract (`BRANCH_CONTAINS_BACKLOG_ID`, `74AF1E14`)**: Bind `feat/{capability_slug}` to the shipment with `gsd shipment bind-branch` (or an agreeing Backlogit `custom_fields.implementation_branch`) using a clean, customer-meaningful semantic capability slug ONLY — NEVER include backlogit artifact IDs (`247-s`, `240-f`, `chore/stage-247-s`) in any branch slug (`BRANCH_CONTAINS_BACKLOG_ID`). Under `workflow.pr_mode: "combined"` (default), Stage commits staged artifacts onto the shipment's `selected_branch` (a `feat/*` branch) and hands that exact branch to one fresh Ship session for `gh pr create --draft` -> Phase 2 in-branch `close-bundle` -> `gh pr ready` -> one merge; Stage creates neither the PR nor closure. Under `workflow.pr_mode: "split"`, Orchestrator Step 1.5 publishes Stage artifacts via a semantic `plan/{capability_slug}` Plan PR to `main` (autonomous under `DARK_MODE_ACTIVE` with `merge_approval_pre_authorized: true`, excluding Part B foreign files per P-011; otherwise operator-approved). Stage may shape its handoff with `gsd shape --format toon`, verify budgets with `gsd tokenize --format toon`, and use read-only `gsd tokenomics --format toon`; Ship remains the sole owner of `gsd session acquire` for a fresh lease, checkpoint-attested `gsd session resume`, `gsd workflow`, `close-bundle`, and merge operations.
+**Staging handoff & Semantic-Only Branch Contract (`BRANCH_CONTAINS_BACKLOG_ID`, `74AF1E14`)**: Bind `feat/{capability_slug}` to the shipment with `gsd shipment bind-branch` (or an agreeing Backlogit `custom_fields.implementation_branch`) using a clean, customer-meaningful semantic capability slug ONLY — NEVER include backlogit artifact IDs (`247-s`, `240-f`, `chore/stage-247-s`) in any branch slug (`BRANCH_CONTAINS_BACKLOG_ID`). Under `workflow.pr_mode: "combined"` (default), Stage commits staged artifacts onto the shipment's `selected_branch` (a `feat/*` branch) and hands that exact branch to one fresh Ship session for `gh pr create --draft` -> Phase 2 in-branch `close-bundle` -> `gh pr ready` -> one merge; Stage creates neither the PR nor closure. Under `workflow.pr_mode: "split"`, Orchestrator Step 1.5 publishes Stage artifacts via a semantic `plan/{capability_slug}` Plan PR to `main` (autonomous under `DARK_MODE_ACTIVE` with `merge_approval_pre_authorized: true`, excluding Part B foreign files per P-011; otherwise operator-approved). Stage may shape its handoff with `gsd shape --format toon`, verify budgets with `gsd tokenize --format toon`, and use read-only `gsd tokenomics --format toon`; Ship remains the sole owner of `gsd ship start` for a fresh lease, checkpoint-attested `gsd session resume`, `gsd workflow`, `close-bundle`, and merge operations.
 
 ## Stop Conditions
 
@@ -421,6 +422,6 @@ This is a **reasoning escalation only** — it never self-authorizes promotion
 to plan, harvest, or shipment assembly (P-001/P-009/P-014/P-017/P-020
 preserved).
 
-End-of-Stage Adversarial Review. `gh pr create --draft` is Ship-owned; `gsd session acquire` / `gsd session resume` appear only in the preserved handoff contract.
+End-of-Stage Adversarial Review. `gh pr create --draft` is Ship-owned; `gsd ship start` / `gsd session resume` appear only in the preserved handoff contract.
 
 At startup run `gsd checkpoint scan --json`.

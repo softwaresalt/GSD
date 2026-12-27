@@ -538,6 +538,113 @@ func TestWorkflowPRModeSplitAndCombined(t *testing.T) {
 	}
 }
 
+func TestWorkflowPRModeLegacySessionOnlyConfigHasNoMode(t *testing.T) {
+	ws := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(ws, ".gsd"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, ".gsd", "config.yaml"), []byte("workflow:\n  enforce_session_per_shipment: false\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mode, err := ResolveWorkflowPRMode(ws, "")
+	if err != nil || mode != "combined" || !HasConfiguredWorkflowPRMode(ws) {
+		t.Fatalf("legacy session-only config declared a PR mode: %q %v configured=%t", mode, err, HasConfiguredWorkflowPRMode(ws))
+	}
+	if err := os.WriteFile(filepath.Join(ws, ".gsd", "config.yaml"), []byte("schema_version: '1.4.0'\nworkflow:\n  enforce_session_per_shipment: false\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ResolveWorkflowPRMode(ws, ""); err == nil || !strings.Contains(err.Error(), TokenWorkflowPRModeInvalid) {
+		t.Fatalf("explicit unsupported schema was treated as legacy: %v", err)
+	}
+}
+
+func TestWorkflowPRModePreDispatchUsesVerifiedCreationSource(t *testing.T) {
+	if !gitAvailable() {
+		t.Skip("git unavailable")
+	}
+	ws := t.TempDir()
+	hermeticGit(t, ws, "init", "-b", "main")
+	writeShipment(t, ws, "250-S", "Queued dispatch", "    implementation_branch: feat/queued-dispatch\n")
+	hermeticGit(t, ws, "add", ".backlogit/queue/250-S.md")
+	hermeticGit(t, ws, "commit", "-m", "publish verified creation source")
+	if got := EvaluatePRModeStagingAdmission(ws, "250-S", "pre_claim", "combined"); got.Status != "blocked" {
+		t.Fatalf("Ship full pre_claim must still require implementation branch: %+v", got)
+	}
+	got := EvaluatePRModeStagingAdmissionForDispatch(ws, "250-S", "pre_claim", "combined")
+	if got.Status != "pass" || got.Details["creation_source"] != "refs/heads/main" || got.Details["creation_source_sha"] == "" {
+		t.Fatalf("dispatch did not verify creation source: %+v", got)
+	}
+	hermeticGit(t, ws, "switch", "-c", "feat/queued-dispatch")
+	if err := os.Remove(filepath.Join(ws, ".backlogit", "queue", "250-S.md")); err != nil {
+		t.Fatal(err)
+	}
+	hermeticGit(t, ws, "add", "-A")
+	hermeticGit(t, ws, "commit", "-m", "remove manifest from selected branch")
+	hermeticGit(t, ws, "switch", "main")
+	if got := EvaluatePRModeStagingAdmissionForDispatch(ws, "250-S", "pre_claim", "combined"); got.Status != "blocked" {
+		t.Fatalf("dispatch fell back despite existing selected branch: %+v", got)
+	}
+}
+
+func TestWorkflowPRModePreDispatchIgnoresUnselectedAlias(t *testing.T) {
+	if !gitAvailable() {
+		t.Skip("git unavailable")
+	}
+	ws := t.TempDir()
+	hermeticGit(t, ws, "init", "-b", "main")
+	writeShipment(t, ws, "250-S", "Queued dispatch", "")
+	hermeticGit(t, ws, "add", ".backlogit/queue/250-S.md")
+	hermeticGit(t, ws, "commit", "-m", "publish verified default source")
+	hermeticGit(t, ws, "switch", "-c", "chore/queued-dispatch")
+	if err := os.Remove(filepath.Join(ws, ".backlogit", "queue", "250-S.md")); err != nil {
+		t.Fatal(err)
+	}
+	hermeticGit(t, ws, "add", "-A")
+	hermeticGit(t, ws, "commit", "-m", "unselected alias has no manifest")
+	hermeticGit(t, ws, "switch", "main")
+	got := EvaluatePRModeStagingAdmissionForDispatch(ws, "250-S", "pre_claim", "combined")
+	if got.Status != "pass" || got.Details["creation_source"] != "refs/heads/main" {
+		t.Fatalf("unselected alias blocked dispatch: %+v", got)
+	}
+}
+
+func TestWorkflowPRModeDispatchManifestUsesQualifiedBranchRef(t *testing.T) {
+	if !gitAvailable() {
+		t.Skip("git unavailable")
+	}
+	ws := t.TempDir()
+	hermeticGit(t, ws, "init", "-b", "main")
+	hermeticGit(t, ws, "commit", "--allow-empty", "-m", "initial")
+	hermeticGit(t, ws, "switch", "-c", "feat/queued-dispatch")
+	writeShipment(t, ws, "250-S", "Queued dispatch", "    implementation_branch: feat/queued-dispatch\n")
+	hermeticGit(t, ws, "add", ".backlogit/queue/250-S.md")
+	hermeticGit(t, ws, "commit", "-m", "publish selected branch")
+	hermeticGit(t, ws, "tag", "feat/queued-dispatch", "main")
+	hermeticGit(t, ws, "switch", "main")
+	writeShipment(t, ws, "250-S", "Queued dispatch", "    implementation_branch: feat/queued-dispatch\n")
+	got := EvaluatePRModeStagingAdmissionForDispatch(ws, "250-S", "pre_claim", "combined")
+	if got.Status != "pass" || got.Details["probed_branch"] != "feat/queued-dispatch" {
+		t.Fatalf("same-named tag shadowed selected branch manifest: %+v", got)
+	}
+}
+
+func TestWorkflowPRModeDispatchDoesNotTreatRemoteBranchAsNew(t *testing.T) {
+	if !gitAvailable() {
+		t.Skip("git unavailable")
+	}
+	ws := t.TempDir()
+	hermeticGit(t, ws, "init", "-b", "main")
+	writeShipment(t, ws, "250-S", "Queued dispatch", "    implementation_branch: feat/queued-dispatch\n")
+	hermeticGit(t, ws, "add", ".backlogit/queue/250-S.md")
+	hermeticGit(t, ws, "commit", "-m", "default source")
+	sha, _ := hermeticGit(t, ws, "rev-parse", "HEAD")
+	hermeticGit(t, ws, "update-ref", "refs/remotes/origin/feat/queued-dispatch", sha)
+	got := EvaluatePRModeStagingAdmissionForDispatch(ws, "250-S", "pre_claim", "combined")
+	if got.Status != "blocked" || !strings.Contains(got.Message, "remote") {
+		t.Fatalf("remote branch was treated as new: %+v", got)
+	}
+}
+
 func TestMechanicalHomogeneousBatchSizing(t *testing.T) {
 	// 18 mechanical files in 1 subsystem at low complexity -> Size M (SplitRequired=false).
 	est, err := EstimateTaskSizeWithHomogeneity(18, 600, 1, 1, "L", "low", "mechanical")

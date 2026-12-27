@@ -39,6 +39,8 @@ Usage:
     [--format toon|json|raw]
   gsd session capability-health [--phase <id>] [--index-token <token>] [--header]
     [--workspace <path>] [--json] [--format toon|json|text]
+
+Direct acquisition supports Stage only; Ship must use gsd ship start for File Budget admission.
 `
 
 const TokenomicsUsage = `gsd tokenomics — producer-backed token accounting and test-duration export
@@ -223,15 +225,26 @@ func runSessionAcquire(args []string, stdout, stderr io.Writer) int {
 	if err := allowCommandFormats(flags, FormatTOON, FormatJSON, FormatText); err != nil {
 		return sessionUsageError(err, stderr)
 	}
+	if role := flags.values["--role"]; role == "" || role == "ship" {
+		writeln(stderr, "direct Ship session acquisition is refused; use gsd ship start for File Budget admission")
+		return 1
+	}
 	pid, err := parsePositivePID(flags)
 	if err != nil {
 		return sessionUsageError(err, stderr)
+	}
+	prMode := flags.values["--pr-mode"]
+	if flags.values["--role"] == "stage" {
+		prMode, _, err = session.ResolveShipmentPRMode(context.Background(), flags.workspace(), flags.values["--shipment"], prMode)
+		if err != nil {
+			return sessionOperationError(err, stderr)
+		}
 	}
 	lease, err := session.Acquire(context.Background(), flags.workspace(), session.AcquireOptions{
 		ShipmentID: flags.values["--shipment"],
 		SessionID:  flags.values["--session-id"],
 		Role:       session.SessionRole(flags.values["--role"]),
-		PRMode:     flags.values["--pr-mode"],
+		PRMode:     prMode,
 		PID:        pid,
 	})
 	if err != nil {

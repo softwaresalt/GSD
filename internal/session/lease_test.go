@@ -81,6 +81,234 @@ func TestLeaseAcquireVerifyUsageAndRecovery(t *testing.T) {
 	}
 }
 
+func TestLeasePersistsAdmittedTaskSnapshot(t *testing.T) {
+	ws := sessionWorkspace(t)
+	opts := AcquireOptions{ShipmentID: "242-S", SessionID: "attempt-one", Role: RoleShip, PID: os.Getpid()}
+	lease, err := Acquire(context.Background(), ws, opts)
+	if err != nil {
+		t.Fatalf("initial admission: %+v %v", lease, err)
+	}
+	if err := RecordTaskAdmission(context.Background(), ws, "242-S", "attempt-one", []string{"242.001-T"}, nil, false); err != nil {
+		t.Fatal(err)
+	}
+	lease, err = Acquire(context.Background(), ws, opts)
+	if err != nil {
+		t.Fatalf("reacquire overwrote intake: %+v %v", lease, err)
+	}
+	snapshot, err := ReadTaskAdmission(context.Background(), ws, "242-S", "attempt-one")
+	if err != nil || snapshot == nil || len(snapshot.AdmittedTaskIDs) != 1 || snapshot.AdmittedTaskIDs[0] != "242.001-T" {
+		t.Fatalf("persisted admission: %+v %v", snapshot, err)
+	}
+}
+
+func TestLeaseReacquireRejectsRoleMismatch(t *testing.T) {
+	ws := sessionWorkspace(t)
+	_, err := Acquire(context.Background(), ws, AcquireOptions{ShipmentID: "242-S", SessionID: "attempt-one", Role: RoleStage, PID: os.Getpid()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = Acquire(context.Background(), ws, AcquireOptions{ShipmentID: "242-S", SessionID: "attempt-one", Role: RoleShip, PID: os.Getpid()})
+	requireLeaseCode(t, err, SessionMismatch, "role mismatch")
+}
+
+func TestStageTakeoverRejectsActiveClosurePhase(t *testing.T) {
+	ws := sessionWorkspace(t)
+	lease, err := Acquire(context.Background(), ws, AcquireOptions{ShipmentID: "242-S", SessionID: "attempt-one", Role: RoleStage, PID: os.Getpid()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease.Phase = PhaseInBranchClosed
+	lease.InBranchClosedAtUTC = "2026-12-01T00:00:00Z"
+	_, err = withSessionRoot(context.Background(), ws, func(root *os.Root, _ string) (bool, error) {
+		return true, writeLease(root, lease)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease, err = Acquire(context.Background(), ws, AcquireOptions{ShipmentID: "242-S", SessionID: "attempt-one", Role: RoleShip, PID: os.Getpid(), AllowStageTransition: true})
+	if err == nil || !errors.Is(err, SessionMismatch) {
+		t.Fatalf("takeover accepted a finalized Stage lease: %+v %v", lease, err)
+	}
+	lease, err = Status(context.Background(), ws, "242-S")
+	if err != nil || lease.Role != RoleStage || lease.Phase != PhaseInBranchClosed || lease.InBranchClosedAtUTC == "" {
+		t.Fatalf("refused takeover changed the Stage lease: %+v %v", lease, err)
+	}
+}
+
+func TestStageTakeoverRejectsClosedLeaseWithoutErasingMergeProof(t *testing.T) {
+	ws := sessionWorkspace(t)
+	lease, err := Acquire(context.Background(), ws, AcquireOptions{ShipmentID: "242-S", SessionID: "attempt-one", Role: RoleStage, PID: os.Getpid()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease.Status = StatusClosed
+	lease.ClosedAtUTC = "2026-12-01T00:00:00Z"
+	lease.MergeSHA = strings.Repeat("a", 40)
+	_, err = withSessionRoot(context.Background(), ws, func(root *os.Root, _ string) (bool, error) {
+		return true, writeLease(root, lease)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, err := Acquire(context.Background(), ws, AcquireOptions{ShipmentID: "242-S", SessionID: "attempt-one", Role: RoleShip, PID: os.Getpid(), AllowStageTransition: true})
+	if err == nil || !errors.Is(err, SessionMismatch) {
+		t.Fatalf("takeover reopened a closed Stage lease: %+v %v", after, err)
+	}
+	after, err = Status(context.Background(), ws, "242-S")
+	if err != nil || after.Status != StatusClosed || after.MergeSHA != lease.MergeSHA || after.ClosedAtUTC != lease.ClosedAtUTC {
+		t.Fatalf("refused takeover changed finalized proof: %+v %v", after, err)
+	}
+}
+
+func TestStageTakeoverPreservesOmittedStagePRMode(t *testing.T) {
+	ws := sessionWorkspace(t)
+	base := strings.Repeat("a", 40)
+	if _, err := Acquire(context.Background(), ws, AcquireOptions{ShipmentID: "242-S", SessionID: "stage", Role: RoleStage, PRMode: "split", PID: os.Getpid(), BaseSHA: base}); err != nil {
+		t.Fatal(err)
+	}
+	if err := BeginTaskAdmissionTakeover(context.Background(), ws, "242-S", "stage", os.Getpid(), base, []string{"242.001-T"}, nil, "approved"); err != nil {
+		t.Fatal(err)
+	}
+	lease, err := Acquire(context.Background(), ws, AcquireOptions{ShipmentID: "242-S", SessionID: "stage", Role: RoleShip, PID: os.Getpid(), BaseSHA: base, AllowStageTransition: true})
+	if err != nil || lease.PRMode != "split" {
+		t.Fatalf("omitted mode replaced recorded Stage mode: %+v %v", lease, err)
+	}
+}
+
+func TestStageTakeoverRefreshesShipBrief(t *testing.T) {
+	ws := sessionWorkspace(t)
+	base := strings.Repeat("a", 40)
+	if _, err := Acquire(context.Background(), ws, AcquireOptions{ShipmentID: "242-S", SessionID: "stage", Role: RoleStage, PRMode: "combined", PID: os.Getpid(), BaseSHA: base}); err != nil {
+		t.Fatal(err)
+	}
+	if err := BeginTaskAdmissionTakeover(context.Background(), ws, "242-S", "stage", os.Getpid(), base, []string{"242.001-T"}, nil, "approved"); err != nil {
+		t.Fatal(err)
+	}
+	lease, err := Acquire(context.Background(), ws, AcquireOptions{ShipmentID: "242-S", SessionID: "stage", Role: RoleShip, PID: os.Getpid(), BaseSHA: base, AllowStageTransition: true})
+	if err != nil || !lease.BriefEmitted {
+		t.Fatalf("takeover did not emit Ship brief: %+v %v", lease, err)
+	}
+	brief, err := os.ReadFile(filepath.Join(ws, ".gsd", "runtime", "shipment-brief.md"))
+	if err != nil || !strings.Contains(string(brief), "- role: ship") || strings.Contains(string(brief), "- role: stage") {
+		t.Fatalf("takeover retained Stage brief: %s %v", brief, err)
+	}
+}
+
+func TestResumePreservesRecordedPRModeAndRejectsConflictsBeforeMutation(t *testing.T) {
+	ws := sessionWorkspace(t)
+	lease, err := Acquire(context.Background(), ws, AcquireOptions{ShipmentID: "242-S", SessionID: "old", Role: RoleStage, PRMode: "split", PID: os.Getpid()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeValidCheckpoint(t, ws, "resume.json", "old", "242-S", RoleStage)
+	for _, mode := range []string{"combined", "invalid"} {
+		_, err := Resume(context.Background(), ws, ResumeOptions{ShipmentID: "242-S", SessionID: "new", Role: RoleStage, PID: os.Getpid(), Checkpoint: "resume.json", PRMode: mode})
+		if err == nil || !strings.Contains(err.Error(), "WORKFLOW_PR_MODE_INVALID") {
+			t.Fatalf("resume accepted conflicting mode %q: %v", mode, err)
+		}
+		after, err := Status(context.Background(), ws, "242-S")
+		if err != nil || after.SessionID != lease.SessionID || after.Attempt != lease.Attempt || len(after.History) != 0 || after.PRMode != "split" {
+			t.Fatalf("refused resume mutated lease: %+v %v", after, err)
+		}
+	}
+	resumed, err := Resume(context.Background(), ws, ResumeOptions{ShipmentID: "242-S", SessionID: "new", Role: RoleStage, PID: os.Getpid(), Checkpoint: "resume.json"})
+	if err != nil || resumed.PRMode != "split" || resumed.Attempt != 2 {
+		t.Fatalf("omitted resume mode lost recorded split: %+v %v", resumed, err)
+	}
+}
+
+func TestResumePersistsEffectiveModeForLegacyLease(t *testing.T) {
+	ws := sessionWorkspace(t)
+	lease, err := Acquire(context.Background(), ws, AcquireOptions{ShipmentID: "242-S", SessionID: "old", Role: RoleShip, PID: os.Getpid()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease.PRMode = ""
+	_, err = withSessionRoot(context.Background(), ws, func(root *os.Root, _ string) (bool, error) {
+		return true, writeLease(root, lease)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeValidCheckpoint(t, ws, "resume.json", "old", "242-S", RoleShip)
+	resumed, err := Resume(context.Background(), ws, ResumeOptions{ShipmentID: "242-S", SessionID: "new", Role: RoleShip, PID: os.Getpid(), Checkpoint: "resume.json"})
+	if err != nil || resumed.PRMode != "combined" {
+		t.Fatalf("legacy resume did not persist effective mode: %+v %v", resumed, err)
+	}
+	if _, err := Release(context.Background(), ws, ReleaseOptions{ShipmentID: "242-S", SessionID: "new"}); err == nil || !errors.Is(err, SessionReleasePreMerge) {
+		t.Fatalf("legacy resumed lease released without proof: %v", err)
+	}
+}
+
+func TestLegacyEmptyModeRequiresProofOnDirectReleaseAndNormalizesAcquisition(t *testing.T) {
+	for _, tc := range []string{"release", "reacquire", "takeover"} {
+		t.Run(tc, func(t *testing.T) {
+			ws := sessionWorkspace(t)
+			role := RoleShip
+			if tc == "takeover" {
+				role = RoleStage
+			}
+			lease, err := Acquire(context.Background(), ws, AcquireOptions{ShipmentID: "242-S", SessionID: "old", Role: role, PID: os.Getpid()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			lease.PRMode = ""
+			_, err = withSessionRoot(context.Background(), ws, func(root *os.Root, _ string) (bool, error) {
+				return true, writeLease(root, lease)
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc == "release" {
+				_, err = Release(context.Background(), ws, ReleaseOptions{ShipmentID: "242-S", SessionID: "old"})
+				if err == nil || !errors.Is(err, SessionReleasePreMerge) {
+					t.Fatalf("legacy direct release skipped proof: %v", err)
+				}
+				after, err := Status(context.Background(), ws, "242-S")
+				if err != nil || after.Status != StatusActive {
+					t.Fatalf("refused release changed legacy lease: %+v %v", after, err)
+				}
+				return
+			}
+			if tc == "takeover" {
+				if err := os.WriteFile(filepath.Join(ws, ".gsd", "config.yaml"), []byte("schema_version: '1.5.0'\nworkflow:\n  pr_mode: split\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if err := BeginTaskAdmissionTakeover(context.Background(), ws, "242-S", "old", os.Getpid(), "", []string{"242.001-T"}, nil, "approved"); err != nil {
+					t.Fatal(err)
+				}
+				lease, err = Acquire(context.Background(), ws, AcquireOptions{ShipmentID: "242-S", SessionID: "old", Role: RoleShip, PID: os.Getpid(), AllowStageTransition: true})
+			} else {
+				lease, err = Acquire(context.Background(), ws, AcquireOptions{ShipmentID: "242-S", SessionID: "old", Role: RoleShip, PID: os.Getpid()})
+			}
+			if err != nil || lease.PRMode == "" || tc == "takeover" && lease.PRMode != "split" {
+				t.Fatalf("legacy acquisition did not normalize mode: %+v %v", lease, err)
+			}
+			persisted, err := Status(context.Background(), ws, "242-S")
+			if err != nil || persisted.PRMode != lease.PRMode || persisted.Role != lease.Role {
+				t.Fatalf("legacy acquisition did not persist normalized mode: %+v %v", persisted, err)
+			}
+		})
+	}
+}
+
+func TestAcquireRejectsRecordedModeConflictOnRetryAndTakeover(t *testing.T) {
+	ws := sessionWorkspace(t)
+	if _, err := Acquire(context.Background(), ws, AcquireOptions{ShipmentID: "242-S", SessionID: "old", Role: RoleStage, PRMode: "split", PID: os.Getpid()}); err != nil {
+		t.Fatal(err)
+	}
+	for _, role := range []SessionRole{RoleStage, RoleShip} {
+		_, err := Acquire(context.Background(), ws, AcquireOptions{ShipmentID: "242-S", SessionID: "old", Role: role, PRMode: "combined", PID: os.Getpid(), AllowStageTransition: role == RoleShip})
+		if err == nil || !strings.Contains(err.Error(), "WORKFLOW_PR_MODE_INVALID") {
+			t.Fatalf("%s acquisition overwrote recorded mode: %v", role, err)
+		}
+	}
+	lease, err := Status(context.Background(), ws, "242-S")
+	if err != nil || lease.Role != RoleStage || lease.PRMode != "split" {
+		t.Fatalf("refused acquisition changed lease: %+v %v", lease, err)
+	}
+}
+
 func TestScanArchiveBlockingModesAndSessionAttestation(t *testing.T) {
 	const marker = "245.010-T:TestScanArchiveBlockingModesAndSessionAttestation"
 	newResumeWorkspace := func(t *testing.T) (string, *Lease) {

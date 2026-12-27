@@ -13,6 +13,55 @@ import (
 	"github.com/softwaresalt/GSD/internal/testgraph"
 )
 
+func TestSessionAcquireStageUsesConfiguredPRModeWhenOmitted(t *testing.T) {
+	for _, tc := range []struct {
+		name, override, want string
+		fail                 bool
+	}{
+		{"configured", "", "split", false},
+		{"explicit downgrade", "combined", "combined", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ws := t.TempDir()
+			holdWriteFile(t, ws, ".gsd/config.yaml", "schema_version: '1.5.0'\nworkflow:\n  pr_mode: split\n")
+			args := []string{"acquire", "--shipment", "249-S", "--session-id", "stage", "--role", "stage", "--pid", strconv.Itoa(os.Getpid()), "--json"}
+			if tc.override != "" {
+				args = append(args, "--pr-mode", tc.override)
+			}
+			if tc.fail {
+				rc, stdout, stderr := invokeCLI(append([]string{"session", args[0], "--workspace", ws}, args[1:]...)...)
+				if rc != 1 || !strings.Contains(stdout+stderr, "WORKFLOW_PR_MODE_INVALID") {
+					t.Fatalf("explicit Stage downgrade: %d %s %s", rc, stdout, stderr)
+				}
+				if _, err := os.Stat(filepath.Join(ws, ".gsd", "runtime", "sessions", "249-S.json")); !os.IsNotExist(err) {
+					t.Fatalf("refused Stage downgrade created a lease: %v", err)
+				}
+				return
+			}
+			output := runSessionCLI(t, ws, args[0], args[1:]...)
+			var lease session.Lease
+			if err := json.Unmarshal([]byte(output), &lease); err != nil || lease.PRMode != tc.want {
+				t.Fatalf("Stage PR mode: %+v %v; output %s", lease, err, output)
+			}
+		})
+	}
+}
+
+func TestSessionAcquireStageRetryPreservesRecordedSplitWhenModeOmitted(t *testing.T) {
+	ws := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(ws, ".gsd"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := session.Acquire(t.Context(), ws, session.AcquireOptions{ShipmentID: "249-S", SessionID: "stage", Role: session.RoleStage, PRMode: "split", PID: os.Getpid()}); err != nil {
+		t.Fatal(err)
+	}
+	output := runSessionCLI(t, ws, "acquire", "--shipment", "249-S", "--session-id", "stage", "--role", "stage", "--pid", strconv.Itoa(os.Getpid()), "--json")
+	var lease session.Lease
+	if err := json.Unmarshal([]byte(output), &lease); err != nil || lease.PRMode != "split" {
+		t.Fatalf("Stage retry changed recorded mode: %+v %v; %s", lease, err, output)
+	}
+}
+
 func TestOneSessionPerShipmentLease(t *testing.T) {
 	ws := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(ws, ".gsd"), 0o755); err != nil {
@@ -38,7 +87,7 @@ func TestOneSessionPerShipmentLease(t *testing.T) {
 	mustReviewWorkflowGit(t, ws, "remote", "add", "origin", "https://example.invalid/repo.git")
 	mustReviewWorkflowGit(t, ws, "update-ref", "refs/remotes/origin/main", mergeSHA)
 
-	runSessionCLI(t, ws, "acquire", "--shipment", "249-S", "--session-id", "lease-one", "--pid", strconv.Itoa(os.Getpid()), "--pr-mode", "split", "--json")
+	runSessionCLI(t, ws, "acquire", "--shipment", "249-S", "--session-id", "lease-one", "--role", "stage", "--pid", strconv.Itoa(os.Getpid()), "--pr-mode", "split", "--json")
 	runSessionCLI(t, ws, "verify", "--shipment", "249-S", "--session-id", "lease-one", "--json")
 	runSessionCLI(t, ws, "record-usage", "--shipment", "249-S", "--session-id", "lease-one",
 		"--evidence-class", "exact", "--input-tokens", "19", "--output-tokens", "7", "--turns", "2", "--json")
@@ -49,11 +98,11 @@ func TestOneSessionPerShipmentLease(t *testing.T) {
 		t.Fatalf("brief exceeds 320 tokens")
 	}
 	if rc, _, stderr := invokeCLI("session", "acquire", "--shipment", "249-S", "--session-id", "other",
-		"--pid", strconv.Itoa(os.Getpid()), "--workspace", ws, "--json"); rc == 0 || !strings.Contains(stderr, string(session.SessionAlreadyActive)) {
+		"--role", "stage", "--pid", strconv.Itoa(os.Getpid()), "--workspace", ws, "--json"); rc == 0 || !strings.Contains(stderr, string(session.SessionAlreadyActive)) {
 		t.Fatalf("duplicate acquire rc=%d stderr=%q", rc, stderr)
 	}
 	if rc, _, stderr := invokeCLI("session", "acquire", "--shipment", "250-S", "--session-id", "lease-one",
-		"--pid", strconv.Itoa(os.Getpid()), "--workspace", ws, "--json"); rc == 0 || !strings.Contains(stderr, string(session.MultiShipmentSessionReuse)) {
+		"--role", "stage", "--pid", strconv.Itoa(os.Getpid()), "--workspace", ws, "--json"); rc == 0 || !strings.Contains(stderr, string(session.MultiShipmentSessionReuse)) {
 		t.Fatalf("cross-shipment acquire rc=%d stderr=%q", rc, stderr)
 	}
 
@@ -61,12 +110,12 @@ func TestOneSessionPerShipmentLease(t *testing.T) {
 	if err := os.MkdirAll(checkpointDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	checkpoint := `{"schema_version":1,"agent":"ship","session_id":"lease-one","phase":"active","status":"active","resume_hint":"resume 249-S","context":{"shipment_id":"249-S"}}` + "\n"
+	checkpoint := `{"schema_version":1,"agent":"stage","session_id":"lease-one","phase":"active","status":"active","resume_hint":"resume 249-S","context":{"shipment_id":"249-S"}}` + "\n"
 	if err := os.WriteFile(filepath.Join(checkpointDir, "resume.json"), []byte(checkpoint), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	runSessionCLI(t, ws, "resume", "--shipment", "249-S", "--session-id", "lease-two", "--checkpoint", "resume.json",
-		"--pid", strconv.Itoa(os.Getpid()), "--json")
+		"--role", "stage", "--pid", strconv.Itoa(os.Getpid()), "--json")
 	runSessionCLI(t, ws, "brief", "--shipment", "249-S", "--resume", "--format", "raw")
 	after := readCLIFile(t, briefPath)
 	if string(after) != string(brief) {

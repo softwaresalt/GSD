@@ -198,15 +198,16 @@ type SessionLease = Lease
 
 // AcquireOptions configures a first shipment lease acquisition.
 type AcquireOptions struct {
-	ShipmentID string
-	SessionID  string
-	Role       SessionRole
-	PID        int
-	Host       string
-	PRMode     string
-	BaseSHA    string
-	AnchorSHA  string
-	Brief      BriefOptions
+	ShipmentID           string
+	SessionID            string
+	Role                 SessionRole
+	PID                  int
+	Host                 string
+	PRMode               string
+	BaseSHA              string
+	AnchorSHA            string
+	Brief                BriefOptions
+	AllowStageTransition bool
 }
 
 // ResumeOptions configures one checkpoint-attested takeover attempt.
@@ -287,6 +288,7 @@ func Acquire(ctx context.Context, workspaceRoot string, options AcquireOptions) 
 	if options.Role == "" {
 		options.Role = RoleShip
 	}
+	modeSupplied := options.PRMode != ""
 	if options.PRMode == "" {
 		options.PRMode = "combined"
 	}
@@ -320,7 +322,73 @@ func Acquire(ctx context.Context, workspaceRoot string, options AcquireOptions) 
 		}
 		existing, found := findLease(leases, options.ShipmentID)
 		if found {
-			return reacquireExisting(ctx, root, canonical, existing, options.SessionID, pid, host, options.Brief)
+			requestedMode := ""
+			if modeSupplied {
+				requestedMode = options.PRMode
+			}
+			mode, _, err := ResolveLeasePRMode(canonical, existing, requestedMode)
+			if err != nil {
+				return nil, leaseInput(SessionInvalidInput, "invalid lease PR mode", err)
+			}
+			normalizeMode := existing.PRMode == ""
+			if normalizeMode {
+				existing.PRMode = mode
+			}
+			if existing.Role != options.Role {
+				if options.AllowStageTransition && existing.Role == RoleStage && options.Role == RoleShip &&
+					existing.SessionID == options.SessionID && existing.PID == pid && strings.EqualFold(existing.Host, host) {
+					if existing.Status != StatusActive || existing.Phase != PhaseExecuting {
+						return nil, leaseInput(SessionMismatch, "Stage lease must be active and executing for Ship takeover", nil)
+					}
+					base := options.BaseSHA
+					if base == "" {
+						base = existing.BaseSHA
+					}
+					existing.Role = RoleShip
+					existing.PRMode = mode
+					existing.Phase = PhaseExecuting
+					if options.BaseSHA != "" {
+						existing.BaseSHA = options.BaseSHA
+					}
+					if options.AnchorSHA != "" {
+						existing.AnchorSHA = options.AnchorSHA
+					}
+					existing.MergeSHA = ""
+					existing.InBranchClosedAtUTC = ""
+					existing.BriefEmitted = false
+					existing.BriefTokens = 0
+					existing.UpdatedAtUTC = utcNow()
+					if err := commitStageTakeover(root, existing, base); err != nil {
+						return nil, err
+					}
+					if existing.Attempt == 1 {
+						brief, err := emitBriefLocked(ctx, canonical, root, existing, options.Brief)
+						if err != nil {
+							slog.Warn("shipment brief unavailable after Stage takeover", "error", err)
+						} else {
+							existing.BriefEmitted = true
+							existing.BriefTokens = brief.Tokens
+							existing.UpdatedAtUTC = utcNow()
+							if err := writeLease(root, existing); err != nil {
+								slog.Warn("shipment brief state unavailable after Stage takeover", "error", err)
+							}
+						}
+					}
+					return existing, nil
+				}
+				return nil, leaseInput(SessionMismatch, "shipment lease role does not match the requested role", nil)
+			}
+			lease, err := reacquireExisting(ctx, root, canonical, existing, options.SessionID, pid, host, options.Brief)
+			if err != nil {
+				return nil, err
+			}
+			if normalizeMode {
+				lease.UpdatedAtUTC = utcNow()
+				if err := writeLease(root, lease); err != nil {
+					return nil, err
+				}
+			}
+			return lease, nil
 		}
 		now := utcNow()
 		lease := &Lease{
@@ -404,6 +472,10 @@ func Resume(ctx context.Context, workspaceRoot string, options ResumeOptions) (*
 		if lease.Role != options.Role {
 			return nil, leaseInput(SessionMismatch, "resume role does not match the active lease", nil)
 		}
+		mode, _, err := ResolveLeasePRMode(canonical, lease, options.PRMode)
+		if err != nil {
+			return nil, leaseInput(SessionInvalidInput, "invalid resume PR mode", err)
+		}
 		if err := attestCheckpoint(canonical, options.Checkpoint, options.Role, options.ShipmentID, lease.SessionID, options.SessionID); err != nil {
 			return nil, err
 		}
@@ -426,9 +498,7 @@ func Resume(ctx context.Context, workspaceRoot string, options ResumeOptions) (*
 		lease.BriefEmitted = false
 		lease.BriefSkippedOnResume = true
 		lease.Usage = SessionUsage{EvidenceClass: EvidenceUnavailable}
-		if options.PRMode != "" {
-			lease.PRMode = options.PRMode
-		}
+		lease.PRMode = mode
 		if err := writeLease(root, lease); err != nil {
 			return nil, err
 		}
@@ -570,6 +640,13 @@ func Release(ctx context.Context, workspaceRoot string, options ReleaseOptions) 
 		}
 		if strings.TrimSpace(options.SessionID) == "" || lease.SessionID != options.SessionID {
 			return nil, leaseInput(SessionMismatch, "lease is missing, closed, or owned by another session", nil)
+		}
+		if lease.PRMode == "" {
+			mode, _, err := ResolveLeasePRMode(canonical, lease, "")
+			if err != nil {
+				return nil, leaseInput(SessionInvalidInput, "invalid release PR mode", err)
+			}
+			lease.PRMode = mode
 		}
 		if lease.Status == StatusClosed {
 			anchor := ""

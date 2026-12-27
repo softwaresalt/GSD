@@ -16,6 +16,7 @@ import (
 	"github.com/softwaresalt/GSD/internal/docsonlycheck"
 	"github.com/softwaresalt/GSD/internal/gates"
 	"github.com/softwaresalt/GSD/internal/procexec"
+	"github.com/softwaresalt/GSD/internal/session"
 	"github.com/softwaresalt/GSD/internal/testgraph"
 )
 
@@ -66,6 +67,51 @@ func RunTaskFinish(args []string, stdout, stderr io.Writer) (exitCode int) {
 	if err != nil {
 		writeln(stderr, err.Error())
 		return 2
+	}
+	enforced, err := SessionEnforcement(opts.workspace)
+	if err != nil {
+		writeln(stderr, err.Error())
+		return 2
+	}
+	sessionID := workflowEffectiveSessionID(opts.sessionID)
+	if !enforced {
+		recordedSession, found, lookupErr := session.RecordedShipAdmission(ctx, opts.workspace, opts.shipment)
+		err = lookupErr
+		if err != nil {
+			writeln(stderr, err.Error())
+			return 2
+		}
+		if found {
+			if sessionID == "" {
+				sessionID = recordedSession
+			}
+			if _, err := session.VerifyShip(ctx, opts.workspace, opts.shipment, sessionID); err != nil {
+				writeln(stderr, err.Error())
+				return 2
+			}
+			enforced = true
+		} else {
+			lease, statusErr := session.Status(ctx, opts.workspace, opts.shipment)
+			if statusErr == nil && lease.Role == session.RoleShip && lease.Status == session.StatusClosed {
+				_, err := session.ReadTaskAdmission(ctx, opts.workspace, opts.shipment, lease.SessionID)
+				if err == nil {
+					err = errors.New("closed Ship lease cannot authorize task-finish")
+				}
+				writeln(stderr, err.Error())
+				return 2
+			}
+			if statusErr != nil && !errors.Is(statusErr, os.ErrNotExist) {
+				writeln(stderr, statusErr.Error())
+				return 2
+			}
+		}
+	}
+	if enforced {
+		currentOwned, err = TaskAdmissionPaths(ctx, opts.workspace, opts.shipment, sessionID, opts.task)
+		if err != nil {
+			writeln(stderr, err.Error())
+			return 2
+		}
 	}
 	codeTreeOID, err := CodeTreeOID(ctx, opts.workspace, head)
 	if err != nil {

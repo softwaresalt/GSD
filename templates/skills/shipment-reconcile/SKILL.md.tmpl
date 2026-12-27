@@ -364,9 +364,10 @@ mutated or repaired by this mode.
 
 ### In-Branch `74AF1E14` Admission (combined mode)
 
-When `workflow.pr_mode: "combined"`, Ship does not wait for a merge to run this skill. It first
-uses `gsd session acquire` for a fresh lease (or checkpoint-attested `gsd session resume` for recovery),
-creates the sole Draft PR, and waits for green Phase 1 CI on immutable `last_code_affecting_head`.
+When `workflow.pr_mode: "combined"`, Ship does not wait for a merge to run this skill. It verifies
+the intake lease from `gsd ship start`; do not invoke gsd session acquire separately. Only Ship may
+use checkpoint-attested `gsd session resume` for recovery. The sole Draft PR precedes green Phase 1 CI
+on immutable `last_code_affecting_head`.
 The Phase 2 entry point is the attached, session-bound
 `gsd shipment close-bundle --shipment {shipment_id} --session-id {session_id} --in-branch
 --anchor-sha {last_code_affecting_head} --format toon`. Preview with `--dry-run`.

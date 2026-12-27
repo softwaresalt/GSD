@@ -19,6 +19,140 @@ const (
 	stageInstalledPath   = ".github/agents/_stage.agent.md"
 )
 
+func TestFileBudgetHandoffAndStandaloneHarvestContract(t *testing.T) {
+	repo := harnessArchitectRepoRoot(t)
+	for _, rel := range []string{
+		"templates/agents/_stage.agent.md.tmpl", "templates/self-install/agents/_stage.agent.md.tmpl",
+		"templates/agents/_ship.agent.md.tmpl", "templates/self-install/agents/_ship.agent.md.tmpl",
+		"templates/agents/_orchestrator.agent.md.tmpl", "templates/self-install/agents/_orchestrator.agent.md.tmpl",
+		"templates/skills/harvest/SKILL.md.tmpl",
+		".github/agents/_ship.agent.md", ".github/agents/_orchestrator.agent.md", ".github/skills/harvest/SKILL.md",
+	} {
+		raw, err := os.ReadFile(filepath.Join(repo, filepath.FromSlash(rel)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := string(raw)
+		switch {
+		case strings.Contains(rel, "harvest"):
+			for _, clause := range []string{"gsd gate file-budgets --stdin", "gsd gate file-budgets --task", "before writing", "Re-read", "do not declare", "shipment ID", "every task created by this harvest (CLI or MCP)", "require `pass` for every new task", "row matching the actual returned ID", "missing row or `skipped`"} {
+				if !strings.Contains(text, clause) {
+					t.Errorf("%s missing %q", rel, clause)
+				}
+			}
+			before := strings.Index(text, "gsd gate file-budgets --stdin")
+			after := strings.Index(text, "gsd gate file-budgets --task")
+			created := strings.Index(text, "Create one task")
+			ready := strings.Index(text, "Return the ready backlog")
+			if before < 0 || created <= before || after <= created || ready <= after {
+				t.Errorf("%s must validate before task writes and re-read before readiness", rel)
+			}
+		case strings.Contains(rel, "_orchestrator"):
+			if !strings.Contains(text, "gsd gate file-budgets --shipment") || strings.Index(text, "gsd gate file-budgets --shipment") > strings.Index(text, "Give Ship one eligible ID") ||
+				!strings.Contains(text, "then continue to Step 2") || strings.Contains(text, "then invoke Ship") ||
+				!strings.Contains(text, "continue through Step 1.5 and Step 2 before invoking Ship") {
+				t.Errorf("%s must invoke admission before routing Ship", rel)
+			}
+			if !strings.Contains(text, "gsd gate file-budgets --shipment {shipment_id} --revision {source_commit} --format toon") || !strings.Contains(text, "even when backlog is clean") {
+				t.Errorf("%s must admit the verified source commit even when backlog is clean", rel)
+			}
+		case strings.Contains(rel, "_ship"):
+			for _, clause := range []string{"file_budgets", "gsd gate file-budgets", "Require `gsd ship start", "do not invoke gsd session acquire separately"} {
+				if !strings.Contains(text, clause) {
+					t.Errorf("%s missing %q", rel, clause)
+				}
+			}
+			if strings.Contains(text, "If an alternate path is used") {
+				t.Errorf("%s must not suggest an unspecified alternate intake path", rel)
+			}
+		default:
+			if !strings.Contains(text, "file_budgets") || !strings.Contains(text, "gsd gate file-budgets") {
+				t.Errorf("%s must name the native admission gate", rel)
+			}
+		}
+	}
+}
+
+func TestShipStartLeaseGuidanceContract(t *testing.T) {
+	repo := harnessArchitectRepoRoot(t)
+	for _, rel := range []string{
+		"templates/skills/build-feature/SKILL.md.tmpl", ".github/skills/build-feature/SKILL.md",
+		"templates/skills/pr-lifecycle/SKILL.md.tmpl", ".github/skills/pr-lifecycle/SKILL.md",
+		"templates/skills/gsd-dark-mode/SKILL.md.tmpl", ".github/skills/gsd-dark-mode/SKILL.md",
+		"templates/prompts/gsd-dark-mode.prompt.md.tmpl", ".github/prompts/gsd-dark-mode.prompt.md",
+		"templates/policies/workflow-policies.md.tmpl", ".github/policies/workflow-policies.md",
+		"templates/skills/shipment-reconcile/SKILL.md.tmpl", ".github/skills/shipment-reconcile/SKILL.md",
+		"templates/skills/operational-closure/SKILL.md.tmpl", ".github/skills/operational-closure/SKILL.md",
+		"templates/skills/compact-context/SKILL.md.tmpl", ".github/skills/compact-context/SKILL.md",
+	} {
+		raw, err := os.ReadFile(filepath.Join(repo, filepath.FromSlash(rel)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := strings.ToLower(string(raw))
+		for _, clause := range []string{"gsd ship start", "do not invoke gsd session acquire separately", "gsd session resume"} {
+			if !strings.Contains(text, clause) {
+				t.Errorf("%s missing %q", rel, clause)
+			}
+		}
+		if strings.Contains(rel, "pr-lifecycle") && !strings.Contains(text, "verify and reuse ship's intake lease") {
+			t.Errorf("%s must reuse Ship's intake lease rather than rerun intake", rel)
+		}
+		if strings.Contains(rel, "build-feature") && !strings.Contains(text, "verify and reuse that lease") {
+			t.Errorf("%s must verify the lease supplied by Ship", rel)
+		}
+		if strings.Contains(rel, "gsd-dark-mode.prompt") && !strings.Contains(text, "route ship to start") {
+			t.Errorf("%s must route Ship rather than acquire a lease itself", rel)
+		}
+	}
+}
+
+func TestStageShipIntakeRoleContract(t *testing.T) {
+	repo := harnessArchitectRepoRoot(t)
+	for _, rel := range []string{
+		"templates/agents/_stage.agent.md.tmpl", "templates/self-install/agents/_stage.agent.md.tmpl", ".github/agents/_stage.agent.md",
+	} {
+		raw, err := os.ReadFile(filepath.Join(repo, filepath.FromSlash(rel)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := string(raw)
+		if !strings.Contains(text, "gsd ship start") || strings.Contains(text, "gsd session acquire") {
+			t.Errorf("%s must hand fresh Ship acquisition to gsd ship start", rel)
+		}
+		if rel == "templates/agents/_stage.agent.md.tmpl" {
+			_, section, found := strings.Cut(text, "## Shipment Context")
+			if found {
+				section, _, _ = strings.Cut(section, "\n## ")
+			}
+			if !found || !strings.Contains(section, "gsd ship start") || !strings.Contains(section, "gsd session resume") || !strings.Contains(section, "checkpoint") {
+				t.Errorf("%s must name fresh Ship intake and checkpoint recovery in the operative handoff", rel)
+			}
+		}
+	}
+	for _, rel := range []string{
+		"templates/agents/_ship.agent.md.tmpl", "templates/self-install/agents/_ship.agent.md.tmpl", ".github/agents/_ship.agent.md",
+	} {
+		raw, err := os.ReadFile(filepath.Join(repo, filepath.FromSlash(rel)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := string(raw)
+		for _, line := range strings.Split(text, "\n") {
+			if strings.Contains(line, "CARRY_FORWARD_ELIGIBLE") {
+				if !strings.Contains(line, "P-016") || !strings.Contains(line, "independent blocker") {
+					t.Errorf("%s must not publish carry-forward while an independent blocker remains", rel)
+				}
+				break
+			}
+		}
+		if !strings.Contains(text, "self-supply `--operator-reason` for migration/takeover") || !strings.Contains(text, "--migrate-admission") || !strings.Contains(text, "--takeover-stage") ||
+			!strings.Contains(text, "P-021 C1 review fix") {
+			t.Errorf("%s must declare operator-only takeover and migration flags", rel)
+		}
+	}
+}
+
 // producerClauses are the declaration-contract tokens every Stage/harvest
 // producer file must carry (P-004 / T1 resolver contract).
 var producerClauses = []string{

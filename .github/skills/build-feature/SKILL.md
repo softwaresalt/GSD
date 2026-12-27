@@ -32,8 +32,9 @@ For a task carrying the `harness-verification-gated` label (P-002 docs-only rout
 
 ### Session-Bound Evidence & Output Contract (`74AF1E14`)
 
-Before the harness loop, require `session_id` (or `GSD_SESSION_ID`), use `gsd session acquire` to establish
-a fresh lease (or checkpoint-attested `gsd session resume` after operator-confirmed recovery), and verify the
+Before the harness loop, require `session_id` (or `GSD_SESSION_ID`); Ship establishes a fresh lease with `gsd ship start`.
+Verify and reuse that lease; do not invoke gsd session acquire separately. If it is missing or invalid,
+return to Ship for checkpoint-attested `gsd session resume` after operator-confirmed recovery. Verify the
 one-shipment lease with `gsd session verify --shipment {shipment_id} --session-id {session_id} --format toon`. Capture verbose
 test/build output through `gsd shape --kind go-test --stats --max-tokens 2400 --format toon` (equivalently
 `gsd format toon` after shaping); use `gsd tokenize --budget 120 --format toon` for each compact task

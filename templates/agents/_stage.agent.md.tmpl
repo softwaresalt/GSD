@@ -308,7 +308,7 @@ directing the operator to Ship without a shipment ID is a **P-005 policy violati
    backlog DAG readiness, and plan cadence. Omit `--plan` only when there is no plan to
    check. A pass does not authorize a claim or replace the resolver and size-composition gates.
 
-   **File Budget admission (mandatory)**: run `gsd stage verify --shipment {shipment_id} --base {{DEFAULT_BRANCH}} --format toon` and hand off to Ship only when its `file_budgets` check passes; a missing check counts as a failure. It reads queued members from the working tree with Ship's own ownership parser. Repair only tasks in this harvest's `harvest_ids`, through the backlog tool, and report any other failing member to the operator. Reformat a budget to match its plan; never add unplanned paths or drop planned ones.
+   **File Budget admission (mandatory)**: run `gsd stage verify --shipment {shipment_id} --base {{DEFAULT_BRANCH}} --format toon` and hand off only when `file_budgets` passes; missing means failure. The read-only `gsd gate file-budgets --shipment {shipment_id}` exposes that same working-tree check for queued handoffs. Repair only `harvest_ids` through the backlog tool; report any other failing member. Reformat to match the plan; never add unplanned paths or drop planned ones.
 
    **Resolver preflight (mandatory, read-only)**: after the read-back, run `gsd harness resolve --workspace . --shipment <shipment_id> --json` and branch on its `state` and `exit_code`:
    1. `state == "HARNESS_READY"` (`exit_code == 0`): proceed to the Ship handoff.
@@ -357,6 +357,7 @@ Re-read shipment membership and task declarations, verify dependency order, conf
 
 ## Shipment Context
 Use the shipment ID as Ship's handoff token. Preserve `workflow.pr_mode`, source stash IDs, dependency graph, review state, owned scope, and mode-specific closure obligations.
+Ship owns fresh lease acquisition through `gsd ship start {shipment_id}`; use `gsd session resume` only for checkpoint-attested recovery, never a fresh lease.
 
 ### Adaptation to user interaction patterns
 Interactive runs await required selection; bounded dark/stash scope may continue within declared approval and stop conditions.
@@ -476,4 +477,4 @@ At startup run `gsd checkpoint scan --json`; halt on blocking or malformed recor
 * When `backlog-md` is the installed backlog tool, invoke `{{OP_COMPLETE_MCP}}` with the consumed entry ID to complete and archive it.
 {{/TOOL_SCOPE}}
 
-End-of-Stage Adversarial Review. `gh pr create --draft` is Ship-owned; `gsd session acquire` / `gsd session resume` appear only in the preserved handoff contract.
+End-of-Stage Adversarial Review. `gh pr create --draft` is Ship-owned; `gsd ship start` / `gsd session resume` appear only in the preserved handoff contract.
