@@ -608,6 +608,23 @@ func TestWorkflowPRModeDispatchManifestUsesQualifiedBranchRef(t *testing.T) {
 	}
 }
 
+func TestWorkflowPRModeDispatchDoesNotTreatRemoteBranchAsNew(t *testing.T) {
+	if !gitAvailable() {
+		t.Skip("git unavailable")
+	}
+	ws := t.TempDir()
+	hermeticGit(t, ws, "init", "-b", "main")
+	writeShipment(t, ws, "250-S", "Queued dispatch", "    implementation_branch: feat/queued-dispatch\n")
+	hermeticGit(t, ws, "add", ".backlogit/queue/250-S.md")
+	hermeticGit(t, ws, "commit", "-m", "default source")
+	sha, _ := hermeticGit(t, ws, "rev-parse", "HEAD")
+	hermeticGit(t, ws, "update-ref", "refs/remotes/origin/feat/queued-dispatch", sha)
+	got := EvaluatePRModeStagingAdmissionForDispatch(ws, "250-S", "pre_claim", "combined")
+	if got.Status != "blocked" || !strings.Contains(got.Message, "remote") {
+		t.Fatalf("remote branch was treated as new: %+v", got)
+	}
+}
+
 func TestMechanicalHomogeneousBatchSizing(t *testing.T) {
 	// 18 mechanical files in 1 subsystem at low complexity -> Size M (SplitRequired=false).
 	est, err := EstimateTaskSizeWithHomogeneity(18, 600, 1, 1, "L", "low", "mechanical")

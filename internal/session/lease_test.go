@@ -111,6 +111,25 @@ func TestLeaseReacquireRejectsRoleMismatch(t *testing.T) {
 	requireLeaseCode(t, err, SessionMismatch, "role mismatch")
 }
 
+func TestStageTakeoverResetsActiveClosurePhase(t *testing.T) {
+	ws := sessionWorkspace(t)
+	lease, err := Acquire(context.Background(), ws, AcquireOptions{ShipmentID: "242-S", SessionID: "attempt-one", Role: RoleStage, PID: os.Getpid()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease.Phase = PhaseInBranchClosed
+	_, err = withSessionRoot(context.Background(), ws, func(root *os.Root, _ string) (bool, error) {
+		return true, writeLease(root, lease)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease, err = Acquire(context.Background(), ws, AcquireOptions{ShipmentID: "242-S", SessionID: "attempt-one", Role: RoleShip, PID: os.Getpid(), AllowStageTransition: true})
+	if err != nil || lease.Phase != PhaseExecuting {
+		t.Fatalf("takeover phase: %+v %v", lease, err)
+	}
+}
+
 func TestScanArchiveBlockingModesAndSessionAttestation(t *testing.T) {
 	const marker = "245.010-T:TestScanArchiveBlockingModesAndSessionAttestation"
 	newResumeWorkspace := func(t *testing.T) (string, *Lease) {

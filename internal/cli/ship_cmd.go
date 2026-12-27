@@ -211,6 +211,14 @@ func shipStart(ctx context.Context, workspace, shipment, sessionID, base string,
 	if existingErr == nil && existing.Role == session.RoleShip && exactOwner {
 		snapshot, snapshotErr := session.ReadTaskAdmission(ctx, workspace, shipment, existing.SessionID)
 		snapshotAvailable = snapshotErr == nil && snapshot != nil
+		if snapshotErr == nil && snapshot == nil && !migrate {
+			recovered, err := session.RecoverTaskAdmission(ctx, workspace, shipment, sessionID, ownerPID)
+			if err != nil {
+				report.check("file_budget_snapshot", nil, err)
+				return
+			}
+			snapshotAvailable = recovered
+		}
 	}
 	for _, budget := range budgets {
 		switch budget.Status {

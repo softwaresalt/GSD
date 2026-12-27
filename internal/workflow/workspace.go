@@ -41,6 +41,18 @@ func verifyWorkflowSession(ctx context.Context, workspace, shipmentID, supplied 
 		return err
 	}
 	if !enforce {
+		recorded, found, lookupErr := session.RecordedShipAdmission(ctx, workspace, shipmentID)
+		if lookupErr != nil {
+			return lookupErr
+		}
+		if found {
+			supplied = workflowEffectiveSessionID(supplied)
+			if supplied == "" {
+				supplied = recorded
+			}
+			_, err = session.VerifyShip(ctx, workspace, shipmentID, supplied)
+			return err
+		}
 		return nil
 	}
 	sessionID := workflowEffectiveSessionID(supplied)

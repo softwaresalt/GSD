@@ -326,6 +326,7 @@ func Acquire(ctx context.Context, workspaceRoot string, options AcquireOptions) 
 					existing.SessionID == options.SessionID && existing.PID == pid && strings.EqualFold(existing.Host, host) {
 					existing.Role = RoleShip
 					existing.PRMode = options.PRMode
+					existing.Phase = PhaseExecuting
 					if options.BaseSHA != "" {
 						existing.BaseSHA = options.BaseSHA
 					}
@@ -336,7 +337,6 @@ func Acquire(ctx context.Context, workspaceRoot string, options AcquireOptions) 
 					existing.BriefTokens = 0
 					if existing.Status == StatusClosed {
 						existing.Status = StatusActive
-						existing.Phase = PhaseExecuting
 						existing.ClosedAtUTC = ""
 					}
 					existing.UpdatedAtUTC = utcNow()

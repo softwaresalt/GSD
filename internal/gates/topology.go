@@ -260,6 +260,12 @@ func evaluatePRModeStagingAdmission(workspace, shipmentID, phase, prModeOverride
 			}
 		}
 		if dispatch && !branchExists && selectedBranch != "" {
+			if _, rc := runGit("rev-parse", "--verify", "--quiet", "refs/remotes/origin/"+selectedBranch); rc == 0 {
+				check.Status = "blocked"
+				check.Token = TokenStagingManifestNotOnMain
+				check.Message = fmt.Sprintf("selected branch %q exists on remote origin; check it out locally before dispatch", selectedBranch)
+				return check
+			}
 			source := "refs/heads/" + curBranch
 			sha, src := runGit("rev-parse", "--verify", "--quiet", source+"^{commit}")
 			if _, rc := runGit("cat-file", "-e", source+":"+manifestRel); src == 0 && sha != "" && rc == 0 {
