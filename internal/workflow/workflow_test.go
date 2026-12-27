@@ -62,6 +62,9 @@ func TestWorkflowSharedFileReceiptLineage(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if err := session.RecordTaskAdmission(context.Background(), f.workspace, f.shipment, lease.SessionID, f.taskIDs, nil, false); err != nil {
+			t.Fatal(err)
+		}
 		originalResolve := shipmentclose.ResolveBacklogitBinaryFunc
 		originalRun := runCloseBundleFunc
 		originalMark := markWorkflowInBranchClosedFunc
@@ -1838,6 +1841,9 @@ status: active
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := session.RecordTaskAdmission(context.Background(), workspace, "249-S", lease.SessionID, []string{"242.001-T"}, nil, false); err != nil {
+		t.Fatal(err)
+	}
 	lease, err = session.MarkInBranchClosed(context.Background(), workspace, session.MarkInBranchClosedOptions{
 		ShipmentID: lease.ShipmentID, SessionID: lease.SessionID,
 	})
@@ -1957,6 +1963,9 @@ func TestCloseBundleRejectsReanchorWithoutMatchingVerifiedCloseEvidence(t *testi
 				Role: session.RoleShip, PID: os.Getpid(), PRMode: "combined", AnchorSHA: previousAnchor,
 			})
 			if err != nil {
+				t.Fatal(err)
+			}
+			if err := session.RecordTaskAdmission(context.Background(), workspace, "249-S", lease.SessionID, []string{}, nil, false); err != nil {
 				t.Fatal(err)
 			}
 			lease, err = session.MarkInBranchClosed(context.Background(), workspace, session.MarkInBranchClosedOptions{
