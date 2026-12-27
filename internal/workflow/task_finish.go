@@ -16,6 +16,7 @@ import (
 	"github.com/softwaresalt/GSD/internal/docsonlycheck"
 	"github.com/softwaresalt/GSD/internal/gates"
 	"github.com/softwaresalt/GSD/internal/procexec"
+	"github.com/softwaresalt/GSD/internal/session"
 	"github.com/softwaresalt/GSD/internal/testgraph"
 )
 
@@ -72,8 +73,27 @@ func RunTaskFinish(args []string, stdout, stderr io.Writer) (exitCode int) {
 		writeln(stderr, err.Error())
 		return 2
 	}
+	sessionID := workflowEffectiveSessionID(opts.sessionID)
+	if !enforced {
+		recordedSession, found, lookupErr := session.RecordedShipAdmission(ctx, opts.workspace, opts.shipment)
+		err = lookupErr
+		if err != nil {
+			writeln(stderr, err.Error())
+			return 2
+		}
+		if found {
+			if sessionID == "" {
+				sessionID = recordedSession
+			}
+			if _, err := session.VerifyShip(ctx, opts.workspace, opts.shipment, sessionID); err != nil {
+				writeln(stderr, err.Error())
+				return 2
+			}
+			enforced = true
+		}
+	}
 	if enforced {
-		currentOwned, err = TaskAdmissionPaths(ctx, opts.workspace, opts.shipment, workflowEffectiveSessionID(opts.sessionID), opts.task)
+		currentOwned, err = TaskAdmissionPaths(ctx, opts.workspace, opts.shipment, sessionID, opts.task)
 		if err != nil {
 			writeln(stderr, err.Error())
 			return 2

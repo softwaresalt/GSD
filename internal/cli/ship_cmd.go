@@ -232,18 +232,27 @@ func shipStart(ctx context.Context, workspace, shipment, sessionID, base string,
 			report.check("session_lease", nil, errors.New("ship execution requires a Ship-owned lease"))
 			return
 		}
+		snapshot, snapshotErr := session.ReadTaskAdmission(ctx, workspace, shipment, existing.SessionID)
 		if existing.SessionID == sessionID && existing.PID == ownerPID && strings.EqualFold(existing.Host, shipmentclose.CurrentHost()) {
-			snapshot, snapshotErr := session.ReadTaskAdmission(ctx, workspace, shipment, sessionID)
 			if snapshotErr != nil || snapshot == nil {
-				if snapshotErr == nil {
-					snapshotErr = errors.New("existing lease has no intake snapshot")
+				recovered := false
+				if snapshotErr == nil && status == "queued" && snapshot == nil {
+					recovered, snapshotErr = session.RecoverTaskAdmission(ctx, workspace, shipment, sessionID, ownerPID)
 				}
-				report.check("file_budget_snapshot", nil, fmt.Errorf("existing lease intake snapshot unavailable: %w", snapshotErr))
-				return
+				if !recovered {
+					if snapshotErr == nil {
+						snapshotErr = errors.New("existing lease has no intake snapshot")
+					}
+					report.check("file_budget_snapshot", nil, fmt.Errorf("existing lease intake snapshot unavailable: %w", snapshotErr))
+					return
+				}
 			}
 		}
 	} else if !errors.Is(existingErr, fs.ErrNotExist) {
 		report.check("session_lease", nil, existingErr)
+		return
+	} else if err := session.BeginTaskAdmission(ctx, workspace, shipment, sessionID, ownerPID, baseSHA, admitted, historical); err != nil {
+		report.check("file_budget_snapshot", nil, err)
 		return
 	}
 	lease, err := session.Acquire(ctx, workspace, session.AcquireOptions{

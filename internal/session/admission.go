@@ -11,6 +11,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/softwaresalt/GSD/internal/shipmentclose"
 )
 
 var (
@@ -28,6 +30,65 @@ type TaskAdmission struct {
 	HistoricalTaskDigests map[string]string `json:"historical_task_digests"`
 }
 
+type pendingTaskAdmission struct {
+	ShipmentID string            `json:"shipment_id"`
+	SessionID  string            `json:"session_id"`
+	PID        int               `json:"pid"`
+	Host       string            `json:"host"`
+	BaseSHA    string            `json:"base_sha"`
+	Admitted   []string          `json:"admitted_task_ids"`
+	Historical map[string]string `json:"historical_task_digests"`
+}
+
+// BeginTaskAdmission persists recoverable intake evidence before a new lease is acquired.
+func BeginTaskAdmission(ctx context.Context, workspace, shipment, sessionID string, pid int, base string, admitted []string, historical map[string]string) error {
+	if err := validateTaskAdmission(admitted, historical); err != nil {
+		return err
+	}
+	_, err := withSessionRoot(ctx, workspace, func(root *os.Root, _ string) (bool, error) {
+		pending := pendingTaskAdmission{ShipmentID: shipment, SessionID: sessionID, PID: pid, Host: shipmentclose.CurrentHost(), BaseSHA: base,
+			Admitted: append([]string{}, admitted...), Historical: map[string]string{}}
+		for id, digest := range historical {
+			pending.Historical[id] = digest
+		}
+		raw, err := json.Marshal(pending)
+		if err != nil {
+			return false, err
+		}
+		return true, writeRootedFile(root, taskAdmissionPendingLeaf(shipment), append(raw, '\n'), 0o600)
+	})
+	return err
+}
+
+// RecoverTaskAdmission finalizes only a matching pending intake for an existing queued lease.
+func RecoverTaskAdmission(ctx context.Context, workspace, shipment, sessionID string, pid int) (bool, error) {
+	return withSessionRoot(ctx, workspace, func(root *os.Root, _ string) (bool, error) {
+		raw, err := readRootFile(root, taskAdmissionPendingLeaf(shipment), maxLeaseBytes)
+		if errors.Is(err, fs.ErrNotExist) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		var pending pendingTaskAdmission
+		if err := json.Unmarshal(raw, &pending); err != nil {
+			return false, err
+		}
+		lease, err := verifiedLease(root, shipment, sessionID)
+		if err != nil {
+			return false, err
+		}
+		if pending.ShipmentID != shipment || pending.SessionID != sessionID || pending.PID != pid ||
+			lease.PID != pid || lease.Attempt != 1 || !strings.EqualFold(pending.Host, lease.Host) || pending.BaseSHA != lease.BaseSHA {
+			return false, errors.New("pending intake does not match the existing lease owner or base")
+		}
+		if err := writeTaskAdmission(root, lease, pending.Admitted, pending.Historical, false); err != nil {
+			return false, err
+		}
+		return true, nil
+	})
+}
+
 // RecordTaskAdmission stores intake state, merging queued retries without replacing an active snapshot.
 func RecordTaskAdmission(ctx context.Context, workspace, shipment, sessionID string, admitted []string, historical map[string]string, merge bool) error {
 	if err := validateTaskAdmission(admitted, historical); err != nil {
@@ -38,43 +99,54 @@ func RecordTaskAdmission(ctx context.Context, workspace, shipment, sessionID str
 		if err != nil {
 			return false, err
 		}
-		leaf := taskAdmissionLeaf(shipment)
-		prior, err := readTaskAdmission(root, leaf)
-		if err != nil {
-			return false, err
-		}
-		if prior != nil && (prior.ShipmentID != shipment || !matchesTaskAdmissionIdentity(prior, lease)) {
-			return false, errors.New("task admission snapshot does not match the shipment lease")
-		}
-		if prior != nil && !merge {
-			return true, nil
-		}
-		current := &TaskAdmission{SchemaVersion: "1.0.0", ShipmentID: shipment, IntakeIdentity: taskAdmissionIdentity(lease), BaseSHA: lease.BaseSHA,
-			AdmittedTaskIDs: []string{}, HistoricalTaskDigests: map[string]string{}}
-		if prior != nil {
-			current.AdmittedTaskIDs = append(current.AdmittedTaskIDs, prior.AdmittedTaskIDs...)
-			for id, digest := range prior.HistoricalTaskDigests {
-				current.HistoricalTaskDigests[id] = digest
-			}
-		}
-		current.AdmittedTaskIDs = append(current.AdmittedTaskIDs, admitted...)
-		for id, digest := range historical {
-			if _, exists := current.HistoricalTaskDigests[id]; !exists {
-				current.HistoricalTaskDigests[id] = digest
-			}
-		}
-		slices.Sort(current.AdmittedTaskIDs)
-		current.AdmittedTaskIDs = slices.Compact(current.AdmittedTaskIDs)
-		for _, id := range current.AdmittedTaskIDs {
-			delete(current.HistoricalTaskDigests, id)
-		}
-		raw, err := json.Marshal(current)
-		if err != nil {
-			return false, err
-		}
-		return true, writeRootedFile(root, leaf, append(raw, '\n'), 0o600)
+		return true, writeTaskAdmission(root, lease, admitted, historical, merge)
 	})
 	return err
+}
+
+func writeTaskAdmission(root *os.Root, lease *Lease, admitted []string, historical map[string]string, merge bool) error {
+	shipment := lease.ShipmentID
+	leaf := taskAdmissionLeaf(shipment)
+	prior, err := readTaskAdmission(root, leaf)
+	if err != nil {
+		return err
+	}
+	if prior != nil && (prior.ShipmentID != shipment || !matchesTaskAdmissionIdentity(prior, lease)) {
+		return errors.New("task admission snapshot does not match the shipment lease")
+	}
+	if prior != nil && !merge {
+		return nil
+	}
+	current := &TaskAdmission{SchemaVersion: "1.0.0", ShipmentID: shipment, IntakeIdentity: taskAdmissionIdentity(lease), BaseSHA: lease.BaseSHA,
+		AdmittedTaskIDs: []string{}, HistoricalTaskDigests: map[string]string{}}
+	if prior != nil {
+		current.AdmittedTaskIDs = append(current.AdmittedTaskIDs, prior.AdmittedTaskIDs...)
+		for id, digest := range prior.HistoricalTaskDigests {
+			current.HistoricalTaskDigests[id] = digest
+		}
+	}
+	current.AdmittedTaskIDs = append(current.AdmittedTaskIDs, admitted...)
+	for id, digest := range historical {
+		if _, exists := current.HistoricalTaskDigests[id]; !exists {
+			current.HistoricalTaskDigests[id] = digest
+		}
+	}
+	slices.Sort(current.AdmittedTaskIDs)
+	current.AdmittedTaskIDs = slices.Compact(current.AdmittedTaskIDs)
+	for _, id := range current.AdmittedTaskIDs {
+		delete(current.HistoricalTaskDigests, id)
+	}
+	raw, err := json.Marshal(current)
+	if err != nil {
+		return err
+	}
+	if err := writeRootedFile(root, leaf, append(raw, '\n'), 0o600); err != nil {
+		return err
+	}
+	if err := root.Remove(taskAdmissionPendingLeaf(shipment)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
 }
 
 // ReadTaskAdmission returns nil when the verified lease has no intake snapshot.
@@ -129,6 +201,21 @@ func matchesTaskAdmissionIdentity(snapshot *TaskAdmission, lease *Lease) bool {
 }
 
 func taskAdmissionLeaf(shipment string) string { return shipment + ".admission" }
+
+func taskAdmissionPendingLeaf(shipment string) string { return shipment + ".admission-pending" }
+
+// RecordedShipAdmission reports whether a Ship lease has an intake snapshot.
+func RecordedShipAdmission(ctx context.Context, workspace, shipment string) (string, bool, error) {
+	lease, err := Status(ctx, workspace, shipment)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	snapshot, err := ReadTaskAdmission(ctx, workspace, shipment, lease.SessionID)
+	return lease.SessionID, snapshot != nil, err
+}
 
 func readTaskAdmission(root *os.Root, leaf string) (*TaskAdmission, error) {
 	raw, err := readRootFile(root, leaf, maxLeaseBytes)

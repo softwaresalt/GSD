@@ -9,6 +9,24 @@ import (
 	"testing"
 )
 
+func TestPendingTaskAdmissionRecoversAfterLeaseAcquisition(t *testing.T) {
+	ws := sessionWorkspace(t)
+	if err := BeginTaskAdmission(context.Background(), ws, "242-S", "attempt-one", os.Getpid(), strings.Repeat("a", 40), []string{"242.001-T"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Acquire(context.Background(), ws, AcquireOptions{ShipmentID: "242-S", SessionID: "attempt-one", Role: RoleShip, PID: os.Getpid(), BaseSHA: strings.Repeat("a", 40)}); err != nil {
+		t.Fatal(err)
+	}
+	recovered, err := RecoverTaskAdmission(context.Background(), ws, "242-S", "attempt-one", os.Getpid())
+	if err != nil || !recovered {
+		t.Fatalf("recovery: %t %v", recovered, err)
+	}
+	snapshot, err := ReadTaskAdmission(context.Background(), ws, "242-S", "attempt-one")
+	if err != nil || snapshot == nil || len(snapshot.AdmittedTaskIDs) != 1 {
+		t.Fatalf("snapshot: %+v %v", snapshot, err)
+	}
+}
+
 func TestTaskAdmissionSurvivesClosureBaseChange(t *testing.T) {
 	ws := sessionWorkspace(t)
 	lease, err := Acquire(context.Background(), ws, AcquireOptions{ShipmentID: "242-S", SessionID: "attempt-one", Role: RoleShip, PID: os.Getpid(), BaseSHA: strings.Repeat("a", 40)})

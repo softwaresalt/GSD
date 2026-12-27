@@ -310,6 +310,20 @@ func TestTaskFinishRejectsUncommittedLiveBudgetChange(t *testing.T) {
 	}
 }
 
+func TestTaskFinishRecordedIntakeEnforcesBudgetWithoutSessionConfig(t *testing.T) {
+	root := budgetShipFixture(t)
+	budgetShipTask(t, root, "active", "## File Budget\n- `value.go`\n")
+	mustReviewWorkflowGit(t, root, "add", ".backlogit/queue/9.001-T.md")
+	mustReviewWorkflowGit(t, root, "commit", "-qm", "admitted task")
+	budgetShipLease(t, root, "main", "9.001-T")
+	budgetShipTask(t, root, "active", "## File Budget\n- `other.go`\n")
+	var out, diagnostics bytes.Buffer
+	rc := Run([]string{"workflow", "task-finish", "--shipment", "9-S", "--task", "9.001-T", "--workspace", root, "--json"}, &out, &diagnostics)
+	if rc == 0 || !strings.Contains(out.String()+diagnostics.String(), "working tree") {
+		t.Fatalf("recorded intake did not enforce budget: %d %s %s", rc, &out, &diagnostics)
+	}
+}
+
 func TestPipelineTopologyPreDispatchFlagAdmitsOnlyVerifiedCreationSource(t *testing.T) {
 	root := topoFixture(t, "main", "    implementation_branch: feat/queued\n    items: []\n")
 	mustReviewWorkflowGit(t, root, "config", "user.name", "Budget Test")
