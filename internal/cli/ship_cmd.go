@@ -126,7 +126,7 @@ func runShip(args []string, stdout, stderr io.Writer) int {
 		}
 		shipStart(ctx, workspace, shipment, sessionID, lifecycleBase(flags), pid, flags.bools["--migrate-admission"], flags.bools["--takeover-stage"], flags.values["--operator-reason"], &report)
 	case "verify":
-		shipVerify(ctx, workspace, shipment, sessionID, lifecycleBase(flags), flags.values["--task"], flags.bools["--linux-ci"], &report)
+		shipVerify(ctx, workspace, shipment, sessionID, lifecycleBase(flags), flags.values["--task"], flags.bools["--linux-ci"], flags.values["--session-id"] != "" || strings.TrimSpace(os.Getenv("GSD_SESSION_ID")) != "", &report)
 	case "close":
 		shipClose(ctx, workspace, shipment, sessionID, flags, &report)
 	}
@@ -270,15 +270,17 @@ func shipStart(ctx context.Context, workspace, shipment, sessionID, base string,
 		return
 	}
 	if existingErr == nil {
-		if existing.Role != session.RoleShip {
-			if !takeover || existing.Role != session.RoleStage {
-				report.check("session_lease", nil, errors.New("ship execution requires a Ship-owned lease"))
-				return
-			}
+		if takeover && existing.Role != session.RoleStage {
+			report.check("session_lease", nil, errors.New("--takeover-stage requires an existing Stage-owned lease"))
+			return
+		}
+		if !takeover && existing.Role != session.RoleShip {
+			report.check("session_lease", nil, errors.New("ship execution requires a Ship-owned lease"))
+			return
 		}
 		snapshot, snapshotErr := session.ReadTaskAdmission(ctx, workspace, shipment, existing.SessionID)
 		if takeover && existing.Role == session.RoleStage && exactOwner {
-			if err := session.BeginTaskAdmission(ctx, workspace, shipment, sessionID, ownerPID, baseSHA, admitted, historical); err != nil {
+			if err := session.BeginTaskAdmissionTakeover(ctx, workspace, shipment, sessionID, ownerPID, baseSHA, admitted, historical, reason); err != nil {
 				report.check("file_budget_snapshot", nil, err)
 				return
 			}
@@ -446,9 +448,9 @@ func claimWorkspaceShipment(ctx context.Context, workspace, shipment string) err
 	return nil
 }
 
-func shipVerify(ctx context.Context, workspace, shipment, sessionID, base, task string, linuxCI bool, report *lifecycleReport) {
+func shipVerify(ctx context.Context, workspace, shipment, sessionID, base, task string, linuxCI, sessionExplicit bool, report *lifecycleReport) {
 	if task != "" {
-		shipVerifyTask(ctx, workspace, shipment, sessionID, base, task, report)
+		shipVerifyTask(ctx, workspace, shipment, sessionID, base, task, sessionExplicit, report)
 		return
 	}
 	args := []string{"--workspace", workspace, "--shipment", shipment, "--session-id", sessionID, "--base", base, "--json"}
@@ -462,7 +464,7 @@ func shipVerify(ctx context.Context, workspace, shipment, sessionID, base, task 
 	report.check("pre_review", signals, err)
 }
 
-func shipVerifyTask(ctx context.Context, workspace, shipment, sessionID, base, task string, report *lifecycleReport) {
+func shipVerifyTask(ctx context.Context, workspace, shipment, sessionID, base, task string, sessionExplicit bool, report *lifecycleReport) {
 	enforced, err := workflow.SessionEnforcement(workspace)
 	if err == nil && enforced {
 		_, err = session.VerifyShip(ctx, workspace, shipment, sessionID)
@@ -472,7 +474,7 @@ func shipVerifyTask(ctx context.Context, workspace, shipment, sessionID, base, t
 		if lookupErr != nil {
 			err = lookupErr
 		} else if found {
-			if sessionID == "ship:"+shipment && strings.TrimSpace(os.Getenv("GSD_SESSION_ID")) == "" {
+			if !sessionExplicit {
 				sessionID = recordedSession
 			}
 			_, err = session.VerifyShip(ctx, workspace, shipment, sessionID)

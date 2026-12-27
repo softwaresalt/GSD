@@ -34,6 +34,11 @@ func TestPendingTaskAdmissionMatchesOriginalAttemptAfterResume(t *testing.T) {
 	if !pendingMatchesLease(pending, lease) {
 		t.Fatal("authorized resumed owner lost original pending intake")
 	}
+	pending.SessionID, pending.PID, pending.Host = "new", 34, "new-host"
+	if !pendingMatchesLease(pending, lease) {
+		t.Fatal("pending intake from current resumed owner was rejected")
+	}
+	pending.SessionID, pending.PID, pending.Host = "old", 12, "old-host"
 	lease.History[0].PID = 13
 	if pendingMatchesLease(pending, lease) {
 		t.Fatal("unrelated original owner matched pending intake")

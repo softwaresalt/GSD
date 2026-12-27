@@ -450,6 +450,33 @@ func TestShipStartCanExplicitlyTakeOverStageLease(t *testing.T) {
 	if err != nil || snapshot == nil || snapshot.TakeoverReason != "approved Stage handoff" || snapshot.TakeoverAtUTC == "" {
 		t.Fatalf("takeover evidence: %+v %v", snapshot, err)
 	}
+	out.Reset()
+	diagnostics.Reset()
+	rc = Run([]string{"ship", "start", "9-S", "--owner-pid", strconv.Itoa(os.Getpid()), "--workspace", root, "--takeover-stage", "--operator-reason", "again", "--json"}, &out, &diagnostics)
+	if rc != 1 || !strings.Contains(out.String()+diagnostics.String(), "Stage-owned") {
+		t.Fatalf("Ship lease accepted takeover flag: %d %s %s", rc, &out, &diagnostics)
+	}
+}
+
+func TestShipVerifyExplicitDefaultLookingSessionIDIsNotReplaced(t *testing.T) {
+	root := budgetShipFixture(t)
+	budgetShipTask(t, root, "active", "## File Budget\n- `value.go`\n")
+	mustReviewWorkflowGit(t, root, "add", ".backlogit/queue/9.001-T.md")
+	mustReviewWorkflowGit(t, root, "commit", "-qm", "active task")
+	if err := os.MkdirAll(filepath.Join(root, ".gsd"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := session.Acquire(t.Context(), root, session.AcquireOptions{ShipmentID: "9-S", SessionID: "recorded", Role: session.RoleShip, PID: os.Getpid()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := session.RecordTaskAdmission(t.Context(), root, "9-S", "recorded", []string{"9.001-T"}, nil, false); err != nil {
+		t.Fatal(err)
+	}
+	var out, diagnostics bytes.Buffer
+	rc := Run([]string{"ship", "verify", "--shipment", "9-S", "--task", "9.001-T", "--session-id", "ship:9-S", "--workspace", root, "--json"}, &out, &diagnostics)
+	if rc != 1 || !strings.Contains(out.String(), "SESSION_MISMATCH") {
+		t.Fatalf("explicit stale ID was replaced: %d %s %s", rc, &out, &diagnostics)
+	}
 }
 
 func TestShipStartRejectsCombinedMigrationAndTakeover(t *testing.T) {

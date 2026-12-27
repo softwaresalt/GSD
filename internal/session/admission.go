@@ -35,23 +35,37 @@ type TaskAdmission struct {
 }
 
 type pendingTaskAdmission struct {
-	ShipmentID string            `json:"shipment_id"`
-	SessionID  string            `json:"session_id"`
-	PID        int               `json:"pid"`
-	Host       string            `json:"host"`
-	BaseSHA    string            `json:"base_sha"`
-	Admitted   []string          `json:"admitted_task_ids"`
-	Historical map[string]string `json:"historical_task_digests"`
+	ShipmentID     string            `json:"shipment_id"`
+	SessionID      string            `json:"session_id"`
+	PID            int               `json:"pid"`
+	Host           string            `json:"host"`
+	BaseSHA        string            `json:"base_sha"`
+	Admitted       []string          `json:"admitted_task_ids"`
+	Historical     map[string]string `json:"historical_task_digests"`
+	TakeoverReason string            `json:"takeover_reason,omitempty"`
+	TakeoverAtUTC  string            `json:"takeover_at_utc,omitempty"`
 }
 
 // BeginTaskAdmission persists recoverable intake evidence before a new lease is acquired.
 func BeginTaskAdmission(ctx context.Context, workspace, shipment, sessionID string, pid int, base string, admitted []string, historical map[string]string) error {
+	return beginTaskAdmission(ctx, workspace, shipment, sessionID, pid, base, admitted, historical, "", "")
+}
+
+// BeginTaskAdmissionTakeover persists takeover approval with the pending intake evidence.
+func BeginTaskAdmissionTakeover(ctx context.Context, workspace, shipment, sessionID string, pid int, base string, admitted []string, historical map[string]string, reason string) error {
+	if strings.TrimSpace(reason) == "" {
+		return errors.New("takeover operator reason is required")
+	}
+	return beginTaskAdmission(ctx, workspace, shipment, sessionID, pid, base, admitted, historical, reason, utcNow())
+}
+
+func beginTaskAdmission(ctx context.Context, workspace, shipment, sessionID string, pid int, base string, admitted []string, historical map[string]string, takeoverReason, takeoverAt string) error {
 	if err := validateTaskAdmission(admitted, historical); err != nil {
 		return err
 	}
 	_, err := withSessionRoot(ctx, workspace, func(root *os.Root, _ string) (bool, error) {
 		pending := pendingTaskAdmission{ShipmentID: shipment, SessionID: sessionID, PID: pid, Host: shipmentclose.CurrentHost(), BaseSHA: base,
-			Admitted: append([]string{}, admitted...), Historical: map[string]string{}}
+			Admitted: append([]string{}, admitted...), Historical: map[string]string{}, TakeoverReason: takeoverReason, TakeoverAtUTC: takeoverAt}
 		for id, digest := range historical {
 			pending.Historical[id] = digest
 		}
@@ -85,7 +99,7 @@ func RecoverTaskAdmission(ctx context.Context, workspace, shipment, sessionID st
 		if lease.PID != pid || !strings.EqualFold(lease.Host, shipmentclose.CurrentHost()) || !pendingMatchesLease(pending, lease) {
 			return false, errors.New("pending intake does not match the existing lease owner or base")
 		}
-		if err := writeTaskAdmission(root, lease, pending.Admitted, pending.Historical, false, ""); err != nil {
+		if err := writeTaskAdmissionWithApproval(root, lease, pending.Admitted, pending.Historical, false, "", pending.TakeoverReason, pending.TakeoverAtUTC); err != nil {
 			return false, err
 		}
 		return true, nil
@@ -99,11 +113,15 @@ func pendingMatchesLease(pending pendingTaskAdmission, lease *Lease) bool {
 	if lease.Attempt == 1 {
 		return pending.SessionID == lease.SessionID && pending.PID == lease.PID && strings.EqualFold(pending.Host, lease.Host)
 	}
-	if len(lease.History) == 0 {
-		return false
+	if pending.SessionID == lease.SessionID && pending.PID == lease.PID && strings.EqualFold(pending.Host, lease.Host) {
+		return true
 	}
-	original := lease.History[0]
-	return pending.SessionID == original.SessionID && pending.PID == original.PID && strings.EqualFold(pending.Host, original.Host)
+	for _, attempt := range lease.History {
+		if pending.SessionID == attempt.SessionID && pending.PID == attempt.PID && strings.EqualFold(pending.Host, attempt.Host) {
+			return true
+		}
+	}
+	return false
 }
 
 // RecordTaskAdmission stores intake state, merging queued retries without replacing an active snapshot.
@@ -146,24 +164,16 @@ func RecordTaskAdmissionTakeover(ctx context.Context, workspace, shipment, sessi
 		if err != nil {
 			return false, err
 		}
-		if err := writeTaskAdmission(root, lease, admitted, historical, false, ""); err != nil {
-			return false, err
-		}
-		snapshot, err := readTaskAdmission(root, taskAdmissionLeaf(shipment))
-		if err != nil || snapshot == nil {
-			return false, errors.New("takeover admission snapshot missing")
-		}
-		snapshot.TakeoverReason, snapshot.TakeoverAtUTC = reason, utcNow()
-		raw, err := json.Marshal(snapshot)
-		if err != nil {
-			return false, err
-		}
-		return true, writeRootedFile(root, taskAdmissionLeaf(shipment), append(raw, '\n'), 0o600)
+		return true, writeTaskAdmissionWithApproval(root, lease, admitted, historical, false, "", reason, utcNow())
 	})
 	return err
 }
 
 func writeTaskAdmission(root *os.Root, lease *Lease, admitted []string, historical map[string]string, merge bool, reason string) error {
+	return writeTaskAdmissionWithApproval(root, lease, admitted, historical, merge, reason, "", "")
+}
+
+func writeTaskAdmissionWithApproval(root *os.Root, lease *Lease, admitted []string, historical map[string]string, merge bool, reason, takeoverReason, takeoverAt string) error {
 	shipment := lease.ShipmentID
 	leaf := taskAdmissionLeaf(shipment)
 	prior, err := readTaskAdmission(root, leaf)
@@ -173,7 +183,7 @@ func writeTaskAdmission(root *os.Root, lease *Lease, admitted []string, historic
 	if prior != nil && (prior.ShipmentID != shipment || !matchesTaskAdmissionIdentity(prior, lease)) {
 		return errors.New("task admission snapshot does not match the shipment lease")
 	}
-	if prior != nil && !merge {
+	if prior != nil && !merge && takeoverReason == "" {
 		return nil
 	}
 	current := &TaskAdmission{SchemaVersion: "1.0.0", ShipmentID: shipment, IntakeIdentity: taskAdmissionIdentity(lease), BaseSHA: lease.BaseSHA,
@@ -181,6 +191,7 @@ func writeTaskAdmission(root *os.Root, lease *Lease, admitted []string, historic
 	if prior != nil {
 		current.AdmittedTaskIDs = append(current.AdmittedTaskIDs, prior.AdmittedTaskIDs...)
 		current.MigrationReason, current.MigrationAtUTC = prior.MigrationReason, prior.MigrationAtUTC
+		current.TakeoverReason, current.TakeoverAtUTC = prior.TakeoverReason, prior.TakeoverAtUTC
 		for id, digest := range prior.HistoricalTaskDigests {
 			current.HistoricalTaskDigests[id] = digest
 		}
@@ -198,6 +209,9 @@ func writeTaskAdmission(root *os.Root, lease *Lease, admitted []string, historic
 	}
 	if reason != "" {
 		current.MigrationReason, current.MigrationAtUTC = reason, utcNow()
+	}
+	if takeoverReason != "" {
+		current.TakeoverReason, current.TakeoverAtUTC = takeoverReason, takeoverAt
 	}
 	raw, err := json.Marshal(current)
 	if err != nil {
