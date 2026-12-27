@@ -175,6 +175,25 @@ func TestStageTakeoverPreservesOmittedStagePRMode(t *testing.T) {
 	}
 }
 
+func TestStageTakeoverRefreshesShipBrief(t *testing.T) {
+	ws := sessionWorkspace(t)
+	base := strings.Repeat("a", 40)
+	if _, err := Acquire(context.Background(), ws, AcquireOptions{ShipmentID: "242-S", SessionID: "stage", Role: RoleStage, PRMode: "combined", PID: os.Getpid(), BaseSHA: base}); err != nil {
+		t.Fatal(err)
+	}
+	if err := BeginTaskAdmissionTakeover(context.Background(), ws, "242-S", "stage", os.Getpid(), base, []string{"242.001-T"}, nil, "approved"); err != nil {
+		t.Fatal(err)
+	}
+	lease, err := Acquire(context.Background(), ws, AcquireOptions{ShipmentID: "242-S", SessionID: "stage", Role: RoleShip, PID: os.Getpid(), BaseSHA: base, AllowStageTransition: true})
+	if err != nil || !lease.BriefEmitted {
+		t.Fatalf("takeover did not emit Ship brief: %+v %v", lease, err)
+	}
+	brief, err := os.ReadFile(filepath.Join(ws, ".gsd", "runtime", "shipment-brief.md"))
+	if err != nil || !strings.Contains(string(brief), "- role: ship") || strings.Contains(string(brief), "- role: stage") {
+		t.Fatalf("takeover retained Stage brief: %s %v", brief, err)
+	}
+}
+
 func TestResumePreservesRecordedPRModeAndRejectsConflictsBeforeMutation(t *testing.T) {
 	ws := sessionWorkspace(t)
 	lease, err := Acquire(context.Background(), ws, AcquireOptions{ShipmentID: "242-S", SessionID: "old", Role: RoleStage, PRMode: "split", PID: os.Getpid()})

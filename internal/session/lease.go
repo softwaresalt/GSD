@@ -361,7 +361,7 @@ func Acquire(ctx context.Context, workspaceRoot string, options AcquireOptions) 
 					if err := commitStageTakeover(root, existing, base); err != nil {
 						return nil, err
 					}
-					return existing, nil
+					return reacquireExisting(ctx, root, canonical, existing, options.SessionID, pid, host, options.Brief)
 				}
 				return nil, leaseInput(SessionMismatch, "shipment lease role does not match the requested role", nil)
 			}

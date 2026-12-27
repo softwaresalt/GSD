@@ -234,10 +234,7 @@ func workflowRefactorContractPairs() []workflowRefactorContractPair {
 
 func verifyWorkflowRefactorContractPair(root string, pair workflowRefactorContractPair) []string {
 	var failures []string
-	acquireClause := "gsd session acquire"
-	if pair.name == "stage" {
-		acquireClause = "gsd ship start"
-	}
+	acquireClause := "gsd ship start"
 	clauses := append(append([]string(nil), pair.clauses...), acquireClause, "gsd session resume")
 	for _, rel := range []string{pair.template, pair.mirror} {
 		path := filepath.Join(root, filepath.FromSlash(rel))

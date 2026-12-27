@@ -323,6 +323,35 @@ func TestShipExecutionRejectsStageOwnedLeaseWithoutEnforcement(t *testing.T) {
 	}
 }
 
+func TestShipVerifyTaskRejectsClosedShipLeaseWithoutEnforcement(t *testing.T) {
+	root := budgetShipFixture(t)
+	budgetShipTask(t, root, "queued", "## File Budget\n- `value.go`\n")
+	mustReviewWorkflowGit(t, root, "add", ".backlogit/queue/9.001-T.md")
+	mustReviewWorkflowGit(t, root, "commit", "-qm", "live task")
+	budgetShipLease(t, root, "main", "9.001-T")
+	lease, err := session.Status(t.Context(), root, "9-S")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease.Status, lease.ClosedAtUTC = session.StatusClosed, "2026-12-01T00:00:00Z"
+	raw, err := json.Marshal(lease)
+	if err != nil {
+		t.Fatal(err)
+	}
+	holdWriteFile(t, root, ".gsd/runtime/sessions/9-S.json", string(raw))
+	for _, supplied := range []string{"", "stale"} {
+		args := []string{"ship", "verify", "--shipment", "9-S", "--task", "9.001-T", "--workspace", root, "--json"}
+		if supplied != "" {
+			args = append(args, "--session-id", supplied)
+		}
+		var out, diagnostics bytes.Buffer
+		rc := Run(args, &out, &diagnostics)
+		if rc != 1 || !strings.Contains(out.String()+diagnostics.String(), "SESSION_MISMATCH") || strings.Contains(out.String(), `"name": "selective_tests"`) {
+			t.Fatalf("closed Ship lease authorized task verification (%s): %d %s %s", supplied, rc, &out, &diagnostics)
+		}
+	}
+}
+
 func TestTaskFinishRejectsUncommittedLiveBudgetChange(t *testing.T) {
 	root := budgetShipFixture(t)
 	budgetShipTask(t, root, "active", "## File Budget\n- `value.go`\n")
@@ -901,9 +930,11 @@ func TestPipelineTopologyPreDispatchFlagAdmitsOnlyVerifiedCreationSource(t *test
 		want string
 	}{{"strict", false, "blocked"}, {"dispatch", true, "pass"}} {
 		t.Run(tc.name, func(t *testing.T) {
-			args := []string{"gate", "pipeline-topology", "--mode", "agent", "--shipment", "9-S", "--phase", "pre_claim", "--pr-mode", "combined", "--workspace", root, "--json"}
+			args := []string{"gate", "pipeline-topology", "--mode", "agent", "--shipment", "9-S", "--phase", "pre_claim", "--workspace", root, "--json"}
 			if tc.flag {
 				args = append(args, "--pre-dispatch")
+			} else {
+				args = append(args, "--pr-mode", "combined")
 			}
 			var out, diagnostics bytes.Buffer
 			Run(args, &out, &diagnostics)

@@ -53,6 +53,9 @@ func TestFileBudgetHandoffAndStandaloneHarvestContract(t *testing.T) {
 				!strings.Contains(text, "continue through Step 1.5 and Step 2 before invoking Ship") {
 				t.Errorf("%s must invoke admission before routing Ship", rel)
 			}
+			if !strings.Contains(text, "gsd gate file-budgets --shipment {shipment_id} --revision {source_commit} --format toon") || !strings.Contains(text, "even when backlog is clean") {
+				t.Errorf("%s must admit the verified source commit even when backlog is clean", rel)
+			}
 		case strings.Contains(rel, "_ship"):
 			for _, clause := range []string{"file_budgets", "gsd gate file-budgets", "Require `gsd ship start", "do not invoke gsd session acquire separately"} {
 				if !strings.Contains(text, clause) {

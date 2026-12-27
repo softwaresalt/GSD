@@ -537,6 +537,13 @@ func shipVerifyTask(ctx context.Context, workspace, shipment, sessionID, base, t
 				sessionID = recordedSession
 			}
 			_, err = session.VerifyShip(ctx, workspace, shipment, sessionID)
+		} else {
+			lease, statusErr := shipExistingLease(ctx, workspace, shipment)
+			if statusErr == nil && lease.Role == session.RoleShip && lease.Status == session.StatusClosed {
+				err = fmt.Errorf("closed Ship lease cannot authorize task verification: %w", session.SessionMismatch)
+			} else if statusErr != nil && !errors.Is(statusErr, fs.ErrNotExist) {
+				err = statusErr
+			}
 		}
 	}
 	if !report.check("session_lease", nil, err) {

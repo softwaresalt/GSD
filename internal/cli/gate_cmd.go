@@ -1339,7 +1339,7 @@ func runGatePipelineTopology(args []string, stdout, stderr io.Writer) int {
 			sessionBlocked = check.Status == "blocked"
 		}
 	}
-	if prModeOverride != "" || gates.HasConfiguredWorkflowPRMode(workspace) {
+	if preDispatch || prModeOverride != "" || gates.HasConfiguredWorkflowPRMode(workspace) {
 		if preDispatch {
 			appendCheck(gates.EvaluatePRModeStagingAdmissionForDispatch(workspace, shipment, phase, prModeOverride))
 		} else {
