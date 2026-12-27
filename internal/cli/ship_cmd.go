@@ -229,7 +229,7 @@ func shipStart(ctx context.Context, workspace, shipment, sessionID, base string,
 	existing, existingErr := session.Status(ctx, workspace, shipment)
 	if existingErr == nil {
 		if existing.Role != session.RoleShip {
-			report.check("session_lease", nil, errors.New("Ship execution requires a Ship-owned lease"))
+			report.check("session_lease", nil, errors.New("ship execution requires a Ship-owned lease"))
 			return
 		}
 		snapshot, snapshotErr := session.ReadTaskAdmission(ctx, workspace, shipment, sessionID)
