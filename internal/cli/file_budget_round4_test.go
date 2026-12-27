@@ -603,6 +603,27 @@ func TestAgentPipelineTopologyUsesRecordedModeWithoutExplicitOverride(t *testing
 	}
 }
 
+func TestAgentPipelineTopologyExplicitModeCannotBypassRecordedOrConfiguredSplit(t *testing.T) {
+	root := budgetShipFixture(t)
+	holdWriteFile(t, root, ".gsd/config.yaml", "schema_version: '1.5.0'\nworkflow:\n  pr_mode: split\n")
+	if _, err := session.Acquire(t.Context(), root, session.AcquireOptions{ShipmentID: "9-S", SessionID: "stage", Role: session.RoleStage, PRMode: "combined", PID: os.Getpid()}); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"--pr-mode", "combined"},
+		{"--pr-mode", "invalid", "--force"},
+	} {
+		var out, diagnostics bytes.Buffer
+		rc := Run(append([]string{"gate", "pipeline-topology", "--mode", "agent", "--phase", "pre_claim", "--shipment", "9-S", "--workspace", root, "--json"}, args...), &out, &diagnostics)
+		if rc != 1 || !strings.Contains(out.String()+diagnostics.String(), "WORKFLOW_PR_MODE_INVALID") {
+			t.Fatalf("explicit mode bypassed policy %v: %d %s %s", args, rc, &out, &diagnostics)
+		}
+		if len(args) == 3 && strings.Contains(diagnostics.String(), "STASH_HOLD_SCAN_UNAVAILABLE") {
+			t.Fatalf("force reported unrelated blocker: %s", &diagnostics)
+		}
+	}
+}
+
 func TestAgentPipelineTopologyModeLookupDoesNotCreateSessionState(t *testing.T) {
 	root := budgetShipFixture(t)
 	if err := os.MkdirAll(filepath.Join(root, ".gsd"), 0o755); err != nil {

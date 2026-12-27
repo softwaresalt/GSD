@@ -547,8 +547,14 @@ func TestWorkflowPRModeLegacySessionOnlyConfigHasNoMode(t *testing.T) {
 		t.Fatal(err)
 	}
 	mode, err := ResolveWorkflowPRMode(ws, "")
-	if err != nil || mode != "combined" || HasConfiguredWorkflowPRMode(ws) {
+	if err != nil || mode != "combined" || !HasConfiguredWorkflowPRMode(ws) {
 		t.Fatalf("legacy session-only config declared a PR mode: %q %v configured=%t", mode, err, HasConfiguredWorkflowPRMode(ws))
+	}
+	if err := os.WriteFile(filepath.Join(ws, ".gsd", "config.yaml"), []byte("schema_version: '1.4.0'\nworkflow:\n  enforce_session_per_shipment: false\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ResolveWorkflowPRMode(ws, ""); err == nil || !strings.Contains(err.Error(), TokenWorkflowPRModeInvalid) {
+		t.Fatalf("explicit unsupported schema was treated as legacy: %v", err)
 	}
 }
 

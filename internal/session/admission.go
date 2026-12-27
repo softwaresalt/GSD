@@ -25,12 +25,7 @@ var (
 
 // ResolveShipmentPRMode applies a recorded lease mode before workspace defaults.
 func ResolveShipmentPRMode(ctx context.Context, workspace, shipment, override string) (string, string, error) {
-	if _, err := os.Stat(filepath.Join(workspace, ".gsd", "runtime", "sessions")); errors.Is(err, fs.ErrNotExist) {
-		return ResolveLeasePRMode(workspace, nil, override)
-	} else if err != nil {
-		return "", "", err
-	}
-	lease, err := Status(ctx, workspace, shipment)
+	lease, err := lookupLease(ctx, workspace, shipment)
 	if errors.Is(err, fs.ErrNotExist) {
 		return ResolveLeasePRMode(workspace, nil, override)
 	}
@@ -40,21 +35,38 @@ func ResolveShipmentPRMode(ctx context.Context, workspace, shipment, override st
 	return ResolveLeasePRMode(workspace, lease, override)
 }
 
+func lookupLease(ctx context.Context, workspace, shipment string) (*Lease, error) {
+	if _, err := os.Stat(filepath.Join(workspace, ".gsd", "runtime", "sessions")); err != nil {
+		return nil, err
+	}
+	return Status(ctx, workspace, shipment)
+}
+
 // ResolveLeasePRMode preserves an existing lease mode without downgrading explicit split.
 func ResolveLeasePRMode(workspace string, lease *Lease, override string) (string, string, error) {
 	recorded := ""
 	if lease != nil && (lease.Role == RoleShip || lease.Role == RoleStage) {
 		recorded = lease.PRMode
 	}
-	if override != "" {
-		mode, err := gates.ResolveWorkflowPRMode(workspace, override)
-		return mode, recorded, err
-	}
 	mode, err := gates.ResolveWorkflowPRMode(workspace, "")
 	if err != nil {
 		return "", recorded, err
 	}
-	if recorded == "combined" && mode == "split" && gates.HasConfiguredWorkflowPRMode(workspace) {
+	configuredSplit := mode == "split" && gates.HasConfiguredWorkflowPRMode(workspace)
+	if override != "" {
+		override, err = gates.ResolveWorkflowPRMode(workspace, override)
+		if err != nil {
+			return "", recorded, err
+		}
+		if recorded != "" && override != recorded {
+			return "", recorded, fmt.Errorf("%s: explicit %s PR mode conflicts with recorded %s lease mode", gates.TokenWorkflowPRModeInvalid, override, recorded)
+		}
+		if override == "combined" && configuredSplit {
+			return "", recorded, fmt.Errorf("%s: explicit combined PR mode conflicts with explicit split workflow mode", gates.TokenWorkflowPRModeInvalid)
+		}
+		return override, recorded, nil
+	}
+	if recorded == "combined" && configuredSplit {
 		return "", recorded, fmt.Errorf("%s: recorded combined PR mode conflicts with explicit split workflow mode", gates.TokenWorkflowPRModeInvalid)
 	}
 	if recorded != "" {
@@ -459,7 +471,7 @@ func taskAdmissionPendingLeaf(shipment string) string { return shipment + ".admi
 
 // RecordedShipAdmission reports an active Ship lease, including one missing its snapshot.
 func RecordedShipAdmission(ctx context.Context, workspace, shipment string) (string, bool, error) {
-	lease, err := Status(ctx, workspace, shipment)
+	lease, err := lookupLease(ctx, workspace, shipment)
 	if errors.Is(err, fs.ErrNotExist) {
 		return "", false, nil
 	}
@@ -478,7 +490,7 @@ func RecordedShipAdmission(ctx context.Context, workspace, shipment string) (str
 
 // ClosedSplitShipLease resolves an already-released split Ship lease for legacy retries.
 func ClosedSplitShipLease(ctx context.Context, workspace, shipment, sessionID, merge string) (*Lease, bool, error) {
-	lease, err := Status(ctx, workspace, shipment)
+	lease, err := lookupLease(ctx, workspace, shipment)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, false, nil
 	}

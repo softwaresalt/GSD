@@ -2119,6 +2119,24 @@ func TestCloseBundleRejectsExplicitModeConflictWithRecordedLease(t *testing.T) {
 	}
 }
 
+func TestCloseBundleDryRunDoesNotCreateSessionState(t *testing.T) {
+	workspace := t.TempDir()
+	installWorkflowBacklogitConfig(t, workspace)
+	originalRun := runCloseBundleFunc
+	runCloseBundleFunc = func(context.Context, shipmentclose.CloseBundleOptions) shipmentclose.CloseBundleResult {
+		return shipmentclose.CloseBundleResult{ExitCode: 0}
+	}
+	t.Cleanup(func() { runCloseBundleFunc = originalRun })
+	var stdout, stderr strings.Builder
+	rc := RunCloseBundle([]string{"--workspace", workspace, "--shipment", "249-S", "--feature", "242-F", "--dry-run", "--json"}, &stdout, &stderr)
+	if rc != 0 {
+		t.Fatalf("dry run: %d %s %s", rc, &stdout, &stderr)
+	}
+	if _, err := os.Stat(filepath.Join(workspace, ".gsd", "runtime")); !os.IsNotExist(err) {
+		t.Fatalf("dry run created session state: %v", err)
+	}
+}
+
 func TestCloseBundleSessionVerificationAllowsMatchingClosedSplitLease(t *testing.T) {
 	workspace := t.TempDir()
 	mustWorkflowGit(t, workspace, "init", "-b", "main")

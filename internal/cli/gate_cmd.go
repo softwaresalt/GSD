@@ -1254,12 +1254,14 @@ func runGatePipelineTopology(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	var modeErr error
-	if mode == "agent" && prModeOverride == "" {
-		_, recorded, err := session.ResolveShipmentPRMode(context.Background(), workspace, shipment, "")
+	if mode == "agent" {
+		_, recorded, err := session.ResolveShipmentPRMode(context.Background(), workspace, shipment, prModeOverride)
 		if err != nil {
 			modeErr = err
 		}
-		prModeOverride = recorded
+		if prModeOverride == "" {
+			prModeOverride = recorded
+		}
 	}
 	var shipVal any
 	if shipment != "" {
@@ -1414,13 +1416,18 @@ func runGatePipelineTopology(args []string, stdout, stderr io.Writer) int {
 	primary := blockingCheck{}
 	if len(blocking) > 0 {
 		primary = blocking[0]
+		invalidMode := modeErr != nil
 		for _, b := range blocking {
 			if b.token == gates.TokenStashHoldScanUnavailable {
 				primary = b
 			}
+			if b.token == gates.TokenWorkflowPRModeInvalid {
+				invalidMode = true
+				primary = b
+			}
 		}
 		message = primary.message
-		if force && !holdUnavailable && !sessionBlocked && modeErr == nil {
+		if force && !holdUnavailable && !sessionBlocked && !invalidMode {
 			// An override of a real BLOCK must leave durable evidence; fail closed otherwise.
 			var tokens []string
 			var overridden []map[string]string
@@ -1442,7 +1449,7 @@ func runGatePipelineTopology(args []string, stdout, stderr io.Writer) int {
 			}
 		} else {
 			if force {
-				if modeErr != nil {
+				if invalidMode {
 					writef(stderr, "--force cannot override %s; the BLOCK stands\n", gates.TokenWorkflowPRModeInvalid)
 				} else if sessionBlocked {
 					writeln(stderr, "--force cannot override the session lease check; the BLOCK stands")

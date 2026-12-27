@@ -60,9 +60,6 @@ func HasConfiguredWorkflowPRMode(workspace string) bool {
 	if wfRaw, exists := root["workflow"]; exists {
 		if wfMap, ok := wfRaw.(map[string]any); ok {
 			_, hasPRMode := wfMap["pr_mode"]
-			if legacySessionOnlyWorkflow(wfMap) {
-				return false
-			}
 			return hasPRMode || !schemacontracts.SupportsWorkflowRefactorSchemaVersion(strings.TrimSpace(fmt.Sprint(root["schema_version"])))
 		}
 		return true
@@ -97,7 +94,8 @@ func ResolveWorkflowPRMode(workspace, override string) (string, error) {
 		sv, _ := root["schema_version"].(string)
 		sv = strings.TrimSpace(sv)
 		if wfRaw, exists := root["workflow"]; exists {
-			if wfMap, ok := wfRaw.(map[string]any); ok && legacySessionOnlyWorkflow(wfMap) && !schemacontracts.SupportsWorkflowRefactorSchemaVersion(sv) {
+			_, hasSchemaVersion := root["schema_version"]
+			if wfMap, ok := wfRaw.(map[string]any); ok && !hasSchemaVersion && legacySessionOnlyWorkflow(wfMap) {
 				return "combined", nil
 			}
 			if !schemacontracts.SupportsWorkflowRefactorSchemaVersion(sv) {
