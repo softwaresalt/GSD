@@ -78,8 +78,7 @@ func RecoverTaskAdmission(ctx context.Context, workspace, shipment, sessionID st
 		if err != nil {
 			return false, err
 		}
-		if pending.ShipmentID != shipment || pending.SessionID != sessionID || pending.PID != pid ||
-			lease.PID != pid || lease.Attempt != 1 || !strings.EqualFold(pending.Host, lease.Host) || pending.BaseSHA != lease.BaseSHA {
+		if lease.PID != pid || !strings.EqualFold(lease.Host, shipmentclose.CurrentHost()) || !pendingMatchesLease(pending, lease) {
 			return false, errors.New("pending intake does not match the existing lease owner or base")
 		}
 		if err := writeTaskAdmission(root, lease, pending.Admitted, pending.Historical, false); err != nil {
@@ -87,6 +86,20 @@ func RecoverTaskAdmission(ctx context.Context, workspace, shipment, sessionID st
 		}
 		return true, nil
 	})
+}
+
+func pendingMatchesLease(pending pendingTaskAdmission, lease *Lease) bool {
+	if pending.ShipmentID != lease.ShipmentID || pending.BaseSHA != lease.BaseSHA {
+		return false
+	}
+	if lease.Attempt == 1 {
+		return pending.SessionID == lease.SessionID && pending.PID == lease.PID && strings.EqualFold(pending.Host, lease.Host)
+	}
+	if len(lease.History) == 0 {
+		return false
+	}
+	original := lease.History[0]
+	return pending.SessionID == original.SessionID && pending.PID == original.PID && strings.EqualFold(pending.Host, original.Host)
 }
 
 // RecordTaskAdmission stores intake state, merging queued retries without replacing an active snapshot.
@@ -204,7 +217,7 @@ func taskAdmissionLeaf(shipment string) string { return shipment + ".admission" 
 
 func taskAdmissionPendingLeaf(shipment string) string { return shipment + ".admission-pending" }
 
-// RecordedShipAdmission reports whether a Ship lease has an intake snapshot.
+// RecordedShipAdmission reports an existing Ship lease, including one missing its snapshot.
 func RecordedShipAdmission(ctx context.Context, workspace, shipment string) (string, bool, error) {
 	lease, err := Status(ctx, workspace, shipment)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -213,8 +226,11 @@ func RecordedShipAdmission(ctx context.Context, workspace, shipment string) (str
 	if err != nil {
 		return "", false, err
 	}
-	snapshot, err := ReadTaskAdmission(ctx, workspace, shipment, lease.SessionID)
-	return lease.SessionID, snapshot != nil, err
+	if lease.Role != RoleShip {
+		return "", false, nil
+	}
+	_, err = ReadTaskAdmission(ctx, workspace, shipment, lease.SessionID)
+	return lease.SessionID, true, err
 }
 
 func readTaskAdmission(root *os.Root, leaf string) (*TaskAdmission, error) {

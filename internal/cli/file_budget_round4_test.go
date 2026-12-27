@@ -337,6 +337,25 @@ func TestShipStartActiveWithoutLeaseStrictlyAdmitsCompletedMembers(t *testing.T)
 	}
 }
 
+func TestTaskFinishShipLeaseWithoutSnapshotStillRequiresAdmission(t *testing.T) {
+	root := budgetShipFixture(t)
+	budgetShipTask(t, root, "active", "## File Budget\n- `value.go`\n")
+	mustReviewWorkflowGit(t, root, "add", ".backlogit/queue/9.001-T.md")
+	mustReviewWorkflowGit(t, root, "commit", "-qm", "admitted task")
+	if err := os.MkdirAll(filepath.Join(root, ".gsd"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := session.Acquire(t.Context(), root, session.AcquireOptions{ShipmentID: "9-S", SessionID: "ship:9-S", Role: session.RoleShip, PID: os.Getpid()}); err != nil {
+		t.Fatal(err)
+	}
+	budgetShipTask(t, root, "active", "## File Budget\n- `other.go`\n")
+	var out, diagnostics bytes.Buffer
+	rc := Run([]string{"workflow", "task-finish", "--shipment", "9-S", "--task", "9.001-T", "--workspace", root, "--json"}, &out, &diagnostics)
+	if rc == 0 || !strings.Contains(out.String()+diagnostics.String(), "intake admission snapshot") {
+		t.Fatalf("Ship lease without snapshot bypassed admission: %d %s %s", rc, &out, &diagnostics)
+	}
+}
+
 func TestPipelineTopologyPreDispatchFlagAdmitsOnlyVerifiedCreationSource(t *testing.T) {
 	root := topoFixture(t, "main", "    implementation_branch: feat/queued\n    items: []\n")
 	mustReviewWorkflowGit(t, root, "config", "user.name", "Budget Test")

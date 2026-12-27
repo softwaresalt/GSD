@@ -27,6 +27,19 @@ func TestPendingTaskAdmissionRecoversAfterLeaseAcquisition(t *testing.T) {
 	}
 }
 
+func TestPendingTaskAdmissionMatchesOriginalAttemptAfterResume(t *testing.T) {
+	pending := pendingTaskAdmission{ShipmentID: "242-S", SessionID: "old", PID: 12, Host: "old-host", BaseSHA: "base"}
+	lease := &Lease{ShipmentID: "242-S", SessionID: "new", PID: 34, Host: "new-host", BaseSHA: "base", Attempt: 2,
+		History: []AttemptRecord{{Attempt: 1, SessionID: "old", PID: 12, Host: "old-host"}}}
+	if !pendingMatchesLease(pending, lease) {
+		t.Fatal("authorized resumed owner lost original pending intake")
+	}
+	lease.History[0].PID = 13
+	if pendingMatchesLease(pending, lease) {
+		t.Fatal("unrelated original owner matched pending intake")
+	}
+}
+
 func TestTaskAdmissionSurvivesClosureBaseChange(t *testing.T) {
 	ws := sessionWorkspace(t)
 	lease, err := Acquire(context.Background(), ws, AcquireOptions{ShipmentID: "242-S", SessionID: "attempt-one", Role: RoleShip, PID: os.Getpid(), BaseSHA: strings.Repeat("a", 40)})
