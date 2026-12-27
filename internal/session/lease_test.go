@@ -101,6 +101,16 @@ func TestLeasePersistsAdmittedTaskSnapshot(t *testing.T) {
 	}
 }
 
+func TestLeaseReacquireRejectsRoleMismatch(t *testing.T) {
+	ws := sessionWorkspace(t)
+	_, err := Acquire(context.Background(), ws, AcquireOptions{ShipmentID: "242-S", SessionID: "attempt-one", Role: RoleStage, PID: os.Getpid()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = Acquire(context.Background(), ws, AcquireOptions{ShipmentID: "242-S", SessionID: "attempt-one", Role: RoleShip, PID: os.Getpid()})
+	requireLeaseCode(t, err, SessionMismatch, "role mismatch")
+}
+
 func TestScanArchiveBlockingModesAndSessionAttestation(t *testing.T) {
 	const marker = "245.010-T:TestScanArchiveBlockingModesAndSessionAttestation"
 	newResumeWorkspace := func(t *testing.T) (string, *Lease) {

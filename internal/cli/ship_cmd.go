@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -225,6 +226,24 @@ func shipStart(ctx context.Context, workspace, shipment, sessionID, base string,
 	if !report.check("base", baseSHA, err) {
 		return
 	}
+	existing, existingErr := session.Status(ctx, workspace, shipment)
+	if existingErr == nil {
+		if existing.Role != session.RoleShip {
+			report.check("session_lease", nil, errors.New("Ship execution requires a Ship-owned lease"))
+			return
+		}
+		snapshot, snapshotErr := session.ReadTaskAdmission(ctx, workspace, shipment, sessionID)
+		if snapshotErr != nil || snapshot == nil {
+			if snapshotErr == nil {
+				snapshotErr = errors.New("existing lease has no intake snapshot")
+			}
+			report.check("file_budget_snapshot", nil, fmt.Errorf("existing lease intake snapshot unavailable: %w", snapshotErr))
+			return
+		}
+	} else if !errors.Is(existingErr, fs.ErrNotExist) {
+		report.check("session_lease", nil, existingErr)
+		return
+	}
 	lease, err := session.Acquire(ctx, workspace, session.AcquireOptions{
 		ShipmentID: shipment, SessionID: sessionID, Role: session.RoleShip, PRMode: mode, BaseSHA: baseSHA, PID: ownerPID,
 	})
@@ -352,7 +371,7 @@ func shipVerify(ctx context.Context, workspace, shipment, sessionID, base, task 
 func shipVerifyTask(ctx context.Context, workspace, shipment, sessionID, base, task string, report *lifecycleReport) {
 	enforced, err := workflow.SessionEnforcement(workspace)
 	if err == nil && enforced {
-		_, err = session.Verify(ctx, workspace, session.VerifyOptions{ShipmentID: shipment, SessionID: sessionID})
+		_, err = session.VerifyShip(ctx, workspace, shipment, sessionID)
 	}
 	if !report.check("session_lease", nil, err) {
 		return
@@ -372,55 +391,11 @@ func shipVerifyTask(ctx context.Context, workspace, shipment, sessionID, base, t
 	if !report.check("shipment_task", task, err) {
 		return
 	}
-	live, err := gates.CheckTaskFileBudget(workspace, task)
-	if err == nil && live.Status == "skipped" {
-		lease, leaseErr := session.Verify(ctx, workspace, session.VerifyOptions{ShipmentID: shipment, SessionID: sessionID})
-		if leaseErr != nil {
-			err = fmt.Errorf("recorded intake base unavailable for task %s: %w", task, leaseErr)
-		} else if lease.BaseSHA == "" {
-			err = fmt.Errorf("recorded intake base unavailable for task %s: Ship lease has no base SHA", task)
-		} else {
-			snapshot, snapshotErr := session.ReadTaskAdmission(ctx, workspace, shipment, sessionID)
-			if snapshotErr != nil || snapshot == nil {
-				if snapshotErr == nil {
-					snapshotErr = errors.New("snapshot missing")
-				}
-				err = fmt.Errorf("recorded intake admission unavailable for task %s: %w", task, snapshotErr)
-			} else {
-				strict := slices.Contains(snapshot.AdmittedTaskIDs, task)
-				if digest, exists := snapshot.HistoricalTaskDigests[task]; !strict && exists {
-					liveDigest, liveErr := gates.TaskRecordDigest(workspace, task)
-					headDigest, headErr := workflow.TaskRecordDigest(workspace, task, "HEAD")
-					if liveErr != nil || headErr != nil {
-						err = errors.Join(liveErr, headErr)
-					} else {
-						strict = liveDigest != digest || headDigest != digest
-					}
-				} else if !strict {
-					strict = true
-				}
-				if err == nil && strict {
-					live, err = gates.AdmitTaskFileBudget(workspace, task)
-					if err != nil {
-						err = fmt.Errorf("task %s working tree File Budget: %w", task, err)
-					}
-				}
-			}
-		}
-	}
+	live, err := workflow.AdmitTaskBudget(ctx, workspace, shipment, sessionID, task)
 	if !report.check("file_budget_admission", nil, err) {
 		return
 	}
-	var owned []string
-	if live.Status == "pass" {
-		owned, err = workflow.TaskAdmittedPaths(workspace, task, "HEAD")
-	} else {
-		owned, err = workflow.TaskOwnedPaths(workspace, task, "HEAD")
-	}
-	if err == nil && !slices.Equal(live.Paths, owned) {
-		err = fmt.Errorf("task %s File Budget differs between working tree (%s) and HEAD (%s); commit the intended budget before selective verification",
-			task, strings.Join(live.Paths, ", "), strings.Join(owned, ", "))
-	}
+	owned, err := workflow.TaskBudgetPaths(workspace, task, live)
 	if !report.check("file_budget", owned, err) {
 		return
 	}

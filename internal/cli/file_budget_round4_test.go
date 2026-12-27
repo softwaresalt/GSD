@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -42,7 +43,7 @@ func TestShipStartRefusesUnpublishedCarryForwardBeforeLease(t *testing.T) {
 	root := budgetShipFixture(t)
 	budgetShipTask(t, root, "queued", "## File Budget\n- `value.go`\n")
 	var out, diagnostics bytes.Buffer
-	rc := Run([]string{"ship", "start", "9-S", "--workspace", root, "--json"}, &out, &diagnostics)
+	rc := Run([]string{"ship", "start", "9-S", "--owner-pid", strconv.Itoa(os.Getpid()), "--workspace", root, "--json"}, &out, &diagnostics)
 	if rc != 1 || !strings.Contains(out.String(), "carry-forward") || strings.Contains(out.String(), `"name": "session_lease"`) {
 		t.Fatalf("unpublished carry-forward reached intake: %d: %s %s", rc, &out, &diagnostics)
 	}
@@ -247,6 +248,59 @@ func TestShipVerifyOmittedHistoricalTaskMustMatchIntakeDigest(t *testing.T) {
 	rc := Run([]string{"ship", "verify", "--shipment", "9-S", "--task", "9.001-T", "--workspace", root, "--json"}, &out, &diagnostics)
 	if rc != 1 || !strings.Contains(out.String(), "file_budget_admission") || strings.Contains(out.String(), `"name": "selective_tests"`) {
 		t.Fatalf("changed omitted task used legacy admission: %d %s %s", rc, &out, &diagnostics)
+	}
+}
+
+func TestShipStartRejectsExistingLeaseWithoutIntakeSnapshot(t *testing.T) {
+	root := budgetShipFixture(t)
+	budgetShipTask(t, root, "active", "## File Budget\n- `value.go`\n")
+	holdWriteFile(t, root, ".backlogit/queue/9-S.md", "---\nid: 9-S\nartifact_type: shipment\nstatus: active\ncustom_fields:\n  implementation_branch: feat/nine\n  items: [9.001-T]\n---\n")
+	mustReviewWorkflowGit(t, root, "add", ".backlogit/queue")
+	mustReviewWorkflowGit(t, root, "commit", "-qm", "active shipment")
+	if err := os.MkdirAll(filepath.Join(root, ".gsd"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := session.Acquire(t.Context(), root, session.AcquireOptions{ShipmentID: "9-S", SessionID: "ship:9-S", Role: session.RoleShip, PID: os.Getpid()}); err != nil {
+		t.Fatal(err)
+	}
+	var out, diagnostics bytes.Buffer
+	rc := Run([]string{"ship", "start", "9-S", "--owner-pid", strconv.Itoa(os.Getpid()), "--workspace", root, "--json"}, &out, &diagnostics)
+	if rc != 1 || !strings.Contains(out.String(), "intake snapshot") {
+		t.Fatalf("existing lease recreated snapshot: %d %s %s", rc, &out, &diagnostics)
+	}
+}
+
+func TestShipExecutionRejectsStageOwnedLease(t *testing.T) {
+	root := budgetShipFixture(t)
+	budgetShipTask(t, root, "active", "## File Budget\n- `value.go`\n")
+	mustReviewWorkflowGit(t, root, "add", ".backlogit/queue/9.001-T.md")
+	mustReviewWorkflowGit(t, root, "commit", "-qm", "active task")
+	holdWriteFile(t, root, ".gsd/config.yaml", "workflow:\n  enforce_session_per_shipment: true\n")
+	if err := os.MkdirAll(filepath.Join(root, ".gsd"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := session.Acquire(t.Context(), root, session.AcquireOptions{ShipmentID: "9-S", SessionID: "ship:9-S", Role: session.RoleStage, PID: os.Getpid()}); err != nil {
+		t.Fatal(err)
+	}
+	var out, diagnostics bytes.Buffer
+	rc := Run([]string{"ship", "verify", "--shipment", "9-S", "--task", "9.001-T", "--workspace", root, "--json"}, &out, &diagnostics)
+	if rc != 1 || !strings.Contains(out.String()+diagnostics.String(), "Ship-owned") {
+		t.Fatalf("Stage lease accepted: %d %s %s", rc, &out, &diagnostics)
+	}
+}
+
+func TestTaskFinishRejectsUncommittedLiveBudgetChange(t *testing.T) {
+	root := budgetShipFixture(t)
+	budgetShipTask(t, root, "active", "## File Budget\n- `value.go`\n")
+	mustReviewWorkflowGit(t, root, "add", ".backlogit/queue/9.001-T.md")
+	mustReviewWorkflowGit(t, root, "commit", "-qm", "admitted task")
+	holdWriteFile(t, root, ".gsd/config.yaml", "workflow:\n  enforce_session_per_shipment: true\n")
+	budgetShipLease(t, root, "main", "9.001-T")
+	budgetShipTask(t, root, "active", "## File Budget\n- `other.go`\n")
+	var out, diagnostics bytes.Buffer
+	rc := Run([]string{"workflow", "task-finish", "--shipment", "9-S", "--task", "9.001-T", "--session-id", "ship:9-S", "--workspace", root, "--json"}, &out, &diagnostics)
+	if rc == 0 || !strings.Contains(out.String()+diagnostics.String(), "working tree") {
+		t.Fatalf("task-finish ignored live budget: %d %s %s", rc, &out, &diagnostics)
 	}
 }
 

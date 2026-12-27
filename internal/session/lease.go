@@ -320,6 +320,9 @@ func Acquire(ctx context.Context, workspaceRoot string, options AcquireOptions) 
 		}
 		existing, found := findLease(leases, options.ShipmentID)
 		if found {
+			if existing.Role != options.Role {
+				return nil, leaseInput(SessionMismatch, "shipment lease role does not match the requested role", nil)
+			}
 			return reacquireExisting(ctx, root, canonical, existing, options.SessionID, pid, host, options.Brief)
 		}
 		now := utcNow()

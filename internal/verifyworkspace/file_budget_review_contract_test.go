@@ -45,6 +45,7 @@ func TestFileBudgetSelectedRevisionAndDurableOwnerGuidance(t *testing.T) {
 			"Only when Git reports staged, unstaged, or untracked backlog changes",
 			"only changed shipment/member records",
 			"retain committed versions of unchanged members",
+			"Filter changed shipment/member records first",
 		} {
 			if rel != "templates/agents/_orchestrator.agent.md.tmpl" && clause == "refs/heads/{{DEFAULT_BRANCH}}" {
 				clause = "refs/heads/main"
@@ -82,6 +83,9 @@ func TestFileBudgetSelectedRevisionAndDurableOwnerGuidance(t *testing.T) {
 		}
 		if !strings.Contains(text, "only when that list is nonempty") {
 			t.Errorf("%s must skip empty carry-forward commits", rel)
+		}
+		if !strings.Contains(text, "classify and publish") || !strings.Contains(text, "then rerun the full pre-claim gate") {
+			t.Errorf("%s must publish carry-forward before requiring full pre-claim", rel)
 		}
 	}
 }

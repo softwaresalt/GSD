@@ -22,6 +22,7 @@ var (
 type TaskAdmission struct {
 	SchemaVersion         string            `json:"schema_version"`
 	ShipmentID            string            `json:"shipment_id"`
+	IntakeIdentity        string            `json:"intake_identity,omitempty"`
 	BaseSHA               string            `json:"base_sha,omitempty"`
 	AdmittedTaskIDs       []string          `json:"admitted_task_ids"`
 	HistoricalTaskDigests map[string]string `json:"historical_task_digests"`
@@ -42,13 +43,13 @@ func RecordTaskAdmission(ctx context.Context, workspace, shipment, sessionID str
 		if err != nil {
 			return false, err
 		}
-		if prior != nil && prior.ShipmentID != shipment || prior != nil && prior.BaseSHA != lease.BaseSHA {
+		if prior != nil && (prior.ShipmentID != shipment || !matchesTaskAdmissionIdentity(prior, lease)) {
 			return false, errors.New("task admission snapshot does not match the shipment lease")
 		}
 		if prior != nil && !merge {
 			return true, nil
 		}
-		current := &TaskAdmission{SchemaVersion: "1.0.0", ShipmentID: shipment, BaseSHA: lease.BaseSHA,
+		current := &TaskAdmission{SchemaVersion: "1.0.0", ShipmentID: shipment, IntakeIdentity: taskAdmissionIdentity(lease), BaseSHA: lease.BaseSHA,
 			AdmittedTaskIDs: []string{}, HistoricalTaskDigests: map[string]string{}}
 		if prior != nil {
 			current.AdmittedTaskIDs = append(current.AdmittedTaskIDs, prior.AdmittedTaskIDs...)
@@ -87,11 +88,44 @@ func ReadTaskAdmission(ctx context.Context, workspace, shipment, sessionID strin
 		if err != nil {
 			return nil, err
 		}
-		if snapshot != nil && (snapshot.ShipmentID != shipment || snapshot.BaseSHA != lease.BaseSHA) {
+		if snapshot != nil && (snapshot.ShipmentID != shipment || !matchesTaskAdmissionIdentity(snapshot, lease)) {
 			return nil, errors.New("task admission snapshot does not match the shipment lease")
 		}
 		return snapshot, nil
 	})
+}
+
+// VerifyShip requires a Ship-owned lease with an intake admission snapshot.
+func VerifyShip(ctx context.Context, workspace, shipment, sessionID string) (*Lease, error) {
+	lease, err := Verify(ctx, workspace, VerifyOptions{ShipmentID: shipment, SessionID: sessionID})
+	if err != nil {
+		return nil, err
+	}
+	if lease.Role != RoleShip {
+		return nil, leaseInput(SessionMismatch, "Ship execution requires a Ship-owned lease", nil)
+	}
+	snapshot, err := ReadTaskAdmission(ctx, workspace, shipment, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	if snapshot == nil {
+		return nil, leaseInput(SessionMismatch, "Ship execution requires an intake admission snapshot", nil)
+	}
+	return lease, nil
+}
+
+func taskAdmissionIdentity(lease *Lease) string {
+	if len(lease.History) > 0 && lease.History[0].StartedAtUTC != "" {
+		return lease.History[0].StartedAtUTC
+	}
+	return lease.StartedAtUTC
+}
+
+func matchesTaskAdmissionIdentity(snapshot *TaskAdmission, lease *Lease) bool {
+	if snapshot.IntakeIdentity != "" {
+		return snapshot.IntakeIdentity == taskAdmissionIdentity(lease)
+	}
+	return snapshot.BaseSHA == lease.BaseSHA
 }
 
 func taskAdmissionLeaf(shipment string) string { return shipment + ".admission" }

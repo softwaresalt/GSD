@@ -67,6 +67,18 @@ func RunTaskFinish(args []string, stdout, stderr io.Writer) (exitCode int) {
 		writeln(stderr, err.Error())
 		return 2
 	}
+	enforced, err := SessionEnforcement(opts.workspace)
+	if err != nil {
+		writeln(stderr, err.Error())
+		return 2
+	}
+	if enforced {
+		currentOwned, err = TaskAdmissionPaths(ctx, opts.workspace, opts.shipment, workflowEffectiveSessionID(opts.sessionID), opts.task)
+		if err != nil {
+			writeln(stderr, err.Error())
+			return 2
+		}
+	}
 	codeTreeOID, err := CodeTreeOID(ctx, opts.workspace, head)
 	if err != nil {
 		writef(stderr, "task code tree OID: %v\n", err)

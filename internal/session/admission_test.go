@@ -9,6 +9,23 @@ import (
 	"testing"
 )
 
+func TestTaskAdmissionSurvivesClosureBaseChange(t *testing.T) {
+	ws := sessionWorkspace(t)
+	lease, err := Acquire(context.Background(), ws, AcquireOptions{ShipmentID: "242-S", SessionID: "attempt-one", Role: RoleShip, PID: os.Getpid(), BaseSHA: strings.Repeat("a", 40)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := RecordTaskAdmission(context.Background(), ws, lease.ShipmentID, lease.SessionID, []string{"242.001-T"}, nil, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := MarkInBranchClosed(context.Background(), ws, MarkInBranchClosedOptions{ShipmentID: "242-S", SessionID: "attempt-one", AnchorSHA: strings.Repeat("b", 40), BaseSHA: strings.Repeat("c", 40)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadTaskAdmission(context.Background(), ws, "242-S", "attempt-one"); err != nil {
+		t.Fatalf("closure base invalidated intake: %v", err)
+	}
+}
+
 func TestTaskAdmissionSidecarIsRollbackSafeAndMergesQueuedRetries(t *testing.T) {
 	ws := sessionWorkspace(t)
 	lease, err := Acquire(context.Background(), ws, AcquireOptions{ShipmentID: "242-S", SessionID: "attempt-one", Role: RoleShip, PID: os.Getpid(), BaseSHA: strings.Repeat("a", 40)})

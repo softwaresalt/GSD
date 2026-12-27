@@ -47,7 +47,7 @@ func verifyWorkflowSession(ctx context.Context, workspace, shipmentID, supplied 
 	if sessionID == "" {
 		return errors.New("--session-id or GSD_SESSION_ID is required")
 	}
-	_, err = session.Verify(ctx, workspace, session.VerifyOptions{ShipmentID: shipmentID, SessionID: sessionID})
+	_, err = session.VerifyShip(ctx, workspace, shipmentID, sessionID)
 	return err
 }
 
@@ -65,6 +65,7 @@ func verifyCloseBundleWorkflowSession(ctx context.Context, workspace, shipmentID
 	if statusErr != nil ||
 		lease.Status != session.StatusClosed ||
 		lease.SessionID != sessionID ||
+		lease.Role != session.RoleShip ||
 		lease.PRMode != "split" ||
 		!strings.EqualFold(lease.MergeSHA, mergeSHA) {
 		return err
