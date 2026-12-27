@@ -221,6 +221,58 @@ func TestResumePersistsEffectiveModeForLegacyLease(t *testing.T) {
 	}
 }
 
+func TestLegacyEmptyModeRequiresProofOnDirectReleaseAndNormalizesAcquisition(t *testing.T) {
+	for _, tc := range []string{"release", "reacquire", "takeover"} {
+		t.Run(tc, func(t *testing.T) {
+			ws := sessionWorkspace(t)
+			role := RoleShip
+			if tc == "takeover" {
+				role = RoleStage
+			}
+			lease, err := Acquire(context.Background(), ws, AcquireOptions{ShipmentID: "242-S", SessionID: "old", Role: role, PID: os.Getpid()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			lease.PRMode = ""
+			_, err = withSessionRoot(context.Background(), ws, func(root *os.Root, _ string) (bool, error) {
+				return true, writeLease(root, lease)
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc == "release" {
+				_, err = Release(context.Background(), ws, ReleaseOptions{ShipmentID: "242-S", SessionID: "old"})
+				if err == nil || !errors.Is(err, SessionReleasePreMerge) {
+					t.Fatalf("legacy direct release skipped proof: %v", err)
+				}
+				after, err := Status(context.Background(), ws, "242-S")
+				if err != nil || after.Status != StatusActive {
+					t.Fatalf("refused release changed legacy lease: %+v %v", after, err)
+				}
+				return
+			}
+			if tc == "takeover" {
+				if err := os.WriteFile(filepath.Join(ws, ".gsd", "config.yaml"), []byte("schema_version: '1.5.0'\nworkflow:\n  pr_mode: split\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if err := BeginTaskAdmissionTakeover(context.Background(), ws, "242-S", "old", os.Getpid(), "", []string{"242.001-T"}, nil, "approved"); err != nil {
+					t.Fatal(err)
+				}
+				lease, err = Acquire(context.Background(), ws, AcquireOptions{ShipmentID: "242-S", SessionID: "old", Role: RoleShip, PID: os.Getpid(), AllowStageTransition: true})
+			} else {
+				lease, err = Acquire(context.Background(), ws, AcquireOptions{ShipmentID: "242-S", SessionID: "old", Role: RoleShip, PID: os.Getpid()})
+			}
+			if err != nil || lease.PRMode == "" || tc == "takeover" && lease.PRMode != "split" {
+				t.Fatalf("legacy acquisition did not normalize mode: %+v %v", lease, err)
+			}
+			persisted, err := Status(context.Background(), ws, "242-S")
+			if err != nil || persisted.PRMode != lease.PRMode || persisted.Role != lease.Role {
+				t.Fatalf("legacy acquisition did not persist normalized mode: %+v %v", persisted, err)
+			}
+		})
+	}
+}
+
 func TestAcquireRejectsRecordedModeConflictOnRetryAndTakeover(t *testing.T) {
 	ws := sessionWorkspace(t)
 	if _, err := Acquire(context.Background(), ws, AcquireOptions{ShipmentID: "242-S", SessionID: "old", Role: RoleStage, PRMode: "split", PID: os.Getpid()}); err != nil {
