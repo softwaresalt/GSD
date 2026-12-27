@@ -357,6 +357,7 @@ Re-read shipment membership and task declarations, verify dependency order, conf
 
 ## Shipment Context
 Use the shipment ID as Ship's handoff token. Preserve `workflow.pr_mode`, source stash IDs, dependency graph, review state, owned scope, and mode-specific closure obligations.
+Ship owns fresh lease acquisition through `gsd ship start {shipment_id}`; use `gsd session resume` only for checkpoint-attested recovery, never a fresh lease.
 
 ### Adaptation to user interaction patterns
 Interactive runs await required selection; bounded dark/stash scope may continue within declared approval and stop conditions.

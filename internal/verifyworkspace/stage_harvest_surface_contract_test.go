@@ -117,6 +117,15 @@ func TestStageShipIntakeRoleContract(t *testing.T) {
 		if !strings.Contains(text, "gsd ship start") || strings.Contains(text, "gsd session acquire") {
 			t.Errorf("%s must hand fresh Ship acquisition to gsd ship start", rel)
 		}
+		if rel == "templates/agents/_stage.agent.md.tmpl" {
+			_, section, found := strings.Cut(text, "## Shipment Context")
+			if found {
+				section, _, _ = strings.Cut(section, "\n## ")
+			}
+			if !found || !strings.Contains(section, "gsd ship start") || !strings.Contains(section, "gsd session resume") || !strings.Contains(section, "checkpoint") {
+				t.Errorf("%s must name fresh Ship intake and checkpoint recovery in the operative handoff", rel)
+			}
+		}
 	}
 	for _, rel := range []string{
 		"templates/agents/_ship.agent.md.tmpl", "templates/self-install/agents/_ship.agent.md.tmpl", ".github/agents/_ship.agent.md",
@@ -134,7 +143,8 @@ func TestStageShipIntakeRoleContract(t *testing.T) {
 				break
 			}
 		}
-		if !strings.Contains(text, "self-supply") || !strings.Contains(text, "--operator-reason") || !strings.Contains(text, "--migrate-admission") || !strings.Contains(text, "--takeover-stage") {
+		if !strings.Contains(text, "self-supply `--operator-reason` for migration/takeover") || !strings.Contains(text, "--migrate-admission") || !strings.Contains(text, "--takeover-stage") ||
+			!strings.Contains(text, "P-021 C1 review fix") {
 			t.Errorf("%s must declare operator-only takeover and migration flags", rel)
 		}
 	}

@@ -290,6 +290,9 @@ func shipStart(ctx context.Context, workspace, shipment, sessionID, base string,
 		}
 	}
 	mode, err := gates.ResolveWorkflowPRMode(workspace, "")
+	if takeover && existingErr == nil && existing.PRMode != "" {
+		mode = existing.PRMode
+	}
 	if !report.check("pr_mode", mode, err) {
 		return
 	}

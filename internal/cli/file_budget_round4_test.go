@@ -511,6 +511,29 @@ func TestShipStartCanExplicitlyTakeOverStageLease(t *testing.T) {
 	}
 }
 
+func TestShipStartTakeoverPreservesRecordedStageSplitMode(t *testing.T) {
+	root := budgetShipFixture(t)
+	budgetShipTask(t, root, "active", "## File Budget\n- `value.go`\n")
+	holdWriteFile(t, root, ".backlogit/queue/9-S.md", "---\nid: 9-S\nartifact_type: shipment\nstatus: active\ncustom_fields:\n  implementation_branch: feat/nine\n  items: [9.001-T]\n---\n")
+	mustReviewWorkflowGit(t, root, "add", ".backlogit/queue")
+	mustReviewWorkflowGit(t, root, "commit", "-qm", "active shipment")
+	if err := os.MkdirAll(filepath.Join(root, ".gsd"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := session.Acquire(t.Context(), root, session.AcquireOptions{ShipmentID: "9-S", SessionID: "ship:9-S", Role: session.RoleStage, PRMode: "split", PID: os.Getpid()}); err != nil {
+		t.Fatal(err)
+	}
+	var out, diagnostics bytes.Buffer
+	rc := Run([]string{"ship", "start", "9-S", "--owner-pid", strconv.Itoa(os.Getpid()), "--workspace", root, "--takeover-stage", "--operator-reason", "approved Stage handoff", "--json"}, &out, &diagnostics)
+	if rc != 0 || !strings.Contains(out.String(), `"detail": "split"`) {
+		t.Fatalf("CLI takeover did not report recorded split mode: %d %s %s", rc, &out, &diagnostics)
+	}
+	lease, err := session.Status(t.Context(), root, "9-S")
+	if err != nil || lease.Role != session.RoleShip || lease.PRMode != "split" {
+		t.Fatalf("CLI takeover replaced recorded Stage mode: %+v %v", lease, err)
+	}
+}
+
 func TestShipStartRejectsFinalizedStageLeaseBeforePendingTakeover(t *testing.T) {
 	for _, phase := range []string{"in_branch_closed", "closed"} {
 		t.Run(phase, func(t *testing.T) {
