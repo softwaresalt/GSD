@@ -8,7 +8,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/softwaresalt/GSD/internal/gates"
 	"github.com/softwaresalt/GSD/internal/session"
 	"github.com/softwaresalt/GSD/internal/tokenomics"
 	"github.com/softwaresalt/GSD/internal/toon"
@@ -235,8 +234,8 @@ func runSessionAcquire(args []string, stdout, stderr io.Writer) int {
 		return sessionUsageError(err, stderr)
 	}
 	prMode := flags.values["--pr-mode"]
-	if flags.values["--role"] == "stage" && prMode == "" {
-		prMode, err = gates.ResolveWorkflowPRMode(flags.workspace(), "")
+	if flags.values["--role"] == "stage" {
+		prMode, _, err = session.ResolveLeasePRMode(flags.workspace(), nil, prMode)
 		if err != nil {
 			return sessionOperationError(err, stderr)
 		}

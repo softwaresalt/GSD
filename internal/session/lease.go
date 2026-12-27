@@ -439,6 +439,10 @@ func Resume(ctx context.Context, workspaceRoot string, options ResumeOptions) (*
 		if lease.Role != options.Role {
 			return nil, leaseInput(SessionMismatch, "resume role does not match the active lease", nil)
 		}
+		mode, _, err := ResolveLeasePRMode(canonical, lease, options.PRMode)
+		if err != nil {
+			return nil, leaseInput(SessionInvalidInput, "invalid resume PR mode", err)
+		}
 		if err := attestCheckpoint(canonical, options.Checkpoint, options.Role, options.ShipmentID, lease.SessionID, options.SessionID); err != nil {
 			return nil, err
 		}
@@ -462,7 +466,7 @@ func Resume(ctx context.Context, workspaceRoot string, options ResumeOptions) (*
 		lease.BriefSkippedOnResume = true
 		lease.Usage = SessionUsage{EvidenceClass: EvidenceUnavailable}
 		if options.PRMode != "" {
-			lease.PRMode = options.PRMode
+			lease.PRMode = mode
 		}
 		if err := writeLease(root, lease); err != nil {
 			return nil, err

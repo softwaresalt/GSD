@@ -1254,7 +1254,7 @@ func runGatePipelineTopology(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	var modeErr error
-	if mode == "agent" {
+	if shipment != "" {
 		_, recorded, err := session.ResolveShipmentPRMode(context.Background(), workspace, shipment, prModeOverride)
 		if err != nil {
 			modeErr = err
@@ -1262,6 +1262,8 @@ func runGatePipelineTopology(args []string, stdout, stderr io.Writer) int {
 		if prModeOverride == "" {
 			prModeOverride = recorded
 		}
+	} else {
+		_, _, modeErr = session.ResolveLeasePRMode(workspace, nil, prModeOverride)
 	}
 	var shipVal any
 	if shipment != "" {
@@ -1418,7 +1420,7 @@ func runGatePipelineTopology(args []string, stdout, stderr io.Writer) int {
 		primary = blocking[0]
 		invalidMode := modeErr != nil
 		for _, b := range blocking {
-			if b.token == gates.TokenStashHoldScanUnavailable {
+			if b.token == gates.TokenStashHoldScanUnavailable && primary.token != gates.TokenWorkflowPRModeInvalid {
 				primary = b
 			}
 			if b.token == gates.TokenWorkflowPRModeInvalid {

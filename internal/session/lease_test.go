@@ -175,6 +175,29 @@ func TestStageTakeoverPreservesOmittedStagePRMode(t *testing.T) {
 	}
 }
 
+func TestResumePreservesRecordedPRModeAndRejectsConflictsBeforeMutation(t *testing.T) {
+	ws := sessionWorkspace(t)
+	lease, err := Acquire(context.Background(), ws, AcquireOptions{ShipmentID: "242-S", SessionID: "old", Role: RoleStage, PRMode: "split", PID: os.Getpid()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeValidCheckpoint(t, ws, "resume.json", "old", "242-S", RoleStage)
+	for _, mode := range []string{"combined", "invalid"} {
+		_, err := Resume(context.Background(), ws, ResumeOptions{ShipmentID: "242-S", SessionID: "new", Role: RoleStage, PID: os.Getpid(), Checkpoint: "resume.json", PRMode: mode})
+		if err == nil || !strings.Contains(err.Error(), "WORKFLOW_PR_MODE_INVALID") {
+			t.Fatalf("resume accepted conflicting mode %q: %v", mode, err)
+		}
+		after, err := Status(context.Background(), ws, "242-S")
+		if err != nil || after.SessionID != lease.SessionID || after.Attempt != lease.Attempt || len(after.History) != 0 || after.PRMode != "split" {
+			t.Fatalf("refused resume mutated lease: %+v %v", after, err)
+		}
+	}
+	resumed, err := Resume(context.Background(), ws, ResumeOptions{ShipmentID: "242-S", SessionID: "new", Role: RoleStage, PID: os.Getpid(), Checkpoint: "resume.json"})
+	if err != nil || resumed.PRMode != "split" || resumed.Attempt != 2 {
+		t.Fatalf("omitted resume mode lost recorded split: %+v %v", resumed, err)
+	}
+}
+
 func TestScanArchiveBlockingModesAndSessionAttestation(t *testing.T) {
 	const marker = "245.010-T:TestScanArchiveBlockingModesAndSessionAttestation"
 	newResumeWorkspace := func(t *testing.T) (string, *Lease) {

@@ -609,17 +609,19 @@ func TestAgentPipelineTopologyExplicitModeCannotBypassRecordedOrConfiguredSplit(
 	if _, err := session.Acquire(t.Context(), root, session.AcquireOptions{ShipmentID: "9-S", SessionID: "stage", Role: session.RoleStage, PRMode: "combined", PID: os.Getpid()}); err != nil {
 		t.Fatal(err)
 	}
-	for _, args := range [][]string{
-		{"--pr-mode", "combined"},
-		{"--pr-mode", "invalid", "--force"},
-	} {
-		var out, diagnostics bytes.Buffer
-		rc := Run(append([]string{"gate", "pipeline-topology", "--mode", "agent", "--phase", "pre_claim", "--shipment", "9-S", "--workspace", root, "--json"}, args...), &out, &diagnostics)
-		if rc != 1 || !strings.Contains(out.String()+diagnostics.String(), "WORKFLOW_PR_MODE_INVALID") {
-			t.Fatalf("explicit mode bypassed policy %v: %d %s %s", args, rc, &out, &diagnostics)
-		}
-		if len(args) == 3 && strings.Contains(diagnostics.String(), "STASH_HOLD_SCAN_UNAVAILABLE") {
-			t.Fatalf("force reported unrelated blocker: %s", &diagnostics)
+	for _, mode := range []string{"agent", "manual", "ci"} {
+		for _, args := range [][]string{
+			{"--pr-mode", "combined"},
+			{"--pr-mode", "invalid", "--force"},
+		} {
+			var out, diagnostics bytes.Buffer
+			rc := Run(append([]string{"gate", "pipeline-topology", "--mode", mode, "--phase", "pre_claim", "--shipment", "9-S", "--workspace", root, "--json"}, args...), &out, &diagnostics)
+			if rc != 1 || !strings.Contains(out.String()+diagnostics.String(), "WORKFLOW_PR_MODE_INVALID") {
+				t.Fatalf("explicit mode bypassed policy %s %v: %d %s %s", mode, args, rc, &out, &diagnostics)
+			}
+			if len(args) == 3 && strings.Contains(diagnostics.String(), "STASH_HOLD_SCAN_UNAVAILABLE") {
+				t.Fatalf("force reported unrelated blocker: %s", &diagnostics)
+			}
 		}
 	}
 }
@@ -818,6 +820,19 @@ func TestShipCloseUsesRecordedSplitModeInsteadOfWorkspaceDefault(t *testing.T) {
 			!strings.Contains(out.String(), "STAGING_MANIFEST_NOT_ON_MAIN") || strings.Contains(out.String()+diagnostics.String(), "combined mode closes in-branch") {
 			t.Fatalf("close did not use recorded split mode %v: %d %s %s", args, rc, &out, &diagnostics)
 		}
+	}
+}
+
+func TestShipCloseDryRunDoesNotCreateSessionState(t *testing.T) {
+	root := budgetShipFixture(t)
+	holdWriteFile(t, root, ".gsd/backlog-registry.yaml", "tool_name: backlogit\ncli:\n  binary: .bin/backlogit-test\n")
+	holdWriteFile(t, root, ".bin/backlogit-test", "not executed by this dry-run")
+	holdWriteFile(t, root, ".backlogit/queue/9-F.md", "---\nid: 9-F\nartifact_type: feature\nstatus: queued\n---\n")
+	holdWriteFile(t, root, ".backlogit/queue/9-S.md", "---\nid: 9-S\nartifact_type: shipment\nstatus: active\ncustom_fields:\n  implementation_branch: feat/nine\n  items: [9-F, 9.001-T]\n---\n")
+	var out, diagnostics bytes.Buffer
+	Run([]string{"ship", "close", "9-S", "--dry-run", "--session-id", "explicit", "--workspace", root, "--json"}, &out, &diagnostics)
+	if _, err := os.Stat(filepath.Join(root, ".gsd", "runtime")); !os.IsNotExist(err) {
+		t.Fatalf("outer Ship dry-run created session state: %v", err)
 	}
 }
 

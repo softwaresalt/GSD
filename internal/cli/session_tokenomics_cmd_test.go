@@ -14,9 +14,12 @@ import (
 )
 
 func TestSessionAcquireStageUsesConfiguredPRModeWhenOmitted(t *testing.T) {
-	for _, tc := range []struct{ name, override, want string }{
-		{"configured", "", "split"},
-		{"explicit override", "combined", "combined"},
+	for _, tc := range []struct {
+		name, override, want string
+		fail                 bool
+	}{
+		{"configured", "", "split", false},
+		{"explicit downgrade", "combined", "combined", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ws := t.TempDir()
@@ -24,6 +27,16 @@ func TestSessionAcquireStageUsesConfiguredPRModeWhenOmitted(t *testing.T) {
 			args := []string{"acquire", "--shipment", "249-S", "--session-id", "stage", "--role", "stage", "--pid", strconv.Itoa(os.Getpid()), "--json"}
 			if tc.override != "" {
 				args = append(args, "--pr-mode", tc.override)
+			}
+			if tc.fail {
+				rc, stdout, stderr := invokeCLI(append([]string{"session", args[0], "--workspace", ws}, args[1:]...)...)
+				if rc != 1 || !strings.Contains(stdout+stderr, "WORKFLOW_PR_MODE_INVALID") {
+					t.Fatalf("explicit Stage downgrade: %d %s %s", rc, stdout, stderr)
+				}
+				if _, err := os.Stat(filepath.Join(ws, ".gsd", "runtime", "sessions", "249-S.json")); !os.IsNotExist(err) {
+					t.Fatalf("refused Stage downgrade created a lease: %v", err)
+				}
+				return
 			}
 			output := runSessionCLI(t, ws, args[0], args[1:]...)
 			var lease session.Lease

@@ -185,7 +185,7 @@ func shipRecordedSessionID(ctx context.Context, workspace, shipment, supplied st
 }
 
 func shipExistingLease(ctx context.Context, workspace, shipment string) (*session.Lease, error) {
-	if _, err := os.Stat(filepath.Join(workspace, ".gsd")); errors.Is(err, fs.ErrNotExist) {
+	if _, err := os.Stat(filepath.Join(workspace, ".gsd", "runtime", "sessions")); errors.Is(err, fs.ErrNotExist) {
 		return nil, err
 	} else if err != nil {
 		return nil, err
