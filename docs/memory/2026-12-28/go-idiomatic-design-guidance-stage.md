@@ -12,6 +12,9 @@ workflow_pr_mode: combined
 
 # Go Idiomatic Design Guidance: Stage Handoff
 
+This is the historical Stage handoff snapshot at `e2c1cdd2`, not a live shipment
+or working-tree status report. Ship subsequently claimed and implemented 261-S.
+
 ## Authoritative Handoff
 
 Shipment **261-S** is queued and unclaimed. Its exact members, parent first:
@@ -25,8 +28,8 @@ Shipment **261-S** is queued and unclaimed. Its exact members, parent first:
 `harvest_ids: [255-F, 255.001-T]`. No subtasks or other queue items were included.
 No implementation tasks were completed by Stage.
 
-Semantic branch: **feat/go-idiomatic-design-guidance**. The workspace remains on
-that branch. The sanctioned local binding is
+Semantic branch: **feat/go-idiomatic-design-guidance**. At Stage handoff, the
+workspace was left on that branch. The sanctioned local binding is
 `.gsd/gates/shipment-branch/261-S.branch` (git-ignored, retain for fresh Ship).
 Backlogit custom_fields.implementation_branch is intentionally absent; GSD
 resolves the binding as `explicit_contract`.
@@ -125,8 +128,11 @@ Every Stage commit used direct literal-pathspec add/commit with a fixed allowlis
 verified committed-path containment and pre/post non-target dirty status, raw
 SHA-256, working-tree/index modes and existence. Foreign config/checkpoints,
 `docs/memory/2026-12-20/canary-contract-gaps-intake.md`, and `engram/` were not
-staged. `.gsd/config.yaml` remains dirty and uncommitted. The unrelated queued
-256-S and stale Ship checkpoint/lease were untouched.
+staged by Stage. At Stage handoff, `.gsd/config.yaml` was dirty and uncommitted.
+Ship subsequently committed the operator's routing edits in `6adc122` through
+P-011 carry-forward; the earlier statement does not describe current config
+status. The unrelated queued 256-S and stale Ship checkpoint/lease were untouched
+by Stage.
 
 ## Recovery and Degraded Tooling
 
@@ -155,10 +161,30 @@ Do not resume the stale Ship lease/checkpoint for archived shipments.
 Read the reviewed plan and task before harness routing/implementation.
 
 Ship must select freeze-scope and obtain/record specific approval before terminal
-build/generation commands overwrite existing outputs. Root render-self already
-proposes twelve unrelated model-routing-induced artifact changes; do not publish
-them or touch foreign config. Use the reviewed bounded render-fixture strategy
-and preserve all other manifest fields. This is a later generation checkpoint,
-not a blocker to claiming the queued shipment.
+build/generation commands overwrite existing outputs. At Stage intake, root
+render-self proposed twelve unrelated model-routing-induced artifact changes;
+that was historical drift evidence, not a current post-implementation probe.
+Do not publish unrelated changes or touch foreign config. Use the reviewed
+bounded render-fixture strategy and preserve all other manifest fields. This is
+a later generation checkpoint, not a blocker to claiming the queued shipment.
 
 No merge is pre-authorized. Stage requires no re-entry.
+
+## Stage Artifact Correction
+
+On 2026-12-28, while Ship was idle and retained its lease, Stage corrected only
+the review's Markdown heading hierarchy, restored the plan's truthfully recorded
+`dispatch_mode: multi-agent` and `decision: PASS` markers, and qualified this
+historical handoff/config wording. Review findings, verdicts, attempts and plan
+revision were unchanged; no third review pass was conducted.
+
+Corrective pre-review with `--base main` ran RC-01 with no findings; no
+`RC01_MD041_DOCS` finding named a shipment file. Only the two pre-existing
+unrelated DOC-01 closure defects remained.
+
+The line-ending gate still reports missing EOF newlines in
+`.backlogit/queue/255-F.md` and `.backlogit/queue/261-S.md`. No supported EOF-only
+mutation preserving every other field/content was identified, and direct edits
+to Backlogit-managed files are forbidden. Stage left both files untouched and
+returned the exact gate output for operator/Ship disposition. No implementation,
+manifest, config, Ship checkpoint or lease was modified.

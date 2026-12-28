@@ -246,4 +246,7 @@ operator config edits and foreign checkpoints/memory/engram state.
 
 ## Plan Review
 
+dispatch_mode: multi-agent
+decision: PASS
+
 Review pass 2: **PASS** (plan revision 2). See `docs/reviews/2026-12-28-go-idiomatic-design-guidance-plan-review.md`.
