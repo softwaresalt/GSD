@@ -21,12 +21,12 @@ func TestGoInstructionGuidanceSemantics(t *testing.T) {
 		name, section string
 		clauses       []string
 	}{
-		{"consumer interfaces", "## Interfaces and Composition", []string{"consumer-side", "small interfaces", "interface segregation", "concrete types", "interface for every struct"}},
-		{"interface returns", "## Interfaces and Composition", []string{"accept interfaces, return structs", "consumer dependencies", "intentional interface-returning"}},
+		{"consumer interfaces", "## Interfaces and Composition", []string{"consumer-side", "small interfaces", "interface segregation", "concrete types", "do not mandate an interface for every struct"}},
+		{"interface returns", "## Interfaces and Composition", []string{"accept interfaces, return structs", "consumer dependencies", "not a ban on intentional interface-returning"}},
 		{"composition and embedding", "## Interfaces and Composition", []string{"small, cohesive", "composition", "delegation", "embedding promotes fields and methods", "not subtype inheritance", "not virtual dispatch", "substitution"}},
 		{"acyclic layering", "## Dependencies and Construction", []string{"acyclic", "directed inward", "policy does not import infrastructure", "consumer-owned ports", "no required directory scaffolding"}},
 		{"ports and adapters", "## Dependencies and Construction", []string{"hexagonal", "ports and adapters", "real I/O or substitution seams", "do not add layers speculatively"}},
-		{"constructor dependencies", "## Dependencies and Construction", []string{"required typed dependencies explicitly", "avoid service locators", "DI containers", "global mutable dependencies"}},
+		{"constructor dependencies", "## Dependencies and Construction", []string{"required typed dependencies explicitly", "avoid service locators, DI containers and global mutable dependencies"}},
 		{"functional options", "## Dependencies and Construction", []string{"functional options", "optional configuration", "required dependencies remain constructor arguments", "plain constructor or config struct"}},
 		{"simplicity", "## Interfaces and Composition", []string{"do not add speculative abstractions"}},
 	}
@@ -52,7 +52,7 @@ func TestGoInstructionGuidanceSemantics(t *testing.T) {
 					}
 				})
 			}
-			if !strings.Contains(normalized, "single-use") {
+			if !strings.Contains(normalized, "for single-use code") {
 				t.Error("single-use abstraction caveat missing")
 			}
 		})
