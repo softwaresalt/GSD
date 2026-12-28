@@ -647,7 +647,7 @@ artifacts:
   - path: ".github/instructions/go.instructions.md"
     primitive: 6
     template: "instructions/technology-go.instructions.md.tmpl"
-    checksum: "01fa691b1516faad5a46dcdb397ab5582877326236205be5d90e039c7c98cb2e"
+    checksum: "0cb8482f381e06a82b26fa7c7b8efadcebc9a17a91e48a3a6328ab4d0d0e404d"
 variables_used:
   TESTDRIVE_BINARY_PATH: ".bin/testdrive"
   KBDB_SOURCES_PATH: ".kbdb/config/sources.yaml"
