@@ -4,7 +4,9 @@ doc_type: memory
 agent: stage
 date: 2026-12-28
 source_stash_id: 3DF4EB99
-status: resumed
+status: completed
+shipment_id: 261-S
+feature_id: 255-F
 ---
 
 # Stage Intake Recovery: Go Idiomatic Design Guidance
@@ -108,9 +110,9 @@ The operator's `.gsd/config.yaml`, foreign checkpoints, existing memory document
 and `engram/` remain excluded from staging. This memory document and the
 guarded Stage checkpoint are the only deliberate continuity additions.
 
-Guarded checkpoint:
-`.backlogit/checkpoints/checkpoint-20261228-010346.json` (active, Stage-owned,
-awaiting explicit operator resumption approval). The adapter returned
+Historical guarded checkpoint:
+`.backlogit/checkpoints/checkpoint-20261228-010346.json` (Stage-owned, now
+resolved after explicitly approved recovery and completed staging). The adapter returned
 `CHECKPOINT_RECORDED`. Pre/post raw-byte SHA-256, working-tree mode, index mode,
 existence, and porcelain comparisons passed for all 28 non-target dirty paths
 enumerated around checkpoint creation.
@@ -130,3 +132,19 @@ planning/hardening, review, harvest, shipment assembly, sanctioned branch bindin
 planning-only semantic-branch commits and selected-stash retirement.
 
 Resolve the recovered checkpoint only once its guarded Stage work is complete.
+
+## Completed Recovery
+
+Recovery and all applicable Stage steps are complete. Queued shipment **261-S**
+contains feature **255-F** and task **255.001-T** (M/low), with reviewed revision
+2 PASS, no open findings, committed File Budget pass, resolver HARNESS_READY,
+size rollup unsized 0 and topology pre_claim pass/exit 0/token null.
+The sanctioned branch binding resolves to `feat/go-idiomatic-design-guidance`.
+Only stash 3DF4EB99 was retired; unselected records and foreign state were preserved.
+
+Both the recovered checkpoint and completion checkpoint
+`checkpoint-20261228-011959.json` are resolved. No active Stage checkpoint
+remains and the earlier tooling question is closed.
+
+Authoritative completed handoff:
+`docs/memory/2026-12-28/go-idiomatic-design-guidance-stage.md`.
