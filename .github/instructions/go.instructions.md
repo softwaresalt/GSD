@@ -53,6 +53,35 @@ go build ./cmd/...                     # Build binaries
 * Prefer value receivers on small structs and pointer receivers on
   large structs or when mutation is required.
 
+## Interfaces and Composition
+
+* Define small interfaces at consumer-side boundaries for real needs; use
+  interface segregation to keep each contract narrow. Prefer concrete types
+  until a boundary warrants an interface; do not mandate an interface for
+  every struct; do not add speculative abstractions for single-use code.
+* "Accept interfaces, return structs" is a guideline for real consumer
+  dependencies, not a ban on intentional interface-returning APIs when
+  callers need a substitutable contract.
+* Apply SOLID pragmatically: keep small, cohesive responsibilities; use
+  composition and delegation rather than mimicking inheritance. Embedding
+  promotes fields and methods, but is not subtype inheritance and is not
+  virtual dispatch. Preserve observable contracts when substituting
+  implementations (including errors and ordering); substitution is not
+  limited to identical method signatures.
+
+## Dependencies and Construction
+
+* Use dependency inversion: keep package imports acyclic and directed inward;
+  policy does not import infrastructure. Outer adapters satisfy consumer-owned
+  ports; no required directory scaffolding is implied.
+* Use hexagonal boundaries (ports and adapters) only for real I/O or
+  substitution seams; do not add layers speculatively.
+* Pass required typed dependencies explicitly through constructors; avoid
+  service locators, DI containers and global mutable dependencies.
+* Use functional options only for real optional configuration; required
+  dependencies remain constructor arguments. Prefer a plain constructor or
+  config struct for simple cases.
+
 ## Error Handling
 
 * Define sentinel errors and structured error types in a central
