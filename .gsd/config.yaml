@@ -69,25 +69,25 @@ model_routing:
     model_family: "claude-haiku-5.5"           # Resolved into Tier 1 agent frontmatter
     context_tier: "long_context"        # context-capacity class (default | long_context)
   tier2:
-    model: mai-code-2              # Standard: orchestration, code, review (e.g., claude-sonnet-5)
+    model: mai-code-2.1              # Standard: orchestration, code, review (e.g., claude-sonnet-5)
     reasoning_effort: "high"
     model_provider: "microsoft"
-    model_family: "mai-code-2"
+    model_family: "mai-code-2.1"
     context_tier: "long_context"
   tier3:
-    model: gemini-4-carbon              # Frontier: planning, architecture, analysis (e.g., claude-sonnet-5)
+    model: gpt-6.1-sol              # Frontier: planning, architecture, analysis (e.g., claude-sonnet-5)
     reasoning_effort: "high"
-    model_provider: "google"
-    model_family: "gemini-4-carbon"
+    model_provider: "openai"
+    model_family: "gpt-6.1-sol"
     context_tier: "long_context"
   orchestrator:
-    model_family: "gemini-4-neon"
-    model_provider: "google"
+    model_family: "claude-sonnet-5.6"
+    model_provider: "anthropic"
     reasoning_effort: "high"
     context_tier: "long_context"
   stage:
-    model_family: "gemini-4-neon"             # Stage role route (falls back to tier3 when empty)
-    model_provider: "google"
+    model_family: "gpt-6.1-sol"             # Stage role route (falls back to tier3 when empty)
+    model_provider: "openai"
     reasoning_effort: "high"
     context_tier: "long_context"
     escalation:
@@ -96,7 +96,7 @@ model_routing:
       reasoning_effort: "high"
       context_tier: "long_context"
   ship:
-    model_family: "mai-code-2"
+    model_family: "mai-code-2.1"
     model_provider: "microsoft"
     reasoning_effort: "high"
     context_tier: "long_context" 
@@ -107,7 +107,7 @@ model_routing:
       context_tier: "long_context"
   anchor_review:
     model_provider: "openai"
-    model_family: "gpt-6.2-sol"
+    model_family: "gpt-6.1-sol"
     reasoning_effort: "high"
 
 ai_tools:
