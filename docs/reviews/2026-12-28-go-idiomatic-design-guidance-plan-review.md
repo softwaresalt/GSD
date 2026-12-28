@@ -7,17 +7,54 @@ attempts:
       p1_open: 1
       plan_revision: 1
       verdict: FAIL
+    - artifact: docs/reviews/2026-12-28-go-idiomatic-design-guidance-plan-review.md
+      attempt: 2
+      dispatch_mode: multi-agent
+      p0_open: 0
+      p1_open: 0
+      plan_revision: 2
+      verdict: PASS
 latest_artifact: docs/reviews/2026-12-28-go-idiomatic-design-guidance-plan-review.md
-latest_attempt: 1
+latest_attempt: 2
 p0_open: 0
-p1_open: 1
+p1_open: 0
 plan_id: go-idiomatic-design-guidance
 plan_path: docs/plans/2026-12-28-go-idiomatic-design-guidance-plan.md
-plan_revision: 1
-verdict: FAIL
+plan_revision: 2
+verdict: PASS
 ---
 
 ## Latest Review Summary
+
+# Plan Review — Pass 2 (targeted delta)
+
+dispatch_mode: multi-agent
+decision: PASS
+plan_revision: 2
+
+## Coverage and Gate
+
+Pass 1 reviewed every selected persona: Constitution, Go, Scope Boundary, Learnings (dispatched research plus caller's plan-specific completion), Architecture/frontier rubber-duck, and Agent-Native Parity. Security Lens was not triggered. Pass 2 is only the permitted targeted approval/safety delta, independently dispatched to Constitution Reviewer; it returned PASS, both findings resolved, no P0/P1 regression. Prior unchanged persona coverage remains valid; no third full review occurs.
+
+## Resolved Findings
+
+P1-C01 — RESOLVED: Ship must obtain and record specific operator approval before terminal build/generation commands overwrite existing outputs; otherwise generation blocks. Stage performs no overwrites. approval_required=true.
+
+P2-C02 — RESOLVED: Ship selects freeze-scope before regeneration, constrained to four tracked owned paths plus enumerated ignored runtime outputs, protecting foreign state and halting on outside-budget writes.
+
+Open P0: 0. Open P1: 0. Open P2: 0. Open P3: 0.
+
+## Deterministic Evidence
+
+ART-01, ART-02, PAR-01 and RC-01 ran without findings. DOC-01 findings are pre-existing unrelated historical closure defects for 170-S and 257-S; neither is a predecessor or within 3DF4EB99, so no repair/dependency/extra stash capture was made. Fast Stage rubber-duck rubric and independently dispatched Architecture frontier rubric found no other in-scope defects. No Stage build/test/linter.
+
+## Harvest Direction
+
+PASS at revision 2 admits one feature and one task. File Budget is four tracked paths: the Go template, new Go guidance conformance test, generated Go mirror and harness manifest (Go checksum entry only). Task size M, complexity low, <=110 minutes, harness-surface:none. No docs-only route label or harness-ready label is assigned by Stage. Preserve pre-existing routing drift; bounded isolated rendering is required if root proposed outputs exceed this budget.
+
+## Capability Notes
+
+TOOL_OK: reviewer-subagent-dispatch. Six selected persona focuses covered across Pass 1 and the targeted delta. Reviewer model diversity and execution of the configured anchor route are not attested; no multi-model claim is made. Engram degraded and KBDB disabled; local learnings and direct-path evidence were applied. Runtime verification and combined in-branch closure expectations are explicit in the plan.
 
 # Plan Review — Pass 1
 

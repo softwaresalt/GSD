@@ -2,7 +2,7 @@
 title: "Go idiomatic design guidance"
 doc_type: plan
 plan_id: go-idiomatic-design-guidance
-revision: 1
+revision: 2
 date: 2026-12-28
 source_stash_id: 3DF4EB99
 source: docs/decisions/2026-12-28-go-idiomatic-design-guidance-deliberation.md
@@ -13,6 +13,7 @@ skip_review: false
 review_manifest: docs/reviews/2026-12-28-go-idiomatic-design-guidance-plan-review.md
 source_history:
   - "review attempt 1: FAIL (plan revision 1) -\u003e docs/reviews/2026-12-28-go-idiomatic-design-guidance-plan-review.md"
+  - "review attempt 2: PASS (plan revision 2) -\u003e docs/reviews/2026-12-28-go-idiomatic-design-guidance-plan-review.md"
 ---
 
 # Go Idiomatic Design Guidance
@@ -199,11 +200,20 @@ Protected invariants: four tracked owned paths only; retain all foreign raw byte
 existence and modes; preserve committed routing/config hashes; no new variables;
 test-first; exactly one unclaimed shipment; no auto-merge authorization.
 
+Ship selects **freeze-scope** before regeneration: only the four tracked owned
+paths and enumerated ignored runtime outputs may be changed. Before invoking
+terminal generation/build commands that overwrite existing outputs, Ship obtains
+and records explicit operator approval for those bounded overwrite targets.
+If equivalent specific approval is already recorded by the operator, cite it;
+otherwise ask at execution time. Ordinary editorial autopilot authority is not
+treated as destructive-command approval. Stage performs no such commands.
+Missing approval blocks generation, not Stage planning or queued assembly.
+
 ProposedAction: summary=regenerate only Go guidance; targets=the Go mirror and
 Go manifest entry plus ignored bundle; change_kind=generated instruction update;
 rollback=restore this shipment's four-file change set using a new approved revert
 commit, leaving foreign config/stash/checkpoints untouched;
-approval_required=false for ordinary scoped generation.
+approval_required=true for terminal overwrites of existing outputs.
 ActionRisk: low. ActionResult: planned.
 
 Ship owns monitoring and rollback: before PR readiness, inspect the generated
@@ -236,4 +246,4 @@ operator config edits and foreign checkpoints/memory/engram state.
 
 ## Plan Review
 
-Review pass 1: **FAIL** (plan revision 1). See `docs/reviews/2026-12-28-go-idiomatic-design-guidance-plan-review.md`.
+Review pass 2: **PASS** (plan revision 2). See `docs/reviews/2026-12-28-go-idiomatic-design-guidance-plan-review.md`.
