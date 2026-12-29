@@ -411,9 +411,9 @@ go test ./internal/preprci -run '^TestWSLIntegration' -v -count=1
 To roll back without Docker, revert the change that introduced explicit
 selection and rely on hosted CI as the Linux gate, running local pre-PR without
 `--linux-ci` (and without `require_linux_runtime`). That drops local Linux
-coverage, so it is an operator decision. Automatic selection, with or without
-`wsl_distro` removed, needs Docker whenever the distribution has no `go` on its
-non-interactive `PATH`.
+coverage, so it is an operator decision. After the revert, automatic selection
+needs Docker whenever the distribution has no `go` on its non-interactive
+`PATH`, whether or not `wsl_distro` is still set.
 
 ## Next Steps
 
