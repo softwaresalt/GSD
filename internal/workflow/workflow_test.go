@@ -5761,6 +5761,23 @@ func TestWorkflowLinuxNestedModuleUsesFullSuiteWithoutRootRecovery(t *testing.T)
 	}
 }
 
+func TestWorkflowExplicitWSLKeepsRunnerFailureCause(t *testing.T) {
+	workspace := t.TempDir()
+	writeWorkflowHarnessFile(t, workspace, "go.mod", "module example.invalid/wslfail\n\ngo 1.24.0\n")
+	guest := workflowGuestFunc(func(context.Context, preprci.GuestExecSpec) (procexec.ExecResult, error) {
+		return procexec.ExecResult{}, errors.New("clean up WSL run: guest processes survived")
+	})
+	for _, partitions := range [][]preprci.CheckRequest{nil, {{}}} {
+		status, err := runWorkflowLinuxCIPreparedGuestWithConfig(
+			context.Background(), workspace, workspace, "HEAD", false,
+			preprci.PrePRConfig{WSLDistro: "Ubuntu-26.04"}, guest, partitions...,
+		)
+		if status != preprci.IsolatedLinuxUnavailable || err == nil || !strings.Contains(err.Error(), "survived") {
+			t.Fatalf("partitions=%d status=%q err=%v", len(partitions), status, err)
+		}
+	}
+}
+
 func TestWorkflowLinuxGuestUsesResolvedGoEnvironmentForFilteringAndExecution(t *testing.T) {
 	workspace := t.TempDir()
 	for rel, content := range map[string]string{

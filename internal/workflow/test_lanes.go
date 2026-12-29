@@ -720,7 +720,7 @@ func runWorkflowPrePRSelectiveAndDaemonWiring(
 	_, _, err = runWorkflowTwoPhaseGoTestsRecovering(
 		ctx,
 		workflowZeroEdgeFlakeLane{
-			Name:         "wsl",
+			Name:         workflowLinuxLaneName(opts.GuestRunner),
 			Runner:       opts.GuestRunner,
 			Target:       opts.Target,
 			CheckRequest: guestPartition,
@@ -1350,6 +1350,20 @@ func workflowUniquePathsPreservingOrder(values []string) []string {
 	return out
 }
 
+// workflowLinuxUnavailableIsFatal keeps the runner's own error. An explicit WSL
+// selection must report why it could not run.
+func workflowLinuxUnavailableIsFatal(cfg preprci.PrePRConfig) bool {
+	return cfg.RequireLinuxRuntime || cfg.WSLDistro != ""
+}
+
+// workflowLinuxLaneName attributes lane evidence to the backend that ran it.
+func workflowLinuxLaneName(guest preprci.GuestRunner) string {
+	if name, _, _ := strings.Cut(preprci.LinuxGuestBackend(guest), ":"); name != "" {
+		return name
+	}
+	return "linux"
+}
+
 func validateWorkflowRequiredLinuxStatus(enabled bool, status string) error {
 	if enabled && status == preprci.IsolatedLinuxUnavailable {
 		return errors.New("enabled isolated Linux runtime returned ISOLATED_LINUX_UNAVAILABLE")
@@ -1485,7 +1499,7 @@ func runWorkflowLinuxCIPreparedGuestWithConfig(
 			})
 			if execErr != nil {
 				status := preprci.IsolatedLinuxUnavailable
-				if !cfg.RequireLinuxRuntime {
+				if !workflowLinuxUnavailableIsFatal(cfg) {
 					return status, nil
 				}
 				return status, execErr
@@ -1529,7 +1543,7 @@ func runWorkflowLinuxCIPreparedGuestWithConfig(
 		failureSummary, _, err := runWorkflowTwoPhaseGoTestsRecovering(
 			ctx,
 			workflowZeroEdgeFlakeLane{
-				Name:         "wsl",
+				Name:         workflowLinuxLaneName(guest),
 				Runner:       guest,
 				Target:       target,
 				CheckRequest: req,
@@ -1546,7 +1560,7 @@ func runWorkflowLinuxCIPreparedGuestWithConfig(
 				!strings.Contains(err.Error(), ": exit ") {
 				status = preprci.IsolatedLinuxUnavailable
 			}
-			if status == preprci.IsolatedLinuxUnavailable && !cfg.RequireLinuxRuntime {
+			if status == preprci.IsolatedLinuxUnavailable && !workflowLinuxUnavailableIsFatal(cfg) {
 				return status, nil
 			}
 			return status, err

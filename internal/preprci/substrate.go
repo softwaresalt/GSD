@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -68,81 +69,6 @@ func (nativeLinuxGuestRunner) Exec(ctx context.Context, spec GuestExecSpec) (pro
 
 func (r nativeLinuxGuestRunner) LinuxGoEnvironment(ctx context.Context, workspace string) (GoGuestEnvironment, error) {
 	return linuxGoEnvironmentFromRunner(ctx, workspace, r)
-}
-
-type wslLinuxGuestRunner struct {
-	executable string
-	distro     string
-	hostRoot   string
-}
-
-func (r wslLinuxGuestRunner) Exec(ctx context.Context, spec GuestExecSpec) (procexec.ExecResult, error) {
-	root, err := canonicalGuestSpecRoot(spec)
-	if err != nil {
-		return procexec.ExecResult{}, err
-	}
-	if _, err := safefs.ResolveContainedPath(root, spec.Dir); err != nil {
-		return procexec.ExecResult{}, err
-	}
-	linuxRoot, err := windowsPathToWSL(root)
-	if err != nil {
-		return procexec.ExecResult{}, err
-	}
-	cacheRoot, err := prepareWSLGuestCacheRoot(r.hostRoot)
-	if err != nil {
-		return procexec.ExecResult{}, err
-	}
-	dir, err := safefs.ResolveContainedPath(root, spec.Dir)
-	if err != nil {
-		return procexec.ExecResult{}, err
-	}
-	rel, err := filepath.Rel(root, dir)
-	if err != nil {
-		return procexec.ExecResult{}, err
-	}
-	guestRoot := path.Join("/tmp", "gsd-ci-"+guestPathID(r.hostRoot))
-	guestDir := path.Join(guestRoot, filepath.ToSlash(rel))
-	copySpec := procexec.ExecSpec{Allowlist: []string{r.executable}, Dir: r.hostRoot, Env: ChildEnvironment(r.hostRoot), WorkspaceRoot: r.hostRoot}
-	result, err := r.execWSL(ctx, copySpec, "--exec", "rm", "-rf", guestRoot)
-	if err != nil || result.ExitCode != 0 {
-		return result, guestCommandError("clear WSL snapshot", result, err)
-	}
-	result, err = r.execWSL(ctx, copySpec, "--exec", "mkdir", "-p", guestRoot)
-	if err != nil || result.ExitCode != 0 {
-		return result, guestCommandError("mkdir WSL snapshot", result, err)
-	}
-	defer runGuestCleanup(func(cleanupCtx context.Context) {
-		_, _ = r.execWSL(cleanupCtx, copySpec, "--exec", "rm", "-rf", guestRoot)
-	})
-	result, err = r.execWSL(ctx, copySpec, "--exec", "cp", "-a", linuxRoot+"/.", guestRoot)
-	if err != nil || result.ExitCode != 0 {
-		return result, guestCommandError("prepare WSL snapshot", result, err)
-	}
-	argv := []string{r.executable}
-	if r.distro != "" {
-		argv = append(argv, "--distribution", r.distro)
-	}
-	argv = append(argv, "--cd", guestDir, "--exec", "env")
-	argv = append(argv, containedWSLGuestEnvironment(cacheRoot, guestRoot, spec.Env)...)
-	argv = append(argv, spec.Argv...)
-	return execGuestFixedArgv(ctx, procexec.ExecSpec{
-		Allowlist: []string{r.executable}, Argv: argv, Dir: r.hostRoot,
-		Env: ChildEnvironment(r.hostRoot), WorkspaceRoot: r.hostRoot,
-	})
-}
-
-func (r wslLinuxGuestRunner) LinuxGoEnvironment(ctx context.Context, workspace string) (GoGuestEnvironment, error) {
-	return linuxGoEnvironmentFromRunner(ctx, workspace, r)
-}
-
-func (r wslLinuxGuestRunner) execWSL(ctx context.Context, spec procexec.ExecSpec, args ...string) (procexec.ExecResult, error) {
-	argv := []string{r.executable}
-	if r.distro != "" {
-		argv = append(argv, "--distribution", r.distro)
-	}
-	argv = append(argv, args...)
-	spec.Argv = argv
-	return execGuestFixedArgv(ctx, spec)
 }
 
 type dockerLinuxGuestRunner struct {
@@ -261,37 +187,8 @@ func LinuxGuestFingerprint(
 			return "", err
 		}
 	case wslLinuxGuestRunner:
-		appendGuestFingerprintValue(digest, "kind", []byte("wsl"))
-		appendGuestFingerprintValue(digest, "executable", []byte(fingerprintGuestExecutable(runner.executable)))
-		appendGuestFingerprintValue(digest, "configured-distro", []byte(runner.distro))
-		if err := fingerprintGuestProbe(
-			ctx, digest, workspace, "wsl-version",
-			runner.executable, "--version",
-		); err != nil {
+		if err := runner.fingerprint(ctx, workspace, digest); err != nil {
 			return "", err
-		}
-		prefix := []string{runner.executable}
-		if runner.distro != "" {
-			prefix = append(prefix, "--distribution", runner.distro)
-		}
-		for _, probe := range []struct {
-			label string
-			argv  []string
-		}{
-			{"wsl-distro", []string{"--exec", "cat", "/etc/os-release"}},
-			{"wsl-machine", []string{"--exec", "uname", "-a"}},
-			{"wsl-go-version", []string{"--exec", "go", "version"}},
-			{"wsl-go-env", []string{
-				"--exec", "go", "env", "GOOS", "GOARCH", "GOVERSION", "GOROOT",
-				"GOTOOLDIR", "GOTOOLCHAIN", "CGO_ENABLED", "GOFLAGS", "GOEXPERIMENT",
-				"GO386", "GOAMD64", "GOARM", "GOARM64", "GOMIPS", "GOMIPS64",
-				"GOPPC64", "GORISCV64", "GOWASM",
-			}},
-		} {
-			argv := append(append([]string(nil), prefix...), probe.argv...)
-			if err := fingerprintGuestArgvProbe(ctx, digest, workspace, probe.label, argv); err != nil {
-				return "", err
-			}
 		}
 	case *wslLinuxGuestRunner:
 		return LinuxGuestFingerprint(ctx, workspace, *runner)
@@ -870,7 +767,9 @@ func windowsPathToWSL(value string) (string, error) {
 }
 
 // ResolveLinuxGuest selects a real Linux execution facility. Cross-compilation
-// alone never implements this contract.
+// alone never implements this contract. On a non-Linux host a configured
+// wsl_distro is an explicit selection: it is used or the call fails. Without it,
+// the default WSL distribution is preferred and Docker is the fallback.
 func ResolveLinuxGuest(ctx context.Context, workspace string, cfg PrePRConfig) (GuestRunner, error) {
 	if cfg.WSLDistro != "" {
 		if err := ValidateWSLDistro(cfg.WSLDistro); err != nil {
@@ -882,22 +781,20 @@ func ResolveLinuxGuest(ctx context.Context, workspace string, cfg PrePRConfig) (
 			return nil, err
 		}
 	}
-	if runtime.GOOS == "linux" {
+	if guestHostOS == "linux" {
 		return nativeLinuxGuestRunner{}, nil
+	}
+	if cfg.WSLDistro != "" {
+		return resolveConfiguredWSLGuest(ctx, workspace, cfg.WSLDistro)
 	}
 	var failures []string
 	for _, executable := range []string{"wsl.exe", "wsl"} {
-		argv := []string{executable}
-		if cfg.WSLDistro != "" {
-			argv = append(argv, "--distribution", cfg.WSLDistro)
-		}
-		argv = append(argv, "--exec", "go", "version")
 		result, err := execGuestFixedArgv(ctx, procexec.ExecSpec{
-			Allowlist: []string{executable}, Argv: argv, Dir: workspace,
+			Allowlist: []string{executable}, Argv: []string{executable, "--exec", "go", "version"}, Dir: workspace,
 			Env: ChildEnvironment(workspace), WorkspaceRoot: workspace,
 		})
 		if err == nil && result.ExitCode == 0 && strings.Contains(string(result.Stdout), "go version") {
-			return wslLinuxGuestRunner{executable: executable, distro: cfg.WSLDistro, hostRoot: workspace}, nil
+			return wslLinuxGuestRunner{executable: executable, hostRoot: workspace}, nil
 		}
 		failures = append(failures, executable+" unavailable")
 	}
@@ -1287,13 +1184,14 @@ func CreateContainedSnapshot(ctx context.Context, workspace, ref string, cfg Pre
 	if err := validatePinnedTarNoLinks(pinned, tarRel); err != nil {
 		return "", err
 	}
-	if err := extractTarContainedRoot(pinned, tarRel, stem); err != nil {
+	executables, err := extractTarContainedRoot(pinned, tarRel, stem)
+	if err != nil {
 		return "", err
 	}
 	if err := rootMkdirAll(pinned, filepath.Join(stem, ".gsd", "runtime", "tmp")); err != nil {
 		return "", err
 	}
-	if err := initializeSnapshotRepository(ctx, dest); err != nil {
+	if err := initializeSnapshotRepository(ctx, dest, executables); err != nil {
 		return "", err
 	}
 	cleanup = false
@@ -1330,14 +1228,20 @@ func pruneStaleRuntimeSnapshots(root *os.Root, cutoff time.Time) error {
 	return nil
 }
 
-func initializeSnapshotRepository(ctx context.Context, root string) error {
-	for _, argv := range [][]string{
+func initializeSnapshotRepository(ctx context.Context, root string, executables []string) error {
+	commands := [][]string{
 		{"git", "init", "-q", "-b", "main"},
 		{"git", "config", "user.email", "preprci@localhost"},
 		{"git", "config", "user.name", "GSD Pre-PR CI"},
-		{"git", "add", "-A"},
-		{"git", "commit", "-qm", "candidate snapshot"},
-	} {
+		// -f keeps tracked files that match an ignore rule.
+		{"git", "add", "-A", "-f"},
+	}
+	// Windows cannot express the mode in the file system, so record it in the index.
+	for batch := range slices.Chunk(executables, 100) {
+		commands = append(commands, append([]string{"git", "update-index", "--chmod=+x", "--"}, batch...))
+	}
+	commands = append(commands, []string{"git", "commit", "-qm", "candidate snapshot"})
+	for _, argv := range commands {
 		result, err := procexec.ExecFixedArgv(ctx, procexec.ExecSpec{
 			Allowlist: []string{"git"}, Argv: argv, Dir: root,
 			Env: gates.SanitizedGitEnv(), WorkspaceRoot: root,
@@ -1361,27 +1265,29 @@ func validatePinnedTarNoLinks(root *os.Root, name string) error {
 	return validateTarNoLinks(f)
 }
 
-func extractTarContainedRoot(root *os.Root, tarRel, destRel string) error {
+// extractTarContainedRoot unpacks the archive and returns its executable files.
+func extractTarContainedRoot(root *os.Root, tarRel, destRel string) ([]string, error) {
 	if err := root.Mkdir(destRel, 0o700); err != nil {
-		return err
+		return nil, err
 	}
 	f, err := root.Open(tarRel)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer func() { _ = f.Close() }()
+	var executables []string
 	reader := tar.NewReader(f)
 	for {
 		h, err := reader.Next()
 		if errors.Is(err, io.EOF) {
-			return nil
+			return executables, nil
 		}
 		if err != nil {
-			return err
+			return nil, err
 		}
 		name := filepath.ToSlash(h.Name)
 		if path.IsAbs(name) || name == ".." || strings.HasPrefix(name, "../") || strings.Contains("/"+name, "/../") {
-			return fmt.Errorf("tar path escapes root: %q", h.Name)
+			return nil, fmt.Errorf("tar path escapes root: %q", h.Name)
 		}
 		target := filepath.Join(destRel, filepath.FromSlash(name))
 		switch h.Typeflag {
@@ -1389,26 +1295,31 @@ func extractTarContainedRoot(root *os.Root, tarRel, destRel string) error {
 			continue
 		case tar.TypeDir:
 			if err := rootMkdirAll(root, target); err != nil {
-				return err
+				return nil, err
 			}
 		case tar.TypeReg:
 			if err := rootMkdirAll(root, filepath.Dir(target)); err != nil {
-				return err
+				return nil, err
 			}
-			out, err := root.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+			mode := fs.FileMode(0o600)
+			if h.Mode&0o111 != 0 {
+				mode = 0o700
+				executables = append(executables, name)
+			}
+			out, err := root.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
 			if err != nil {
-				return err
+				return nil, err
 			}
 			_, copyErr := io.Copy(out, reader)
 			closeErr := out.Close()
 			if copyErr != nil {
-				return copyErr
+				return nil, copyErr
 			}
 			if closeErr != nil {
-				return closeErr
+				return nil, closeErr
 			}
 		default:
-			return fmt.Errorf("refuse tar entry %q", h.Name)
+			return nil, fmt.Errorf("refuse tar entry %q", h.Name)
 		}
 	}
 }

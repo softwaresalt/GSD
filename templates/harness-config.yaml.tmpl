@@ -205,6 +205,8 @@ overrides: {{HARNESS_OVERRIDES_YAML}}
 # Schema 1.6.0 preservation note: operator-authored `workflow.pre_pr` and the
 # top-level `testdrive` block are carried over verbatim by Step 3.4 and omitted
 # on configs below 1.6.0.
+# On a non-Linux host, `workflow.pre_pr.wsl_distro` selects WSL explicitly for
+# isolated Linux verification; it fails closed and never falls back to Docker.
 
 # ---------------------------------------------------------------------------
 # Optional: Deterministic validation gates (lifecycle_hooks + telemetry)

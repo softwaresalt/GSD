@@ -281,6 +281,7 @@ func RunPrePR(args []string, stdout, stderr io.Writer) (exitCode int) {
 				"code_tree_digest":                 codeTreeDigest,
 				"code_tree_oid":                    codeTreeOID,
 				"linux_ci_status":                  reusableReceipt.LinuxCIStatus,
+				"linux_backend":                    reusableReceipt.LinuxBackend,
 				"canonical_runner":                 identity.CanonicalRunner,
 				"os_arch_tool_fingerprint":         identity.OSArchToolFingerprint,
 				"zero_edge_flake_recoveries":       reusableReceipt.ZeroEdgeRecoveries,
@@ -387,6 +388,7 @@ func RunPrePR(args []string, stdout, stderr io.Writer) (exitCode int) {
 		CodeTreeDigest: codeTreeDigest, CodeTreeOID: codeTreeOID, MergeBaseSHA: mergeBase,
 		CanonicalRunner: identity.CanonicalRunner, LinuxCIMode: linuxMode,
 		LinuxCIStatus: linuxStatus, SkippedRubber: opts.skipRubber,
+		LinuxBackend:          preprci.LinuxGuestBackend(selectedLinuxGuest),
 		OSArchToolFingerprint: identity.OSArchToolFingerprint, TaskIDs: taskIDs,
 		Passed: true, CreatedAtUTC: time.Now().UTC().Format(time.RFC3339Nano),
 		ShaperTokensSaved: shaperSaved, ZeroEdgeRecoveries: recoveries,
@@ -400,6 +402,7 @@ func RunPrePR(args []string, stdout, stderr io.Writer) (exitCode int) {
 	return EmitValue(map[string]any{
 		"passed": true, "shipment_id": opts.shipment, "head_sha": head, "candidate_tree_sha": tree,
 		"code_tree_digest": codeTreeDigest, "code_tree_oid": codeTreeOID, "linux_ci_status": linuxStatus,
+		"linux_backend":              receipt.LinuxBackend,
 		"canonical_runner":           identity.CanonicalRunner,
 		"os_arch_tool_fingerprint":   identity.OSArchToolFingerprint,
 		"output":                     shaped,

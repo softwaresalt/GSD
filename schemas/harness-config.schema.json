@@ -1497,11 +1497,13 @@
             },
             "wsl_distro": {
               "type": "string",
-              "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$",
+              "description": "On a non-Linux host, an explicit WSL selection for isolated Linux verification: the distribution is used or verification fails. Docker is never consulted."
             },
             "docker_image": {
               "type": "string",
-              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,199}$"
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,199}$",
+              "description": "Image for the Docker fallback, used only when wsl_distro is unset."
             }
           }
         }

@@ -434,6 +434,9 @@ func TestLinuxGuestFingerprintUsesBoundedFixedArgvProbes(t *testing.T) {
 		if slices.Contains(spec.Argv, "inspect") {
 			stdout = "sha256:" + strings.Repeat("a", 64) + "|golang:test@sha256:" + strings.Repeat("b", 64) + "|linux|amd64"
 		}
+		if slices.Contains(spec.Argv, wslQualifyScript) {
+			stdout = "os=Linux\nworkspace=ok\ngo=/usr/local/go/bin/go\ngoversion=go1.24.13\ncc=/usr/bin/gcc\nheaders=ok\ngit=/usr/bin/git\n"
+		}
 		return procexec.ExecResult{
 			Stdout: []byte(stdout),
 		}, nil
@@ -455,11 +458,14 @@ func TestLinuxGuestFingerprintUsesBoundedFixedArgvProbes(t *testing.T) {
 				executable: "wsl.exe", distro: "Ubuntu-24.04", hostRoot: workspace,
 			},
 			want: []string{
+				"wsl.exe\x00--distribution\x00Ubuntu-24.04\x00--cd\x00/\x00--exec\x00sh\x00-c",
 				"wsl.exe\x00--version",
 				"wsl.exe\x00--distribution\x00Ubuntu-24.04\x00--exec\x00cat",
 				"wsl.exe\x00--distribution\x00Ubuntu-24.04\x00--exec\x00uname",
-				"wsl.exe\x00--distribution\x00Ubuntu-24.04\x00--exec\x00go\x00version",
-				"wsl.exe\x00--distribution\x00Ubuntu-24.04\x00--exec\x00go\x00env",
+				"wsl.exe\x00--distribution\x00Ubuntu-24.04\x00--exec\x00env\x00XDG_CONFIG_HOME=/dev/null\x00GOENV=off\x00/usr/local/go/bin/go\x00version",
+				"wsl.exe\x00--distribution\x00Ubuntu-24.04\x00--exec\x00env\x00XDG_CONFIG_HOME=/dev/null\x00GOENV=off\x00/usr/local/go/bin/go\x00env",
+				"wsl.exe\x00--distribution\x00Ubuntu-24.04\x00--exec\x00/usr/bin/gcc\x00--version",
+				"wsl.exe\x00--distribution\x00Ubuntu-24.04\x00--exec\x00/usr/bin/git\x00--version",
 			},
 		},
 		{
@@ -493,6 +499,11 @@ func TestLinuxGuestFingerprintUsesBoundedFixedArgvProbes(t *testing.T) {
 				}
 				if len(spec.Allowlist) != 1 || spec.Allowlist[0] != spec.Argv[0] {
 					t.Fatalf("probe %d allowlist=%q argv=%q", i, spec.Allowlist, spec.Argv)
+				}
+				// The qualification probe runs from the workspace and is bounded
+				// by the default output limit.
+				if strings.Contains(joined, wslQualifyScript) {
+					continue
 				}
 				if spec.MaxOutputBytes <= 0 || spec.MaxOutputBytes > guestFingerprintOutputMax {
 					t.Fatalf("probe %d output limit=%d", i, spec.MaxOutputBytes)
@@ -641,52 +652,6 @@ func TestLinuxGuestFingerprintPullsAndPinsMissingDockerImage(t *testing.T) {
 	}
 	if !createSeen || !runSeen {
 		t.Fatalf("immutable Docker image was not bound to copy and execution: %#v", calls)
-	}
-}
-
-func TestWSLGuestUsesNativeCopyAndModuleRoot(t *testing.T) {
-	if runtime.GOOS != "windows" {
-		t.Skipf("WSL host path mapping is Windows-specific on %s", runtime.GOOS)
-	}
-	ws := t.TempDir()
-	module := filepath.Join(ws, "nested", "module")
-	if err := os.MkdirAll(module, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	original := execGuestFixedArgv
-	t.Cleanup(func() { execGuestFixedArgv = original })
-	var calls []procexec.ExecSpec
-	execGuestFixedArgv = func(_ context.Context, spec procexec.ExecSpec) (procexec.ExecResult, error) {
-		calls = append(calls, spec)
-		return procexec.ExecResult{}, nil
-	}
-	runner := wslLinuxGuestRunner{executable: "wsl.exe", hostRoot: ws}
-	_, err := runner.Exec(context.Background(), GuestExecSpec{
-		WorkspaceRoot: ws, Dir: filepath.FromSlash("nested/module"),
-		Env: ChildEnvironment(ws), Argv: []string{"go", "test", "./..."},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var copied, ranModule bool
-	for _, call := range calls {
-		joined := strings.Join(call.Argv, " ")
-		if slices.Contains(call.Argv, "cp") && strings.Contains(joined, "/mnt/") {
-			copied = true
-		}
-		for i := range call.Argv {
-			if call.Argv[i] == "--cd" && i+1 < len(call.Argv) &&
-				strings.HasSuffix(filepath.ToSlash(call.Argv[i+1]), "/nested/module") {
-				ranModule = true
-			}
-		}
-	}
-	if !copied || !ranModule {
-		argv := make([][]string, len(calls))
-		for i := range calls {
-			argv[i] = calls[i].Argv
-		}
-		t.Fatalf("WSL calls did not copy into native tmpfs and select module root: %#v", argv)
 	}
 }
 
@@ -938,135 +903,6 @@ func TestWSLGuestCacheRejectsEscapingChildLink(t *testing.T) {
 	}
 	if len(entries) != 0 {
 		t.Fatalf("WSL cache wrote through escaping child link: %v", entries)
-	}
-}
-
-func TestWSLGuestCacheUsesHostRootInsteadOfSnapshot(t *testing.T) {
-	if runtime.GOOS != "windows" {
-		t.Skipf("WSL host path mapping is Windows-specific on %s", runtime.GOOS)
-	}
-	hostRoot := t.TempDir()
-	snapshotRoot := filepath.Join(hostRoot, ".gsd", "runtime", "tmp", "snapshot")
-	if err := os.MkdirAll(snapshotRoot, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	original := execGuestFixedArgv
-	t.Cleanup(func() { execGuestFixedArgv = original })
-	var execution procexec.ExecSpec
-	execGuestFixedArgv = func(_ context.Context, spec procexec.ExecSpec) (procexec.ExecResult, error) {
-		if slices.Contains(spec.Argv, "--cd") {
-			execution = spec
-		}
-		return procexec.ExecResult{}, nil
-	}
-	runner := wslLinuxGuestRunner{executable: "wsl.exe", hostRoot: hostRoot}
-	if _, err := runner.Exec(context.Background(), GuestExecSpec{
-		WorkspaceRoot: snapshotRoot, Dir: ".", Env: ChildEnvironment(hostRoot), Argv: []string{"go", "test", "./..."},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	hostWSLRoot, err := windowsPathToWSL(hostRoot)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cacheRoot := path.Join(hostWSLRoot, ".gsd/runtime/preprci-wsl-cache", guestPathID(hostRoot))
-	guestRoot := path.Join("/tmp", "gsd-ci-"+guestPathID(hostRoot))
-	joined := strings.Join(execution.Argv, "\n")
-	for _, want := range []string{
-		"GOCACHE=" + path.Join(cacheRoot, "go-build"),
-		"GIT_CEILING_DIRECTORIES=" + path.Dir(guestRoot),
-	} {
-		if !strings.Contains(joined, want) {
-			t.Fatalf("WSL execution missing %q in %#v", want, execution.Argv)
-		}
-	}
-	snapshotWSLRoot, err := windowsPathToWSL(snapshotRoot)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(joined, snapshotWSLRoot+"/.gsd/runtime/preprci-wsl-cache") {
-		t.Fatalf("WSL cache was keyed from the ephemeral snapshot: %#v", execution.Argv)
-	}
-}
-
-func TestWSLGuestCleanupOutlivesCancelledExecution(t *testing.T) {
-	if runtime.GOOS != "windows" {
-		t.Skipf("WSL host path mapping is Windows-specific on %s", runtime.GOOS)
-	}
-	ws := t.TempDir()
-	original := execGuestFixedArgv
-	t.Cleanup(func() { execGuestFixedArgv = original })
-	executionCtx, cancelExecution := context.WithCancel(context.Background())
-	var cleanupContexts int
-	execGuestFixedArgv = func(ctx context.Context, spec procexec.ExecSpec) (procexec.ExecResult, error) {
-		joined := strings.Join(spec.Argv, " ")
-		switch {
-		case slices.Contains(spec.Argv, "--cd"):
-			cancelExecution()
-		case strings.Contains(joined, "--exec rm -rf"):
-			if executionCtx.Err() == nil {
-				return procexec.ExecResult{}, nil
-			}
-			if ctx.Err() != nil {
-				t.Fatalf("WSL cleanup inherited cancellation: %v", ctx.Err())
-			}
-			if _, ok := ctx.Deadline(); !ok {
-				t.Fatal("WSL cleanup context has no deadline")
-			}
-			cleanupContexts++
-		}
-		return procexec.ExecResult{}, nil
-	}
-	runner := wslLinuxGuestRunner{executable: "wsl.exe", hostRoot: ws}
-	_, err := runner.Exec(executionCtx, GuestExecSpec{
-		WorkspaceRoot: ws, Dir: ".", Env: ChildEnvironment(ws), Argv: []string{"go", "test", "./..."},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cleanupContexts != 1 {
-		t.Fatalf("expected one bounded WSL cleanup, got %d", cleanupContexts)
-	}
-}
-
-func TestWSLGuestSetupCancellationCleansSnapshot(t *testing.T) {
-	if runtime.GOOS != "windows" {
-		t.Skipf("WSL host path mapping is Windows-specific on %s", runtime.GOOS)
-	}
-	ws := t.TempDir()
-	original := execGuestFixedArgv
-	t.Cleanup(func() { execGuestFixedArgv = original })
-	executionCtx, cancelExecution := context.WithCancel(context.Background())
-	cleanupCalls := 0
-	execGuestFixedArgv = func(ctx context.Context, spec procexec.ExecSpec) (procexec.ExecResult, error) {
-		joined := strings.Join(spec.Argv, " ")
-		switch {
-		case slices.Contains(spec.Argv, "cp"):
-			cancelExecution()
-			return procexec.ExecResult{}, context.Canceled
-		case strings.Contains(joined, "--exec rm -rf"):
-			if executionCtx.Err() == nil {
-				return procexec.ExecResult{}, nil
-			}
-			if ctx.Err() != nil {
-				t.Fatalf("WSL setup cleanup inherited cancellation: %v", ctx.Err())
-			}
-			if _, ok := ctx.Deadline(); !ok {
-				t.Fatal("WSL setup cleanup context has no deadline")
-			}
-			cleanupCalls++
-		}
-		return procexec.ExecResult{}, nil
-	}
-	runner := wslLinuxGuestRunner{executable: "wsl.exe", hostRoot: ws}
-	_, err := runner.Exec(executionCtx, GuestExecSpec{
-		WorkspaceRoot: ws, Dir: ".", Env: ChildEnvironment(ws), Argv: []string{"go", "test", "./..."},
-	})
-	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("expected cancellation, got %v", err)
-	}
-	if cleanupCalls != 1 {
-		t.Fatalf("expected setup cleanup after mkdir, got %d calls", cleanupCalls)
 	}
 }
 
