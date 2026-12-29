@@ -424,8 +424,10 @@ func TestIsolatedLinuxClassification(t *testing.T) {
 
 func TestLinuxGuestFingerprintUsesBoundedFixedArgvProbes(t *testing.T) {
 	workspace := t.TempDir()
-	original := execGuestFixedArgv
-	t.Cleanup(func() { execGuestFixedArgv = original })
+	original, originalPath := execGuestFixedArgv, wslHostPath
+	t.Cleanup(func() { execGuestFixedArgv, wslHostPath = original, originalPath })
+	// Path translation is not under test, and Linux hosts have no drive letters.
+	wslHostPath = func(string) (string, error) { return "/mnt/c/workspace", nil }
 
 	var calls []procexec.ExecSpec
 	execGuestFixedArgv = func(_ context.Context, spec procexec.ExecSpec) (procexec.ExecResult, error) {

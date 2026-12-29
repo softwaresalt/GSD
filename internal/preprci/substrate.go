@@ -694,7 +694,7 @@ func prepareWSLGuestCacheRoot(workspaceRoot string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("pin WSL workspace cache root: %w", err)
 	}
-	wslWorkspaceRoot, err := windowsPathToWSL(physicalRoot)
+	wslWorkspaceRoot, err := wslHostPath(physicalRoot)
 	if err != nil {
 		return "", err
 	}
@@ -736,7 +736,7 @@ func prepareWSLGuestCacheRoot(workspaceRoot string) (string, error) {
 		if !info.IsDir() {
 			return "", fmt.Errorf("WSL guest cache child %s is not a directory", filepath.ToSlash(child))
 		}
-		guestChild, err := windowsPathToWSL(childRoot)
+		guestChild, err := wslHostPath(childRoot)
 		if err != nil {
 			return "", err
 		}
