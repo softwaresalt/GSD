@@ -87,7 +87,7 @@ func TestWSLIntegrationCancellationLeavesNoGuestProcess(t *testing.T) {
 	}
 	t.Logf("guest processes after ending wsl.exe: %s", guestProcesses(t, runner, nonce))
 	result, err := runner.script(context.Background(), wslReapScript,
-		path.Join(parent, "gsd-ci-it-"+nonce), nonce, parent)
+		path.Join(parent, "gsd-ci-it"), nonce, parent)
 	if err != nil || result.ExitCode != 0 {
 		t.Fatal(wslStepError("reap", result, err))
 	}
@@ -151,5 +151,20 @@ func TestDeliberateFailure(t *testing.T) {
 			t.Fatalf("%s: exit=%d err=%v\n%s\n%s", tc.run, result.ExitCode, err, result.Stdout, result.Stderr)
 		}
 		t.Logf("%s", result.Stdout)
+	}
+	// The guest path must not change between runs, or nothing is ever cached.
+	var dirs []string
+	for range 2 {
+		result, err := guest.Exec(context.Background(), GuestExecSpec{
+			WorkspaceRoot: snapshot, Dir: ".", Env: ChildEnvironment(snapshot),
+			Argv: []string{"go", "list", "-f", "{{.Dir}}", "."},
+		})
+		if err != nil || result.ExitCode != 0 {
+			t.Fatalf("list guest directory: exit=%d err=%v %s", result.ExitCode, err, result.Stderr)
+		}
+		dirs = append(dirs, strings.TrimSpace(string(result.Stdout)))
+	}
+	if dirs[0] != dirs[1] {
+		t.Fatalf("guest path changed between runs: %q", dirs)
 	}
 }

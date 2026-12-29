@@ -68,7 +68,9 @@ func (f *fakeWSL) exec(ctx context.Context, spec procexec.ExecSpec) (procexec.Ex
 		}
 		return procexec.ExecResult{Stdout: []byte(out.String())}, nil
 	case strings.Contains(argv, wslMaterializeScript):
-		return procexec.ExecResult{}, f.setupErr
+		// The script reports the free slot it claimed.
+		prefix := spec.Argv[slices.Index(spec.Argv, wslMaterializeScript)+2]
+		return procexec.ExecResult{Stdout: []byte(prefix + "-0\n")}, f.setupErr
 	case strings.Contains(argv, wslReapScript):
 		f.reapCtxErr = append(f.reapCtxErr, ctx.Err())
 		if _, ok := ctx.Deadline(); !ok {
@@ -241,15 +243,18 @@ func TestWSLGuestRunsSnapshotWithOwnedScratchAndTranslatedEnvironment(t *testing
 	if len(runs) != 2 || len(created) != 2 || len(reaped) != 2 {
 		t.Fatalf("runs=%d created=%d reaped=%d", len(runs), len(created), len(reaped))
 	}
-	var scratches []string
+	prefix := "/tmp/gsd-ci-" + guestPathID(host)
+	var nonces []string
 	for i, argv := range runs {
-		scratch, nonce := created[i][0], created[i][1]
-		scratches = append(scratches, scratch)
-		if !strings.HasPrefix(scratch, "/tmp/gsd-ci-") || !strings.HasSuffix(scratch, "-"+nonce) || len(nonce) != 32 {
-			t.Fatalf("scratch=%q nonce=%q", scratch, nonce)
+		nonce := created[i][1]
+		nonces = append(nonces, nonce)
+		// A stable path across runs lets Go reuse its build cache.
+		scratch := prefix + "-0"
+		if created[i][0] != prefix || len(nonce) != 32 {
+			t.Fatalf("prefix=%q nonce=%q", created[i][0], nonce)
 		}
-		if reaped[i][0] != scratch || reaped[i][1] != nonce || reaped[i][2] != "/tmp" {
-			t.Fatalf("cleanup targeted %q, want owned %q", reaped[i], scratch)
+		if reaped[i][0] != prefix || reaped[i][1] != nonce || reaped[i][2] != "/tmp" {
+			t.Fatalf("cleanup targeted %q, want run %s", reaped[i], nonce)
 		}
 		if !strings.HasSuffix(created[i][2], ".bundle") || !strings.HasPrefix(created[i][2], "/mnt/c") ||
 			!strings.Contains(created[i][2], "work space") {
@@ -281,8 +286,8 @@ func TestWSLGuestRunsSnapshotWithOwnedScratchAndTranslatedEnvironment(t *testing
 			t.Fatalf("GOCACHE left the workspace: %q", got)
 		}
 	}
-	if scratches[0] == scratches[1] {
-		t.Fatalf("concurrent runs share scratch %q", scratches[0])
+	if nonces[0] == nonces[1] {
+		t.Fatalf("runs share owner %q", nonces[0])
 	}
 	matches, err := filepath.Glob(filepath.Join(host, ".gsd", "runtime", "tmp", "*.bundle"))
 	if err != nil || len(matches) != 0 {
@@ -364,7 +369,7 @@ func TestWSLGuestRequiresAndForwardsPublishedFixturesForGSD(t *testing.T) {
 		!strings.HasSuffix(created[5], "/published-backlogit/backlogit-legacy") {
 		t.Fatalf("fixtures not materialized: %q", created)
 	}
-	scratch := created[0]
+	scratch := created[0] + "-0"
 	if envValue(argv, "GSD_TEST_BACKLOGIT") != scratch+"/fixtures/backlogit" ||
 		envValue(argv, "GSD_TEST_BACKLOGIT_LEGACY") != scratch+"/fixtures/backlogit-legacy" ||
 		envValue(argv, "GSD_REQUIRE_PUBLISHED_BACKLOGIT") != "true" {
@@ -493,12 +498,12 @@ func TestWSLReapScriptKillsOwnedProcessesAndRemovesScratch(t *testing.T) {
 		t.Skipf("guest scripts run on Linux, not %s", runtime.GOOS)
 	}
 	parent := t.TempDir()
-	nonce := strings.Repeat("5", 32)
-	scratch := filepath.Join(parent, "gsd-ci-ws-"+nonce)
+	prefix := filepath.Join(parent, "gsd-ci-ws")
+	nonce, otherNonce := strings.Repeat("5", 32), strings.Repeat("6", 32)
+	scratch, neighbour := prefix+"-1", prefix+"-0"
+	writePrePRFixture(t, scratch, ".gsd-owner", nonce)
+	writePrePRFixture(t, neighbour, ".gsd-owner", otherNonce)
 	if err := os.MkdirAll(filepath.Join(scratch, "repo"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(scratch, ".gsd-owner"), []byte(nonce), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	marked := exec.Command("sleep", "60")
@@ -508,8 +513,8 @@ func TestWSLReapScriptKillsOwnedProcessesAndRemovesScratch(t *testing.T) {
 	inScratch.Dir = filepath.Join(scratch, "repo")
 	inScratch.Env = []string{}
 	foreign := exec.Command("sleep", "60")
-	foreign.Dir = "/"
-	foreign.Env = []string{"GSD_GUEST_RUN=" + strings.Repeat("6", 32)}
+	foreign.Dir = neighbour
+	foreign.Env = []string{"GSD_GUEST_RUN=" + otherNonce}
 	exited := map[*exec.Cmd]chan struct{}{}
 	for _, cmd := range []*exec.Cmd{marked, inScratch, foreign} {
 		if err := cmd.Start(); err != nil {
@@ -520,7 +525,7 @@ func TestWSLReapScriptKillsOwnedProcessesAndRemovesScratch(t *testing.T) {
 		go func() { _ = cmd.Wait(); close(done) }()
 		t.Cleanup(func() { _ = cmd.Process.Kill(); <-done })
 	}
-	if code, out := runGuestScript(t, wslReapScript, scratch, nonce, parent); code != 0 {
+	if code, out := runGuestScript(t, wslReapScript, prefix, nonce, parent); code != 0 {
 		t.Fatalf("reap status=%d output=%s", code, out)
 	}
 	for _, cmd := range []*exec.Cmd{marked, inScratch} {
@@ -538,23 +543,48 @@ func TestWSLReapScriptKillsOwnedProcessesAndRemovesScratch(t *testing.T) {
 	if _, err := os.Stat(scratch); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("scratch remains: %v", err)
 	}
+	if _, err := os.Stat(filepath.Join(neighbour, ".gsd-owner")); err != nil {
+		t.Fatalf("another run's scratch was removed: %v", err)
+	}
 }
 
-func TestWSLReapScriptRefusesUnownedPaths(t *testing.T) {
+func TestWSLReapScriptWithoutOwnedScratchTouchesNothing(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skipf("guest scripts run on Linux, not %s", runtime.GOOS)
 	}
 	parent := t.TempDir()
+	prefix := filepath.Join(parent, "gsd-ci-ws")
 	nonce := strings.Repeat("7", 32)
-	foreign := filepath.Join(parent, "gsd-ci-ws-"+nonce)
-	writePrePRFixture(t, foreign, ".gsd-owner", strings.Repeat("8", 32))
-	for _, target := range []string{foreign, parent, filepath.Join(parent, "gsd-ci-ws-other")} {
-		if code, _ := runGuestScript(t, wslReapScript, target, nonce, parent); code == 0 {
-			t.Fatalf("reap accepted %s", target)
-		}
+	writePrePRFixture(t, prefix+"-0", ".gsd-owner", strings.Repeat("8", 32))
+	// A run cancelled before claiming a slot must not match unrelated processes.
+	bystander := exec.Command("sleep", "60")
+	bystander.Dir = "/"
+	bystander.Env = []string{}
+	if err := bystander.Start(); err != nil {
+		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(foreign, ".gsd-owner")); err != nil {
+	done := make(chan struct{})
+	go func() { _ = bystander.Wait(); close(done) }()
+	t.Cleanup(func() { _ = bystander.Process.Kill(); <-done })
+	if code, out := runGuestScript(t, wslReapScript, prefix, nonce, parent); code != 0 {
+		t.Fatalf("reap status=%d output=%s", code, out)
+	}
+	select {
+	case <-done:
+		t.Fatal("cleanup killed an unrelated process")
+	default:
+	}
+	if _, err := os.Stat(filepath.Join(prefix+"-0", ".gsd-owner")); err != nil {
 		t.Fatalf("foreign scratch removed: %v", err)
+	}
+	for _, args := range [][]string{
+		{filepath.Join(t.TempDir(), "gsd-ci-ws"), nonce, parent},
+		{parent, nonce, parent},
+		{prefix, "", parent},
+	} {
+		if code, _ := runGuestScript(t, wslReapScript, args...); code == 0 {
+			t.Fatalf("reap accepted %q", args)
+		}
 	}
 }
 
@@ -574,19 +604,36 @@ func TestWSLMaterializeScriptChecksOutTheExactSnapshot(t *testing.T) {
 	bundle := filepath.Join(t.TempDir(), "with space.bundle")
 	gitSkillCPath(t, source, "bundle", "create", bundle, "HEAD", "refs/heads/main")
 
-	nonce := strings.Repeat("9", 32)
-	scratch := filepath.Join(t.TempDir(), "gsd-ci-ws-"+nonce)
-	if code, out := runGuestScript(t, wslMaterializeScript, scratch, nonce, bundle, head, "", ""); code != 0 {
-		t.Fatalf("materialize status=%d output=%s", code, out)
+	parent := t.TempDir()
+	prefix := filepath.Join(parent, "gsd-ci-ws")
+	materialize := func(nonce string) string {
+		t.Helper()
+		code, out := runGuestScript(t, wslMaterializeScript, prefix, nonce, bundle, head, "", "")
+		if code != 0 {
+			t.Fatalf("materialize status=%d output=%s", code, out)
+		}
+		return strings.TrimSpace(out)
 	}
-	if got := gitSkillCPath(t, filepath.Join(scratch, "repo"), "rev-parse", "HEAD"); got != head {
+	first := strings.Repeat("1", 32)
+	if got := materialize(first); got != prefix+"-0" {
+		t.Fatalf("first slot=%q", got)
+	}
+	repo := filepath.Join(prefix+"-0", "repo")
+	if got := gitSkillCPath(t, repo, "rev-parse", "HEAD"); got != head {
 		t.Fatalf("guest HEAD=%s want %s", got, head)
 	}
-	info, err := os.Stat(filepath.Join(scratch, "repo", "tool.sh"))
+	info, err := os.Stat(filepath.Join(repo, "tool.sh"))
 	if err != nil || info.Mode().Perm()&0o100 == 0 {
 		t.Fatalf("executable bit lost: %v %v", info, err)
 	}
-	if code, _ := runGuestScript(t, wslMaterializeScript, scratch, nonce, bundle, head, "", ""); code == 0 {
-		t.Fatal("an existing scratch directory was reused")
+	// A concurrent run never shares a slot, and a freed slot is reused.
+	if got := materialize(strings.Repeat("2", 32)); got != prefix+"-1" {
+		t.Fatalf("concurrent slot=%q", got)
+	}
+	if code, out := runGuestScript(t, wslReapScript, prefix, first, parent); code != 0 {
+		t.Fatalf("reap status=%d output=%s", code, out)
+	}
+	if got := materialize(strings.Repeat("3", 32)); got != prefix+"-0" {
+		t.Fatalf("freed slot=%q", got)
 	}
 }

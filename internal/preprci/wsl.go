@@ -63,15 +63,26 @@ case $git in /mnt/*) git= ;; esac
 printf 'git=%s\n' "$git"
 `
 
-// wslMaterializeScript creates one owned scratch directory and checks the
-// bundled candidate snapshot out on the guest's own filesystem.
-// Arguments: scratch nonce bundle head fixture legacy-fixture.
+// wslMaterializeScript claims the first free scratch slot for this run and
+// checks the bundled candidate snapshot out there, printing the slot. Slot
+// paths are stable across runs so that Go's build cache, which is keyed on the
+// source directory, can be reused; the owner file keeps each run's claim unique.
+// Arguments: prefix nonce bundle head fixture legacy-fixture.
 const wslMaterializeScript = `
 set -eu
-mkdir -m 700 "$1"
-printf '%s' "$2" >"$1/.gsd-owner"
+slot=0
+while :; do
+  dir=$1-$slot
+  mkdir -m 700 "$dir" 2>/dev/null && break
+  slot=$((slot + 1))
+  if [ "$slot" -ge 16 ]; then
+    echo "no free scratch directory among $1-0 to $1-15" >&2
+    exit 68
+  fi
+done
+printf '%s' "$2" >"$dir/.gsd-owner"
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
-repo=$1/repo
+repo=$dir/repo
 git init -q -b main "$repo"
 git -C "$repo" config user.email preprci@localhost
 git -C "$repo" config user.name 'GSD Pre-PR CI'
@@ -83,26 +94,31 @@ if [ "$(git -C "$repo" rev-parse HEAD)" != "$4" ]; then
 fi
 mkdir -p "$repo/.gsd/runtime/tmp/home"
 if [ -n "$5" ]; then
-  mkdir "$1/fixtures"
-  cp "$5" "$1/fixtures/backlogit"
-  cp "$6" "$1/fixtures/backlogit-legacy"
-  chmod 755 "$1/fixtures/backlogit"
+  mkdir "$dir/fixtures"
+  cp "$5" "$dir/fixtures/backlogit"
+  cp "$6" "$dir/fixtures/backlogit-legacy"
+  chmod 755 "$dir/fixtures/backlogit"
 fi
+printf '%s\n' "$dir"
 `
 
 // wslReapScript kills and waits out every guest process that belongs to one run,
-// then removes that run's scratch directory. Arguments: scratch nonce parent.
+// then removes the scratch slot that run owns, if it claimed one.
+// Arguments: prefix nonce parent.
 const wslReapScript = `
-dir=$1 nonce=$2
-case $dir in
-  "$3"/gsd-ci-*-"$nonce") ;;
-  *) echo "refusing to clean unexpected path $dir" >&2; exit 64 ;;
+prefix=$1 nonce=$2
+case $prefix in
+  "$3"/gsd-ci-*) ;;
+  *) echo "refusing to clean unexpected path $prefix" >&2; exit 64 ;;
 esac
-if [ -e "$dir" ] && [ "$(cat "$dir/.gsd-owner" 2>/dev/null)" != "$nonce" ]; then
-  rmdir "$dir" 2>/dev/null && exit 0
-  echo "scratch $dir is not owned by this run" >&2
-  exit 65
-fi
+[ -n "$nonce" ] || { echo "refusing to clean without a run identity" >&2; exit 64; }
+dir=
+for candidate in "$prefix"-*; do
+  if [ "$(cat "$candidate/.gsd-owner" 2>/dev/null)" = "$nonce" ]; then
+    dir=$candidate
+    break
+  fi
+done
 owned() {
   for p in /proc/[0-9]*; do
     pid=${p#/proc/}
@@ -111,6 +127,7 @@ owned() {
       echo "$pid"
       continue
     fi
+    [ -n "$dir" ] || continue
     for link in cwd exe; do
       target=$(readlink "$p/$link" 2>/dev/null) || continue
       case $target in "$dir"|"$dir"/*) echo "$pid"; break ;; esac
@@ -129,7 +146,7 @@ while pids=$(owned); [ -n "$pids" ]; do
   tries=$((tries + 1))
   sleep 0.2
 done
-[ -e "$dir" ] || exit 0
+[ -n "$dir" ] || exit 0
 chmod -R u+w "$dir" 2>/dev/null
 rm -rf -- "$dir"
 `
@@ -328,12 +345,12 @@ func (r wslLinuxGuestRunner) bundleSnapshot(ctx context.Context, snapshot, nonce
 	return strings.TrimSpace(string(output)), bundle, nil
 }
 
-func (r wslLinuxGuestRunner) release(scratch, nonce string) error {
+func (r wslLinuxGuestRunner) release(prefix, nonce string) error {
 	var cleanupErr error
 	runGuestCleanup(func(ctx context.Context) {
-		result, err := r.script(ctx, wslReapScript, scratch, nonce, wslScratchParent)
+		result, err := r.script(ctx, wslReapScript, prefix, nonce, wslScratchParent)
 		if err != nil || result.ExitCode != 0 {
-			cleanupErr = wslStepError("clean up WSL run "+scratch, result, err)
+			cleanupErr = wslStepError("clean up WSL run "+nonce+" under "+prefix, result, err)
 		}
 	})
 	return cleanupErr
@@ -389,12 +406,16 @@ func (r wslLinuxGuestRunner) Exec(ctx context.Context, spec GuestExecSpec) (resu
 	if err != nil {
 		return result, err
 	}
-	scratch := path.Join(wslScratchParent, wslScratchPrefix+guestPathID(r.hostRoot)+"-"+nonce)
-	defer func() { err = errors.Join(err, r.release(scratch, nonce)) }()
+	prefix := path.Join(wslScratchParent, wslScratchPrefix+guestPathID(r.hostRoot))
+	defer func() { err = errors.Join(err, r.release(prefix, nonce)) }()
 	setup, setupErr := r.scriptWithEnv(ctx, []string{wslRunMarker + "=" + nonce}, wslMaterializeScript,
-		scratch, nonce, guestBundle, head, toolchain.Fixture, toolchain.LegacyFixture)
+		prefix, nonce, guestBundle, head, toolchain.Fixture, toolchain.LegacyFixture)
 	if setupErr != nil || setup.ExitCode != 0 {
 		return result, wslStepError("prepare WSL snapshot", setup, setupErr)
+	}
+	scratch := strings.TrimSpace(string(setup.Stdout))
+	if !strings.HasPrefix(scratch, prefix+"-") {
+		return result, fmt.Errorf("prepare WSL snapshot reported an unexpected directory %q", scratch)
 	}
 	repo := path.Join(scratch, "repo")
 	argv := r.command("--cd", path.Join(repo, filepath.ToSlash(rel)), "--exec", "env", "-i")
