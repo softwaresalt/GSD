@@ -493,6 +493,88 @@ func runGuestScript(t *testing.T, script string, args ...string) (int, string) {
 	return 0, string(out)
 }
 
+// claimScratchSlot lays out a slot the way the materialize script claims one.
+func claimScratchSlot(t *testing.T, slot, nonce string) {
+	t.Helper()
+	if err := os.Symlink(nonce, slot+".owner"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(slot, "repo"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func assertNoScratch(t *testing.T, prefix string) {
+	t.Helper()
+	left, err := filepath.Glob(prefix + "-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(left) != 0 {
+		t.Fatalf("scratch slot leaked: %v", left)
+	}
+}
+
+func TestWSLReapScriptRemovesSlotWhenSetupDiesWhileClaimingIt(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skipf("guest scripts run on Linux, not %s", runtime.GOOS)
+	}
+	parent := t.TempDir()
+	prefix := filepath.Join(parent, "gsd-ci-ws")
+	nonce := strings.Repeat("4", 32)
+	// Setup dies the instant its slot directory exists, as cancellation can make it.
+	shim := t.TempDir()
+	writePrePRFixture(t, shim, "mkdir", "#!/bin/sh\ncommand -p mkdir \"$@\" && kill -KILL \"$PPID\"\n")
+	if err := os.Chmod(filepath.Join(shim, "mkdir"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", shim+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if code, out := runGuestScript(t, wslMaterializeScript, prefix, nonce, "", "", "", ""); code == 0 {
+		t.Fatalf("setup was not interrupted: %s", out)
+	}
+	if _, err := os.Stat(prefix + "-0"); err != nil {
+		t.Fatalf("setup did not reach the claim: %v", err)
+	}
+	if code, out := runGuestScript(t, wslReapScript, prefix, nonce, parent); code != 0 {
+		t.Fatalf("reap status=%d output=%s", code, out)
+	}
+	assertNoScratch(t, prefix)
+}
+
+func TestWSLReapScriptRemovesSlotClaimedWhileCleanupIsUnderWay(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skipf("guest scripts run on Linux, not %s", runtime.GOOS)
+	}
+	parent := t.TempDir()
+	prefix := filepath.Join(parent, "gsd-ci-ws")
+	nonce := strings.Repeat("a", 32)
+	ready := filepath.Join(t.TempDir(), "ready")
+	// Stands in for a setup that only claims its slot after cleanup has started.
+	late := exec.Command("sh", "-c",
+		`trap 'ln -sn "$2" "$1.owner"; mkdir "$1"; exit 0' TERM; : >"$3"; sleep 30 & wait`,
+		"late-setup", prefix+"-0", nonce, ready)
+	late.Dir = "/"
+	late.Env = []string{"GSD_GUEST_RUN=" + nonce, "PATH=/usr/bin:/bin"}
+	if err := late.Start(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() { _ = late.Wait(); close(done) }()
+	t.Cleanup(func() { _ = late.Process.Kill(); <-done })
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if _, err := os.Stat(ready); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("late setup never became ready")
+		}
+	}
+	if code, out := runGuestScript(t, wslReapScript, prefix, nonce, parent); code != 0 {
+		t.Fatalf("reap status=%d output=%s", code, out)
+	}
+	assertNoScratch(t, prefix)
+}
+
 func TestWSLReapScriptKillsOwnedProcessesAndRemovesScratch(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skipf("guest scripts run on Linux, not %s", runtime.GOOS)
@@ -501,11 +583,8 @@ func TestWSLReapScriptKillsOwnedProcessesAndRemovesScratch(t *testing.T) {
 	prefix := filepath.Join(parent, "gsd-ci-ws")
 	nonce, otherNonce := strings.Repeat("5", 32), strings.Repeat("6", 32)
 	scratch, neighbour := prefix+"-1", prefix+"-0"
-	writePrePRFixture(t, scratch, ".gsd-owner", nonce)
-	writePrePRFixture(t, neighbour, ".gsd-owner", otherNonce)
-	if err := os.MkdirAll(filepath.Join(scratch, "repo"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	claimScratchSlot(t, scratch, nonce)
+	claimScratchSlot(t, neighbour, otherNonce)
 	marked := exec.Command("sleep", "60")
 	marked.Dir = "/"
 	marked.Env = []string{"GSD_GUEST_RUN=" + nonce}
@@ -543,8 +622,13 @@ func TestWSLReapScriptKillsOwnedProcessesAndRemovesScratch(t *testing.T) {
 	if _, err := os.Stat(scratch); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("scratch remains: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(neighbour, ".gsd-owner")); err != nil {
-		t.Fatalf("another run's scratch was removed: %v", err)
+	if _, err := os.Lstat(scratch + ".owner"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("claim remains: %v", err)
+	}
+	for _, kept := range []string{neighbour, neighbour + ".owner"} {
+		if _, err := os.Lstat(kept); err != nil {
+			t.Fatalf("another run's scratch was removed: %v", err)
+		}
 	}
 }
 
@@ -555,7 +639,7 @@ func TestWSLReapScriptWithoutOwnedScratchTouchesNothing(t *testing.T) {
 	parent := t.TempDir()
 	prefix := filepath.Join(parent, "gsd-ci-ws")
 	nonce := strings.Repeat("7", 32)
-	writePrePRFixture(t, prefix+"-0", ".gsd-owner", strings.Repeat("8", 32))
+	claimScratchSlot(t, prefix+"-0", strings.Repeat("8", 32))
 	// A run cancelled before claiming a slot must not match unrelated processes.
 	bystander := exec.Command("sleep", "60")
 	bystander.Dir = "/"
@@ -574,7 +658,7 @@ func TestWSLReapScriptWithoutOwnedScratchTouchesNothing(t *testing.T) {
 		t.Fatal("cleanup killed an unrelated process")
 	default:
 	}
-	if _, err := os.Stat(filepath.Join(prefix+"-0", ".gsd-owner")); err != nil {
+	if _, err := os.Stat(filepath.Join(prefix+"-0", "repo")); err != nil {
 		t.Fatalf("foreign scratch removed: %v", err)
 	}
 	for _, args := range [][]string{

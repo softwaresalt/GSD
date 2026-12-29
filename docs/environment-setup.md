@@ -393,10 +393,10 @@ What the runner touches:
 | Guest `/tmp/gsd-ci-<workspace>-<slot>` | Checkout of the candidate commit, test temp files | Removed after each run, after its processes are killed |
 | Workspace `.gsd/runtime/preprci-wsl-cache` | Go build and module caches | Reused between runs |
 
-Each run claims the first free slot, `0` to `15`, and records its own identity
-there, so concurrent runs never share a directory. Slot paths stay the same
-between runs, which lets Go reuse its build cache. A crashed run can leave its
-slot occupied until WSL restarts.
+Each run claims the first free slot, `0` to `15`, with a `<slot>.owner` link
+beside it that names the run, so concurrent runs never share a directory. Slot
+paths stay the same between runs, which lets Go reuse its build cache. A crashed
+run can leave its slot occupied until WSL restarts.
 
 The guest checkout is native because mounted Windows drives do not keep Linux
 file modes and can fail `git init`. Only the committed candidate is carried in.

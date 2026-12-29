@@ -66,21 +66,25 @@ printf 'git=%s\n' "$git"
 // wslMaterializeScript claims the first free scratch slot for this run and
 // checks the bundled candidate snapshot out there, printing the slot. Slot
 // paths are stable across runs so that Go's build cache, which is keyed on the
-// source directory, can be reused; the owner file keeps each run's claim unique.
+// source directory, can be reused. The claim is a link beside the slot whose
+// target is the run's identity: creating it is one atomic step, so cleanup can
+// find the slot however early setup is interrupted.
 // Arguments: prefix nonce bundle head fixture legacy-fixture.
 const wslMaterializeScript = `
 set -eu
 slot=0
 while :; do
   dir=$1-$slot
-  mkdir -m 700 "$dir" 2>/dev/null && break
+  if ln -sn "$2" "$dir.owner" 2>/dev/null; then
+    mkdir -m 700 "$dir" 2>/dev/null && break
+    rm -f -- "$dir.owner"
+  fi
   slot=$((slot + 1))
   if [ "$slot" -ge 16 ]; then
     echo "no free scratch directory among $1-0 to $1-15" >&2
     exit 68
   fi
 done
-printf '%s' "$2" >"$dir/.gsd-owner"
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 repo=$dir/repo
 git init -q -b main "$repo"
@@ -113,12 +117,14 @@ case $prefix in
 esac
 [ -n "$nonce" ] || { echo "refusing to clean without a run identity" >&2; exit 64; }
 dir=
-for candidate in "$prefix"-*; do
-  if [ "$(cat "$candidate/.gsd-owner" 2>/dev/null)" = "$nonce" ]; then
-    dir=$candidate
-    break
-  fi
-done
+# Setup may still be claiming a slot while cleanup starts, so look every pass.
+claimed() {
+  for lock in "$prefix"-*.owner; do
+    if [ "$(readlink "$lock" 2>/dev/null)" = "$nonce" ]; then
+      dir=${lock%.owner}
+    fi
+  done
+}
 owned() {
   for p in /proc/[0-9]*; do
     pid=${p#/proc/}
@@ -136,7 +142,7 @@ owned() {
 }
 signal=TERM
 tries=0
-while pids=$(owned); [ -n "$pids" ]; do
+while claimed; pids=$(owned); [ -n "$pids" ]; do
   [ "$tries" -ge 10 ] && signal=KILL
   if [ "$tries" -ge 50 ]; then
     echo "guest processes survived cleanup:" $pids >&2
@@ -146,9 +152,10 @@ while pids=$(owned); [ -n "$pids" ]; do
   tries=$((tries + 1))
   sleep 0.2
 done
+claimed
 [ -n "$dir" ] || exit 0
 chmod -R u+w "$dir" 2>/dev/null
-rm -rf -- "$dir"
+rm -rf -- "$dir" && rm -f -- "$dir.owner"
 `
 
 type wslToolchain struct {
