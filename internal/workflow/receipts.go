@@ -54,6 +54,7 @@ type workflowPrePRReceipt struct {
 	CanonicalRunner       string                          `json:"canonical_runner"`
 	LinuxCIMode           string                          `json:"linux_ci_mode,omitempty"`
 	LinuxCIStatus         string                          `json:"linux_ci_status,omitempty"`
+	LinuxBackend          string                          `json:"linux_backend,omitempty"`
 	SkippedRubber         bool                            `json:"skipped_rubber_duck_check,omitempty"`
 	OSArchToolFingerprint string                          `json:"os_arch_tool_fingerprint,omitempty"`
 	TaskIDs               []string                        `json:"task_ids"`

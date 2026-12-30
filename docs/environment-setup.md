@@ -354,6 +354,72 @@ sidecars: ["backlogit", "engram", "kbdb"] # this repository currently enables ba
 in the script itself — no delegated helper process, PTY relay, or remote
 control surface.
 
+## Local Linux Verification (WSL)
+
+`gsd workflow pre-pr --linux-ci` runs race-enabled Go tests in a real Linux
+environment. On Linux hosts it runs natively. On Windows, select a WSL 2
+distribution explicitly:
+
+```yaml
+schema_version: "1.6.0"
+workflow:
+  pre_pr:
+    wsl_distro: "Ubuntu-26.04"
+```
+
+With `wsl_distro` set, verification uses that distribution or fails with a
+diagnostic. It never falls back to Docker. Without it, GSD still prefers the
+default WSL distribution when `go` is on its non-interactive `PATH`, and uses
+Docker otherwise.
+
+The distribution needs:
+
+- Go, found on `PATH`, in `/usr/local/go/bin` or in `$HOME/sdk/go/bin`. Shell
+  profile settings do not apply to `wsl --exec`.
+- A C compiler and libc headers for `-race`, for example
+  `sudo apt-get install -y gcc libc6-dev`.
+- Git, and the workspace drive automounted at `/mnt/<drive>`.
+
+Check readiness without changing anything:
+
+```powershell
+wsl -d Ubuntu-26.04 --exec sh -c 'command -v gcc git; ls "$HOME/sdk/go/bin/go" /usr/local/go/bin/go'
+```
+
+What the runner touches:
+
+| Location | Contents | Retention |
+|---|---|---|
+| Guest `/tmp/gsd-ci-<workspace>-<slot>` | Checkout of the candidate commit, test temp files | Removed after each run, after its processes are killed |
+| Workspace `.gsd/runtime/preprci-wsl-cache` | Go build and module caches | Reused between runs |
+
+Each run claims the first free slot, `0` to `15`, with a `<slot>.owner` link
+beside it that names the run, so concurrent runs never share a directory. Slot
+paths stay the same between runs, which lets Go reuse its build cache. A crashed
+run can leave its slot occupied until WSL restarts.
+
+The guest checkout is native because mounted Windows drives do not keep Linux
+file modes and can fail `git init`. Only the committed candidate is carried in.
+
+When verifying GSD itself, place the checksum-verified Linux `backlogit` and
+`backlogit-legacy` assets listed in `.github/workflows/ci.yml` under
+`.gsd/runtime/tmp/published-backlogit/`. Tests that require PowerShell skip when
+`pwsh` is not installed in the distribution.
+
+To run the opt-in checks against a real distribution:
+
+```powershell
+$env:GSD_TEST_WSL_DISTRO = 'Ubuntu-26.04'
+go test ./internal/preprci -run '^TestWSLIntegration' -v -count=1
+```
+
+To roll back without Docker, revert the change that introduced explicit
+selection and rely on hosted CI as the Linux gate, running local pre-PR without
+`--linux-ci` (and without `require_linux_runtime`). That drops local Linux
+coverage, so it is an operator decision. After the revert, automatic selection
+needs Docker whenever the distribution has no `go` on its non-interactive
+`PATH`, whether or not `wsl_distro` is still set.
+
 ## Next Steps
 
 - **[Getting Started](getting-started.md)** — Install gsd and compose a harness
