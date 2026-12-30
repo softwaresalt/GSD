@@ -232,6 +232,7 @@ func TestWSLGuestRunsSnapshotWithOwnedScratchAndTranslatedEnvironment(t *testing
 	fake := newFakeWSL(t)
 	host, snapshot := wslSnapshotFixture(t)
 	fake.runResult = procexec.ExecResult{ExitCode: 3}
+	fake.qualify["git"] = "/opt/git/bin/git"
 	runner := wslLinuxGuestRunner{executable: "wsl.exe", distro: "Ubuntu-26.04", hostRoot: host}
 	for range 2 {
 		result, err := runner.Exec(context.Background(), wslTestSpec(snapshot))
@@ -272,9 +273,13 @@ func TestWSLGuestRunsSnapshotWithOwnedScratchAndTranslatedEnvironment(t *testing
 		if got := envValue(fake.scriptCalls(wslMaterializeScript)[i], "GSD_GUEST_RUN"); got != nonce {
 			t.Fatalf("setup GSD_GUEST_RUN=%q, want %q", got, nonce)
 		}
+		// The slot's bin holds only the qualified git, so it wins over any other.
 		guestPath := envValue(argv, "PATH")
-		if !strings.HasPrefix(guestPath, "/home/dev/sdk/go/bin:") || strings.Contains(guestPath, "/mnt/") {
+		if !strings.HasPrefix(guestPath, scratch+"/bin:/home/dev/sdk/go/bin:") || strings.Contains(guestPath, "/mnt/") {
 			t.Fatalf("PATH=%q", guestPath)
+		}
+		if len(created[i]) != 7 || created[i][6] != "/opt/git/bin/git" {
+			t.Fatalf("setup was not given the qualified git: %q", created[i])
 		}
 		if got := envValue(argv, "TMPDIR"); got != repo+"/.gsd/runtime/tmp" {
 			t.Fatalf("TMPDIR=%q", got)
@@ -690,9 +695,20 @@ func TestWSLMaterializeScriptChecksOutTheExactSnapshot(t *testing.T) {
 
 	parent := t.TempDir()
 	prefix := filepath.Join(parent, "gsd-ci-ws")
+	// Stands in for a qualified git that is not the one first on PATH: a wrapper
+	// that finds its program next to itself, in an awkwardly named directory.
+	tools := filepath.Join(t.TempDir(), "other git's")
+	writePrePRFixture(t, tools, "git", "#!/bin/sh\nexec \"$(dirname \"$0\")/real\" \"$@\"\n")
+	writePrePRFixture(t, tools, "real", "#!/bin/sh\necho \"qualified $*\"\n")
+	qualifiedGit := filepath.Join(tools, "git")
+	for _, name := range []string{"git", "real"} {
+		if err := os.Chmod(filepath.Join(tools, name), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
 	materialize := func(nonce string) string {
 		t.Helper()
-		code, out := runGuestScript(t, wslMaterializeScript, prefix, nonce, bundle, head, "", "")
+		code, out := runGuestScript(t, wslMaterializeScript, prefix, nonce, bundle, head, "", "", qualifiedGit)
 		if code != 0 {
 			t.Fatalf("materialize status=%d output=%s", code, out)
 		}
@@ -701,6 +717,9 @@ func TestWSLMaterializeScriptChecksOutTheExactSnapshot(t *testing.T) {
 	first := strings.Repeat("1", 32)
 	if got := materialize(first); got != prefix+"-0" {
 		t.Fatalf("first slot=%q", got)
+	}
+	if out, err := exec.Command(filepath.Join(prefix+"-0", "bin", "git"), "a  b").Output(); err != nil || string(out) != "qualified a  b\n" {
+		t.Fatalf("slot git is not the qualified one: %q %v", out, err)
 	}
 	repo := filepath.Join(prefix+"-0", "repo")
 	if got := gitSkillCPath(t, repo, "rev-parse", "HEAD"); got != head {
@@ -719,5 +738,22 @@ func TestWSLMaterializeScriptChecksOutTheExactSnapshot(t *testing.T) {
 	}
 	if got := materialize(strings.Repeat("3", 32)); got != prefix+"-0" {
 		t.Fatalf("freed slot=%q", got)
+	}
+	// The usual git is a native binary. The product refuses to run "#!" files,
+	// so the slot's git must still pass that check.
+	nativeGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, out := runGuestScript(t, wslMaterializeScript, prefix, strings.Repeat("4", 32), bundle, head, "", "", nativeGit)
+	if code != 0 {
+		t.Fatalf("materialize status=%d output=%s", code, out)
+	}
+	slotGit := filepath.Join(strings.TrimSpace(out), "bin", "git")
+	if err := procexec.RejectScriptExecutable(slotGit, ""); err != nil {
+		t.Fatalf("product code could not run the slot's git: %v", err)
+	}
+	if out, err := exec.Command(slotGit, "--version").Output(); err != nil || !strings.HasPrefix(string(out), "git version ") {
+		t.Fatalf("slot git does not run: %q %v", out, err)
 	}
 }

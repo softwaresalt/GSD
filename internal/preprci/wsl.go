@@ -68,8 +68,9 @@ printf 'git=%s\n' "$git"
 // paths are stable across runs so that Go's build cache, which is keyed on the
 // source directory, can be reused. The claim is a link beside the slot whose
 // target is the run's identity: creating it is one atomic step, so cleanup can
-// find the slot however early setup is interrupted.
-// Arguments: prefix nonce bundle head fixture legacy-fixture.
+// find the slot however early setup is interrupted. The slot's bin holds only
+// the qualified git, so execution can put it first on PATH.
+// Arguments: prefix nonce bundle head fixture legacy-fixture git.
 const wslMaterializeScript = `
 set -eu
 slot=0
@@ -97,6 +98,16 @@ if [ "$(git -C "$repo" rev-parse HEAD)" != "$4" ]; then
   exit 67
 fi
 mkdir -p "$repo/.gsd/runtime/tmp/home"
+mkdir "$dir/bin"
+# Link a native git, because product code refuses to run "#!" files. A git that
+# is already a script gets a wrapper, so it can still find files from $0.
+if [ "$(head -c 2 "$7")" = '#!' ]; then
+  quoted=$(printf '%s' "$7" | sed "s/'/'\\\\''/g")
+  printf '#!/bin/sh\nexec '\''%s'\'' "$@"\n' "$quoted" >"$dir/bin/git"
+  chmod 755 "$dir/bin/git"
+else
+  ln -s "$7" "$dir/bin/git"
+fi
 if [ -n "$5" ]; then
   mkdir "$dir/fixtures"
   cp "$5" "$dir/fixtures/backlogit"
@@ -416,7 +427,7 @@ func (r wslLinuxGuestRunner) Exec(ctx context.Context, spec GuestExecSpec) (resu
 	prefix := path.Join(wslScratchParent, wslScratchPrefix+guestPathID(r.hostRoot))
 	defer func() { err = errors.Join(err, r.release(prefix, nonce)) }()
 	setup, setupErr := r.scriptWithEnv(ctx, []string{wslRunMarker + "=" + nonce}, wslMaterializeScript,
-		prefix, nonce, guestBundle, head, toolchain.Fixture, toolchain.LegacyFixture)
+		prefix, nonce, guestBundle, head, toolchain.Fixture, toolchain.LegacyFixture, toolchain.Git)
 	if setupErr != nil || setup.ExitCode != 0 {
 		return result, wslStepError("prepare WSL snapshot", setup, setupErr)
 	}
@@ -428,7 +439,7 @@ func (r wslLinuxGuestRunner) Exec(ctx context.Context, spec GuestExecSpec) (resu
 	argv := r.command("--cd", path.Join(repo, filepath.ToSlash(rel)), "--exec", "env", "-i")
 	argv = append(argv, containedWSLGuestEnvironment(cacheRoot, repo, spec.Env)...)
 	argv = append(argv,
-		"PATH="+path.Dir(toolchain.Go)+":"+wslSystemPath,
+		"PATH="+path.Join(scratch, "bin")+":"+path.Dir(toolchain.Go)+":"+wslSystemPath,
 		"CC="+toolchain.CC,
 		"LANG=C.UTF-8",
 		wslRunMarker+"="+nonce,
